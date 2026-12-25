@@ -134,14 +134,20 @@ fn run(args: Args) -> Result<(), String> {
         .with_inner_size(LogicalSize::new(1180.0, 820.0))
         .with_min_inner_size(LogicalSize::new(880.0, 560.0))
         .with_window_icon(logo_icon())
+        // Stay hidden until the webview exists, so a WebView2 failure never
+        // leaves a blank window over the browser fallback.
+        .with_visible(false)
         .build(&event_loop)
     {
         Ok(window) => window,
         Err(error) => {
-            eprintln!(
-                "jarvis-settings-window: could not create the window ({error}); opening the settings page in your browser instead."
+            log_problem(
+                &state,
+                &format!(
+                    "could not create the window ({error}); opening the settings page in your browser instead."
+                ),
             );
-            return fallback_to_browser(&url);
+            return fallback_to_browser(&url, &state);
         }
     };
 
@@ -149,10 +155,15 @@ fn run(args: Args) -> Result<(), String> {
     let webview = match webview {
         Ok(webview) => webview,
         Err(error) => {
-            eprintln!(
-                "jarvis-settings-window: the webview could not start ({error}); opening the settings page in your browser instead."
+            log_problem(
+                &state,
+                &format!(
+                    "the webview could not start ({error}); opening the settings page in your browser instead."
+                ),
             );
-            return fallback_to_browser(&url);
+            window.set_visible(false);
+            drop(window);
+            return fallback_to_browser(&url, &state);
         }
     };
 
@@ -183,6 +194,8 @@ fn run(args: Args) -> Result<(), String> {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::NewEvents(StartCause::Init) => {
+                window.set_visible(true);
+                window.set_focus();
                 #[cfg(windows)]
                 {
                     match create_tray(proxy.clone(), &state.pet_settings(), false) {
@@ -191,7 +204,7 @@ fn run(args: Args) -> Result<(), String> {
                             tray_available = true;
                         }
                         Err(error) => {
-                            eprintln!("jarvis-settings-window: tray icon unavailable: {error}");
+                            log_problem(&state, &format!("tray icon unavailable: {error}"));
                         }
                     }
                 }
@@ -337,12 +350,33 @@ fn focus_window(window: &Window) {
     window.set_focus();
 }
 
-fn fallback_to_browser(url: &str) -> Result<(), String> {
+fn fallback_to_browser(url: &str, state: &AppState) -> Result<(), String> {
+    // No native window is alive. Clear focus handling so the next launch opens
+    // the browser again instead of thinking a hidden window took the request.
+    state.set_focus_handler(None);
     app::open_browser(url);
     // The loopback server thread from start_server keeps serving the page.
     loop {
         std::thread::park();
     }
+}
+
+/// The window helper has no console, so also keep failures in a small log
+/// beside the settings file.
+fn log_problem(state: &AppState, message: &str) {
+    use std::io::Write as _;
+    let path = state.paths.config_file.with_file_name("jarvis-window.log");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "jarvis-window: {message}");
+    }
+    eprintln!("jarvis-settings-window: {message}");
 }
 
 fn build_webview(url: &str, window: &Window) -> Result<WebView, String> {
