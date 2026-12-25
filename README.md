@@ -88,34 +88,63 @@ binds to loopback unless `--host` says otherwise.
 - **Brain:** LFM 3 1.7B (recommended main), Gemma 4 12B (recommended bigger),
   plus Qwen3 1.7B, Granite 4.0 1B, SmolLM2 1.7B Instruct and Qwen3 0.6B, with
   size, RAM/VRAM need and licence.
-- **Engines:** llama.cpp (built-in, started and stopped here), Strata,
-  Magnitude and Unsloth Studio. Pressing an engine that is not installed opens
-  the download pop-up: newest GitHub release that has a file for this PC,
-  version, size, source link, free disk check, progress, SHA-256 verify, and a
-  broken file is removed for a retry.
+- **Engines:** llama.cpp (built-in), Strata and Magnitude, each with Start,
+  Stop and its own log view on the same card; Strata and Magnitude have port
+  settings (Strata also a profile file). Unsloth Studio stays store-only: it
+  shows its download page and is never started or opened. Pressing an engine
+  that is not installed opens the download pop-up: newest GitHub release that
+  has a file for this PC, version, size, source link, free disk check,
+  progress, SHA-256 verify, and a broken file is removed for a retry.
 - **Models folder, model checker, storage:** change the folder; remove models
   (inside the folder) or downloaded engines; scan a folder and check `.gguf`
-  format, header and size before adding.
-- **Headless engine:** Start/Stop for `llama-server` with `--no-webui` on
-  127.0.0.1 and no console window on Windows, plus the last log lines.
+  format, header and size before adding. Every recommended model in the Model
+  checker has a Download button: a stable Hugging Face GGUF link, exact file
+  size, free disk check, SHA-256 check before the file is kept, progress,
+  Cancel/Retry, and a Found pill once the file is in the models folder.
+- **Monitor** (new section beside Settings, after the Strata layout): live
+  tiles for context left (tokens and a bar from llama.cpp `/props` and
+  `/slots`), VRAM used and total, power in watts, RAM used, and the loaded
+  model per engine. Engines that do not report a value show "not reported"
+  with the reason; a value is never guessed. VRAM total comes from the same
+  Resource Engine sensor source the host uses (`WindowsSensorSource`), and
+  usage from the running engine processes' GPU counters (`jarvis-core`
+  diagnostics); RAM total from the same source. Power comes from `nvidia-smi`
+  or Linux hwmon and is "not reported" otherwise. High-water marks are set
+  in Monitor settings (VRAM 90%, context 85% by default); crossing one shows
+  a clear warning line. **Unload model** asks for confirmation, then stops
+  the running model engines and confirms they stopped, so games do not
+  stutter.
 - **Settings file:** `%APPDATA%\Jarvis\settings.json` on Windows,
   `$XDG_CONFIG_HOME/jarvis/settings.json` (or `~/.config/jarvis/settings.json`)
   on Linux. On first run it reads the old LyfeOS settings file once, read-only,
   through the shared `settings` crate and keeps the values under
-  `legacy_lyfeos`. `jarvis-host` still reads the LyfeOS file for now.
+  `legacy_lyfeos`. `jarvis-host` now reads this Jarvis settings file: engine
+  model and port, main and bigger brain, the push-to-talk hotkey, hotkey
+  clash checks, pill/echo flags, and the performance-mode answer (saved to
+  `legacy_lyfeos.performance.mode`). Without `--llama-*` flags the host starts
+  llama.cpp with the engine, model and key file saved by the settings screen;
+  partial `--llama-*` flags are still an error. The LyfeOS file is never
+  written. Note: `Session` still reads its own LyfeOS file for the performance
+  mode, so Session does not see the mode saved from Jarvis yet.
 - **Colours and sizes** come from the shared `design-tokens` crate (paper,
   cobalt, lilac, ink; light, dark and high-contrast themes; solid surfaces).
 
-Tested on Linux x86_64: the crate's 40 tests pass, covering settings and
-legacy import, release choice (notes-only releases skipped), download stream,
-SHA-256 verify, unpack, broken-file removal and retry with a local HTTP
-server, the scan/import/remove flow, and headless start/stop/log with a fake
-program. A real llama.cpp `b13708` release build was also downloaded from
-GitHub, verified, unpacked and started headless with a fake `.gguf`: the real
-binary accepted the arguments, reported the UI as disabled, then failed to
-load the fake model (exit code 1) and the log showed why. Not tested: real
-model files and inference, Windows, or a real GitHub engine download other
-than llama.cpp.
+Tested on Linux x86_64: the crate's **70 unit tests** pass, covering settings
+and legacy read-only import, the settings backend host view, release choice
+(notes-only releases skipped), download stream, SHA-256 verify, unpack,
+broken-file removal and retry with a local HTTP server, the scan/import/remove
+flow, headless start/stop/log for llama.cpp, Strata and Magnitude with fake
+programs (including graceful stop), Unsloth store-only, monitor maths,
+warning thresholds at and around the marks, llama.cpp `/props`+`/slots`
+parsing, HTTP probe with Bearer and 503 degradation, VRAM/RAM/power
+unreported cases, and the server routes. A real llama.cpp `b13708` release
+build was also downloaded from GitHub, verified, unpacked and started headless
+with a fake `.gguf`: the real binary accepted the arguments, reported the UI
+as disabled, then failed to load the fake model (exit code 1) and the log
+showed why. Not tested: real monitor hardware values on Windows (DXGI
+adapter total, PDH process GPU memory, physical memory, `nvidia-smi`), real
+Strata/Magnitude Windows archives, a real model download in the UI, or real
+inference with a real model file.
 
 ## Licences and attribution
 
