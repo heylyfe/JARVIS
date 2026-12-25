@@ -111,7 +111,9 @@ struct Art {
 
 impl Art {
     fn read(text: &'static str) -> Art {
-        let mut parts = text.split("~\n");
+        // Split on the `~` line itself, not on "~\n": a Windows checkout has
+        // CRLF line endings and the drawings are embedded at compile time.
+        let mut parts = text.split('~');
         let hex = |c: &str| {
             let c = u32::from_str_radix(c, 16).unwrap_or(0);
             [(c >> 16) as u8, (c >> 8) as u8, c as u8]
@@ -121,6 +123,12 @@ impl Art {
             colours: colours.map(hex).collect(),
             frames: parts
                 .map(|part| {
+                    // The `~` line ends with LF or CRLF; blank picture rows below
+                    // it must stay part of the frame.
+                    let part = part
+                        .strip_prefix("\r\n")
+                        .or_else(|| part.strip_prefix('\n'))
+                        .unwrap_or(part);
                     let lines: Vec<&[u8]> = part.lines().map(str::as_bytes).collect();
                     let (ink, tint) = lines.split_at(lines.len() / 2);
                     ink.iter().copied().zip(tint.iter().copied()).collect()
@@ -514,6 +522,15 @@ mod tests {
 
     fn ink(f: &Frame) -> usize {
         f.cells.iter().filter(|c| c.ch != ' ').count()
+    }
+
+    #[test]
+    fn drawings_read_crlf_line_endings() {
+        let art = Art::read("06080f~\r\nAB\r\nab\r\n~\r\nCD\r\ncd\r\n");
+        assert_eq!(art.colours, vec![[0x06, 0x08, 0x0f]]);
+        assert_eq!(art.frames.len(), 2);
+        assert_eq!(art.frames[0], vec![(&b"AB"[..], &b"ab"[..])]);
+        assert_eq!(art.frames[1], vec![(&b"CD"[..], &b"cd"[..])]);
     }
 
     #[test]

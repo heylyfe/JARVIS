@@ -78,7 +78,18 @@ impl Art {
     pub fn layers(&self, step: Option<usize>) -> (&'static str, &'static str) {
         let last = self.order[self.order.len() - 1];
         let frame = step.map(|step| self.order[step % self.order.len()]);
-        let part = |layer: &'static str| layer.split("~\n").nth(frame.unwrap_or(last));
+        // Split on the `~` line itself: a Windows checkout embeds the art with
+        // CRLF line endings, and "~\n" would not match there.
+        let part = |layer: &'static str| {
+            layer
+                .split('~')
+                .map(|part| {
+                    part.strip_prefix("\r\n")
+                        .or_else(|| part.strip_prefix('\n'))
+                        .unwrap_or(part)
+                })
+                .nth(frame.unwrap_or(last))
+        };
         (part(self.ink).unwrap_or(""), part(self.rose).unwrap_or(""))
     }
 
@@ -123,4 +134,22 @@ pub fn art_colors(theme: UiTheme) -> (Rgb, Rgb) {
     }
     let rose = TokenSet::embedded().palette_color("rose");
     (theme.text_muted, rose.unwrap_or(theme.text_muted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Art;
+
+    #[test]
+    fn layers_read_crlf_frames() {
+        let art = Art {
+            ink: "A\r\n~\r\nB\r\n",
+            rose: "r\r\n~\r\ns\r\n",
+            order: &[0, 1],
+        };
+        assert_eq!(art.layers(Some(0)), ("A\r\n", "r\r\n"));
+        assert_eq!(art.layers(Some(1)), ("B\r\n", "s\r\n"));
+        assert_eq!(art.layers(None), ("B\r\n", "s\r\n"));
+        assert_eq!(art.size(), (1, 1));
+    }
 }
