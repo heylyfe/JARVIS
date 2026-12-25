@@ -1,11 +1,10 @@
 use desktop_agent::control::ControlClient;
-use desktop_agent::EchoSettings;
 use jarvis_core::llama_server::{LlamaDevice, LlamaServerConfig, LlamaServerProvider};
 use jarvis_core::model::{ModelRole, ModelSpec};
 use jarvis_host::{
     load_host_settings, look_for_engine_updates, platform_hotkey, run_host, ActivityPoll,
-    FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend,
-    NoopHotkey, NoteVault, RestartingTtsProvider, VoiceAppTable, VoiceHost,
+    FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter, HostRenderer, HostSettings,
+    HotkeyBackend, NoopHotkey, NoteVault, RestartingTtsProvider, VoiceAppTable, VoiceHost,
 };
 #[cfg(windows)]
 use jarvis_host::{ResourceEngineActivity, WithSession};
@@ -274,9 +273,8 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         return Ok(());
     }
     let (tinyasr_worker, tinyasr_model, tinyasr_vad, espeak_worker) = required_workers(&options)?;
-    let echo = EchoSettings::load(options.settings.path.as_deref())?;
     let settings = load_host_settings(options.settings.path.clone())?;
-    let model = llama_model(&options.llama, settings.dflash2)?;
+    let model = llama_model(&options.llama, settings.dflash2, &settings)?;
     if settings.engine_updates {
         look_for_engine_updates(options.llama.server.clone());
     }
@@ -329,7 +327,7 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     });
     let agent = ControlClient::from_env()?;
     // A wake word can be set off by a video, so only a held key gets hands-on.
-    if echo.voice_drive && options.wake_refs.is_empty() {
+    if settings.voice_drive && options.wake_refs.is_empty() {
         eprintln!("Voice control is on: say \"Echo, ...\". Esc twice or the talk key stops it.");
         core.attach_hands_on_agent(Arc::new(agent.with_voice_drive()))
     } else {
@@ -385,44 +383,46 @@ fn drafter_beside(model: &Path) -> Option<PathBuf> {
     })
 }
 
-fn llama_model(
-    options: &LlamaOptions,
+/// Everything needed to start llama-server for the primary model.
+struct LlamaChoice {
+    server: PathBuf,
+    model: PathBuf,
+    key: PathBuf,
+    port: u16,
+    threads: Option<usize>,
+    gpu: Option<String>,
+    context_tokens: usize,
+}
+
+fn llama_provider(
+    choice: LlamaChoice,
     dflash2: bool,
 ) -> Result<Option<(ModelSpec, LlamaServerProvider)>, String> {
-    let (server, model, key) = match (&options.server, &options.model, &options.key) {
-        (None, None, None) => return Ok(None),
-        (Some(server), Some(model), Some(key)) => (server, model, key),
-        _ => {
-            return Err(
-                "a language model needs --llama-server, --llama-model and --llama-key".to_string(),
-            )
-        }
-    };
-    let bytes = std::fs::metadata(model)
-        .map_err(|error| format!("cannot read the model {}: {error}", model.display()))?
+    let bytes = std::fs::metadata(&choice.model)
+        .map_err(|error| format!("cannot read the model {}: {error}", choice.model.display()))?
         .len();
     let mut config = LlamaServerConfig::new(
-        server.clone(),
-        model.clone(),
-        key.clone(),
-        options.port.unwrap_or(9931),
+        choice.server.clone(),
+        choice.model.clone(),
+        choice.key.clone(),
+        choice.port,
     );
-    config.threads = options.threads;
+    config.threads = choice.threads;
     config.keep_on_cancel = true;
-    if let Some(name) = &options.gpu {
+    if let Some(name) = &choice.gpu {
         config.device = LlamaDevice::Gpu(name.clone());
     }
     const MIB: u64 = 1024 * 1024;
     let mut draft_bytes = 0;
     if dflash2 {
-        let draft = drafter_beside(model);
-        match (&options.gpu, &draft) {
+        let draft = drafter_beside(&choice.model);
+        match (&choice.gpu, &draft) {
             (None, _) => eprintln!("DFlash2 needs --llama-gpu: a processor gets slower with it."),
             (_, None) => eprintln!("DFlash2 is on, but its file is not next to the model."),
             (_, Some(file)) => {
-                let bytes = std::fs::metadata(file).map_or(0, |file| file.len());
+                let bytes = std::fs::metadata(&file).map_or(0, |file| file.len());
                 draft_bytes = bytes.saturating_add(256 * MIB);
-                config.draft_model = draft;
+                config.draft_model = Some(file.to_path_buf());
             }
         }
     }
@@ -430,14 +430,108 @@ fn llama_model(
         id: "primary".to_string(),
         role: ModelRole::Core,
         estimated_resident_bytes: bytes.saturating_add(256 * MIB),
-        estimated_dedicated_vram_bytes: match options.gpu {
+        estimated_dedicated_vram_bytes: match &choice.gpu {
             Some(_) => bytes.saturating_add(512 * MIB).saturating_add(draft_bytes),
             None => 0,
         },
         estimated_shared_vram_bytes: 0,
-        context_tokens: 8192,
+        context_tokens: choice.context_tokens,
     };
     Ok(Some((spec, LlamaServerProvider::new(config))))
+}
+
+fn llama_model(
+    options: &LlamaOptions,
+    dflash2: bool,
+    settings: &HostSettings,
+) -> Result<Option<(ModelSpec, LlamaServerProvider)>, String> {
+    if options.server.is_none() && options.model.is_none() && options.key.is_none() {
+        return llama_model_from_settings(dflash2, settings);
+    }
+    let (server, model, key) = match (&options.server, &options.model, &options.key) {
+        (Some(server), Some(model), Some(key)) => (server, model, key),
+        _ => {
+            return Err(
+                "a language model needs --llama-server, --llama-model and --llama-key".to_string(),
+            )
+        }
+    };
+    llama_provider(
+        LlamaChoice {
+            server: server.clone(),
+            model: model.clone(),
+            key: key.clone(),
+            port: options.port.unwrap_or(9931),
+            threads: options.threads,
+            gpu: options.gpu.clone(),
+            context_tokens: 8192,
+        },
+        dflash2,
+    )
+}
+
+/// No --llama-* flags: use the engine, model, key file and settings that the
+/// Jarvis settings screen saved.
+fn llama_model_from_settings(
+    dflash2: bool,
+    host: &HostSettings,
+) -> Result<Option<(ModelSpec, LlamaServerProvider)>, String> {
+    let jarvis = &host.jarvis;
+    let paths = &host.jarvis_paths;
+    let Some(choice) = jarvis_settings::catalog::engine("llama.cpp") else {
+        return Ok(None);
+    };
+    let server = jarvis
+        .llama_server_path
+        .clone()
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            jarvis_settings::catalog::find_installed(choice, &jarvis.models_dir, None)
+                .map(|found| found.path)
+        });
+    let Some(server) = server else {
+        eprintln!(
+            "llama.cpp is not installed in Jarvis settings; no language model is started."
+        );
+        return Ok(None);
+    };
+    let model = match &jarvis.engine.model_path {
+        Some(explicit) if explicit.is_file() => Some(explicit.clone()),
+        Some(explicit) => {
+            eprintln!(
+                "The configured llama.cpp model was not found: {}; no language model is started.",
+                explicit.display()
+            );
+            None
+        }
+        None => jarvis_settings::catalog::model(&jarvis.main_brain).and_then(|brain| {
+            jarvis_settings::catalog::find_model_file(jarvis, brain)
+        }),
+    };
+    let Some(model) = model else {
+        eprintln!(
+            "No .gguf model file for the main brain ({}) was found in {}; no language model is started.",
+            jarvis.main_brain,
+            jarvis.models_dir.display()
+        );
+        return Ok(None);
+    };
+    if let Err(error) = jarvis_settings::engine::ensure_api_key(&paths.api_key_file) {
+        eprintln!("jarvis-host: cannot prepare the llama.cpp API key: {error}");
+        return Ok(None);
+    }
+    llama_provider(
+        LlamaChoice {
+            server,
+            model,
+            key: paths.api_key_file.clone(),
+            port: jarvis.engine.port,
+            threads: jarvis.engine.threads,
+            gpu: jarvis.engine.gpu_device.clone(),
+            context_tokens: jarvis.engine.context_tokens as usize,
+        },
+        dflash2,
+    )
 }
 
 fn required_workers(options: &LiveOptions) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
@@ -735,4 +829,84 @@ fn usage() -> &'static str {
         "Live mode also requires Windows and --features native-audio. ",
         "No autostart, admin, or service installation is performed."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_jarvis(port: u16, gpu: Option<&str>) -> (HostSettings, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("Jarvis/models");
+        std::fs::create_dir_all(&models).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.resize(512, 0);
+        std::fs::write(models.join("LFM3-1.7B-Q4_K_M.gguf"), &bytes).unwrap();
+        let server = dir.path().join("Jarvis/llama-server");
+        std::fs::write(&server, "#!/bin/sh\n").unwrap();
+        let path = dir.path().join("Jarvis/settings.json");
+        let value = serde_json::json!({
+            "version": 1,
+            "main_brain": "lfm3-1.7b",
+            "bigger_brain": "gemma4-12b",
+            "models_dir": models,
+            "llama_server_path": server,
+            "engine": {
+                "port": port,
+                "context_tokens": 16384,
+                "threads": 4,
+                "gpu_device": gpu
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let settings = load_host_settings(Some(path)).unwrap();
+        (settings, dir)
+    }
+
+    #[test]
+    fn llama_model_without_flags_comes_from_jarvis_settings() {
+        let (settings, _dir) = fake_jarvis(9944, Some("Vulkan0"));
+        assert_eq!(settings.jarvis.engine.port, 9944);
+        let (spec, _provider) = llama_model(&LlamaOptions::default(), false, &settings)
+            .unwrap()
+            .expect("a model from Jarvis settings");
+        assert_eq!(spec.context_tokens, 16384);
+        assert!(spec.estimated_dedicated_vram_bytes > 0);
+        assert_eq!(spec.estimated_shared_vram_bytes, 0);
+        assert!(spec.estimated_resident_bytes >= 256 * 1024 * 1024);
+        assert!(settings.jarvis_paths.api_key_file.is_file());
+        let key = std::fs::read_to_string(&settings.jarvis_paths.api_key_file).unwrap();
+        assert!(key.trim().len() >= 32);
+    }
+
+    #[test]
+    fn llama_model_on_cpu_has_no_vram_estimate_and_missing_model_is_none() {
+        let (settings, dir) = fake_jarvis(9944, None);
+        let (spec, _provider) = llama_model(&LlamaOptions::default(), false, &settings)
+            .unwrap()
+            .unwrap();
+        assert_eq!(spec.estimated_dedicated_vram_bytes, 0);
+        std::fs::remove_file(dir.path().join("Jarvis/models/LFM3-1.7B-Q4_K_M.gguf")).unwrap();
+        assert!(llama_model(&LlamaOptions::default(), false, &settings)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn partial_llama_flags_are_still_an_error() {
+        let (settings, _dir) = fake_jarvis(9944, None);
+        let options = LlamaOptions {
+            server: Some(PathBuf::from("/x/llama-server")),
+            ..Default::default()
+        };
+        let error = llama_model(&options, false, &settings).unwrap_err();
+        assert!(
+            error.contains("--llama-server, --llama-model and --llama-key"),
+            "{error}"
+        );
+    }
 }

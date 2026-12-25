@@ -14,6 +14,12 @@ jarvis-host run --enabled ...       # explicit live Voice startup
 
 Live mode requires Windows, `--features native-audio`, and explicit TinyASR/eSpeak worker and model paths. `--vault-root DIR` selects a Notepad vault; the default is `%USERPROFILE%\Documents\LyfeOS Notes`. TinyASR and eSpeak NG remain separate one-shot OS processes; no GPL provider is linked into the host. A crashed ASR/TTS process is retried once in a fresh process. Timeouts and cancellation are not retried.
 
+## Settings
+
+The host reads the Jarvis settings file that `jarvis-settings` writes (`%APPDATA%\Jarvis\settings.json` on Windows, `~/.config/jarvis/settings.json` on Linux; `--settings FILE` selects another file). On first run the legacy LyfeOS values are imported read-only and kept under `legacy_lyfeos`; the LyfeOS settings file is never written. The host reads the push-to-talk hotkey (and checks clashes with the shared hotkey list), the pill and echo flags, the main and bigger brain, and the local engine values. Performance-mode spoken commands save `performance.mode` to the Jarvis file (in `legacy_lyfeos`). `Session` still reads its own LyfeOS file for the mode, so that interop is not switched yet. Bigger models come from the Jarvis settings file through `jarvis_settings::backend::JarvisBackend`; `EchoSettings` in `desktop-agent` is no longer loaded by the host.
+
+`--llama-server`, `--llama-model` and `--llama-key` are still accepted, and must be given together. Without any `--llama-*` flags the host uses llama.cpp, the main-brain `.gguf` and the API key file saved by the settings screen (port, context, threads and GPU device from the settings engine). Partial `--llama-*` flags are an error.
+
 Push-to-talk is the default. Supplying `--wake-ref WAV` enables the template wake-word detector instead. Time, sums, music control, timers, reminders, the weather, performance modes, lock and sleep need no model. LFM 3 (`--llama-...`) and Peter's voice (`--pocket-...`) are optional, see [the host guide](../../docs/jarvis/HOST.md#quick-answers-lfm-3-and-peters-voice).
 
 ## Voice commands for apps

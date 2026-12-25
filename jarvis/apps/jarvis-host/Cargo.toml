@@ -20,6 +20,7 @@ desktop-agent = { path = "../../../echo/apps/desktop-agent" }
 hotkeys = { path = "../../../shared/crates/hotkeys" }
 jarvis-core = { path = "../jarvis" }
 jarvis-pill = { path = "../jarvis-pill" }
+jarvis-settings = { path = "../jarvis-settings" }
 lyfe-voice = { path = "../../services/voice", default-features = false }
 notifications-core = { path = "../../../shared/apps/notifications" }
 resource-engine = { path = "../../../shared/apps/resource-engine" }

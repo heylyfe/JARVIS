@@ -2,10 +2,9 @@
 #![allow(unsafe_code)]
 
 use crate::quick_answers::asked;
+use jarvis_settings::backend::JarvisBackend;
 use lyfe_voice::contract::Language::{self, English, French};
-use settings::{
-    PerUserConfigBackend, SettingValue, SettingsBackend, PERFORMANCE_MODE, PERFORMANCE_MODES,
-};
+use settings::{SettingValue, SettingsBackend, PERFORMANCE_MODE, PERFORMANCE_MODES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
@@ -137,14 +136,9 @@ pub(crate) fn answer(text: &str) -> Option<(String, Language)> {
                 "Le PC se met en veille dans 5 secondes.".into(),
             )
         }),
-        Ask::Mode(_) | Ask::WhichMode => PerUserConfigBackend::default_path()
-            .map_err(|error| error.to_string())
-            .and_then(|path| {
-                mode(
-                    ask,
-                    &mut PerUserConfigBackend::new(path),
-                    session_core::gaming().is_some(),
-                )
+        Ask::Mode(_) | Ask::WhichMode => JarvisBackend::load(None)
+            .and_then(|(mut backend, _status)| {
+                mode(ask, &mut backend, session_core::gaming().is_some())
             }),
     };
     let said = match (done, language) {
@@ -155,10 +149,10 @@ pub(crate) fn answer(text: &str) -> Option<(String, Language)> {
     Some((said, language))
 }
 
-/// Saves the setting that Session follows, or reads it. In English and French.
+/// Saves the setting in the Jarvis settings file, or reads it. In English and French.
 fn mode(
     ask: Ask,
-    backend: &mut PerUserConfigBackend,
+    backend: &mut JarvisBackend,
     session_runs: bool,
 ) -> Result<(String, String), String> {
     let mode = match ask {
@@ -261,13 +255,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_is_saved_where_session_looks() {
+    fn a_mode_is_saved_in_the_jarvis_settings_file() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("config.json");
-        let mut backend = PerUserConfigBackend::new(path.clone());
+        let path = folder.path().join("Jarvis/settings.json");
+        let (mut backend, status) = JarvisBackend::load(Some(&path)).unwrap();
+        assert!(status.created);
         let said = mode(Ask::Mode("saver"), &mut backend, true).unwrap();
         assert_eq!(said.0, "Saver mode is on.");
-        let mut again = PerUserConfigBackend::new(path);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["legacy_lyfeos"][PERFORMANCE_MODE], "saver");
+        let (mut again, _) = JarvisBackend::load(Some(&path)).unwrap();
         assert_eq!(
             mode(Ask::WhichMode, &mut again, true).unwrap().1,
             "Le mode Saver est activé."

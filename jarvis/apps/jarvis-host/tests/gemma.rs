@@ -103,23 +103,29 @@ impl Engine {
     }
 }
 
-/// JARVIS with a pretend LFM 3, and this bigger model picked in Settings.
+/// JARVIS with a pretend LFM 3, and this bigger model picked in the Jarvis
+/// settings file. The bigger brain name comes from the catalog (derived
+/// `echo.big_model`); `model` here only picks Gemma or another brain.
 fn jarvis(port: u16, model: &str) -> (HostCoreAdapter, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.json");
-    let text =
-        |key: &str, value: &str| format!(r#""{key}": {{ "type": "string", "value": "{value}" }}"#);
-    let values = [
-        text("echo.big_engine", "llama.cpp"),
-        text("echo.big_url", &format!("http://127.0.0.1:{port}")),
-        text("echo.big_model", model),
-    ];
-    let values = values.join(",");
-    std::fs::write(
-        &path,
-        format!(r#"{{"version": 2, "values": {{{values}}}}}"#),
-    )
-    .unwrap();
+    let path = dir.path().join("Jarvis/settings.json");
+    let bigger_brain = if model.to_lowercase().contains("gemma") {
+        "gemma4-12b"
+    } else {
+        "qwen3-1.7b"
+    };
+    let value = serde_json::json!({
+        "version": 1,
+        "main_brain": "lfm3-1.7b",
+        "bigger_brain": bigger_brain,
+        "legacy_lyfeos": {
+            "echo.big_engine": "llama.cpp",
+            "echo.big_url": format!("http://127.0.0.1:{port}"),
+            "echo.big_model": model
+        }
+    });
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
 
     let mut adapter = HostCoreAdapter::new().unwrap();
     let (provider, _) =

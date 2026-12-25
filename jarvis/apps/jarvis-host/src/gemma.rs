@@ -9,7 +9,9 @@ use desktop_agent::PlannerCancellation;
 use jarvis_core::context::{ContextMessage, MessageRole};
 use jarvis_core::model::Guest;
 use jarvis_core::{CancelToken, CoreError, Language as CoreLanguage};
+use jarvis_settings::backend::JarvisBackend;
 use lyfe_voice::contract::Language::{self, English, French};
+use settings::SettingsBackend;
 use std::path::Path;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -173,16 +175,54 @@ impl Line {
     }
 }
 
+/// The bigger model picked in the Jarvis settings file.
+pub(crate) struct GemmaPick {
+    pub engine: String,
+    pub url: String,
+    pub model: String,
+}
+
+/// Reads `echo.big_engine`, `echo.big_url` and `echo.big_model` from the
+/// Jarvis settings file (including the values derived from the bigger brain
+/// and engine port). None when no bigger model is picked locally.
+pub(crate) fn pick(settings: Option<&Path>) -> Result<Option<GemmaPick>, String> {
+    let (mut backend, _status) = JarvisBackend::load(settings)?;
+    let text = |backend: &mut JarvisBackend, key: &str| -> Result<String, String> {
+        match backend.read(key).map_err(|error| error.to_string())? {
+            Some(settings::SettingValue::String(value)) => Ok(value),
+            Some(other) => Err(format!("{key} must be text, got {other}")),
+            None => Ok(String::new()),
+        }
+    };
+    let engine = text(&mut backend, settings::ECHO_BIG_ENGINE)?;
+    let engine = engine.trim().to_string();
+    if engine.is_empty()
+        || engine == settings::ECHO_ENGINE_FROM_FILE
+        || engine == settings::ECHO_BIG_ENGINE_OFF
+    {
+        return Ok(None);
+    }
+    let model = text(&mut backend, settings::ECHO_BIG_MODEL)?;
+    if model.trim().is_empty() {
+        return Ok(None);
+    }
+    let url = text(&mut backend, settings::ECHO_BIG_URL)?;
+    Ok(Some(GemmaPick { engine, url, model }))
+}
+
 pub(crate) struct Gemma(BigChat);
 
 impl Gemma {
     /// Finds Gemma and waits for one answer, so the model is loaded.
     pub(crate) fn summon(
-        settings: Option<&Path>,
+        picked: Option<&GemmaPick>,
         language: Language,
         cancel: &CancelToken,
     ) -> Result<Self, Line> {
-        let chat = match BigChat::named(MODEL, settings) {
+        let Some(picked) = picked else {
+            return Err(Line::NotSetUp);
+        };
+        let chat = match BigChat::from_picked(MODEL, &picked.engine, &picked.url, &picked.model) {
             Ok(Some(chat)) => chat,
             Ok(None) => return Err(Line::NotSetUp),
             Err(error) => {

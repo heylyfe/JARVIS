@@ -2,6 +2,8 @@ use jarvis_host::load_host_settings;
 use std::fs;
 use std::path::Path;
 
+/// Writes the Jarvis settings file. LyfeOS keys kept in `legacy_lyfeos` are
+/// the only place old values live; the LyfeOS file itself is never touched.
 fn write_settings(
     path: &Path,
     hotkey: Option<&str>,
@@ -11,23 +13,22 @@ fn write_settings(
     let mut values = Vec::new();
     if let Some(hotkey) = hotkey {
         values.push(format!(
-            r#""jarvis.host.push_to_talk_hotkey": {{ "type": "string", "value": "{hotkey}" }}"#
+            r#""jarvis.host.push_to_talk_hotkey": "{hotkey}""#
         ));
     }
     if let Some(clipboard) = clipboard {
-        values.push(format!(
-            r#""clipboard.hotkey": {{ "type": "string", "value": "{clipboard}" }}"#
-        ));
+        values.push(format!(r#""clipboard.hotkey": "{clipboard}""#));
     }
     if let Some(screenshot) = screenshot {
-        values.push(format!(
-            r#""screenshot.hotkey": {{ "type": "string", "value": "{screenshot}" }}"#
-        ));
+        values.push(format!(r#""screenshot.hotkey": "{screenshot}""#));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
     }
     fs::write(
         path,
         format!(
-            "{{\n  \"version\": 2,\n  \"values\": {{{}}}\n}}\n",
+            "{{\n  \"version\": 1,\n  \"legacy_lyfeos\": {{{}}}\n}}\n",
             values.join(",\n")
         ),
     )
@@ -37,9 +38,12 @@ fn write_settings(
 #[test]
 fn hotkey_defaults_and_normalizes_without_starting_audio() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("settings.json");
+    let path = directory.path().join("Jarvis/settings.json");
     let settings = load_host_settings(Some(path.clone())).unwrap();
     assert_eq!(settings.push_to_talk_hotkey.label(), "Ctrl+Alt+J");
+    // An explicit path creates the Jarvis file and imports nothing.
+    assert!(path.is_file());
+    assert_eq!(settings.jarvis.main_brain, "lfm3-1.7b");
 
     write_settings(&path, Some("alt+shift+f6"), None, None);
     let settings = load_host_settings(Some(path)).unwrap();
@@ -48,9 +52,63 @@ fn hotkey_defaults_and_normalizes_without_starting_audio() {
 }
 
 #[test]
+fn host_reads_echo_flags_and_engine_values_from_the_jarvis_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("Jarvis/settings.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        r#"{
+          "version": 1,
+          "main_brain": "qwen3-1.7b",
+          "bigger_brain": "gemma4-12b",
+          "engine": { "port": 9955, "context_tokens": 16384, "threads": 4, "gpu_device": "Vulkan0" },
+          "legacy_lyfeos": {
+            "jarvis.host.dflash2": true,
+            "jarvis.host.engine_updates": false,
+            "echo.drive_enabled": true,
+            "echo.show_pill": true,
+            "echo.voice_drive": true,
+            "echo.agents": true
+          }
+        }"#,
+    )
+    .unwrap();
+    let settings = load_host_settings(Some(path.clone())).unwrap();
+    assert!(settings.dflash2);
+    assert!(!settings.engine_updates);
+    assert!(settings.drive_enabled);
+    assert!(settings.voice_drive);
+    assert!(settings.agents);
+    assert_eq!(settings.jarvis.main_brain, "qwen3-1.7b");
+    assert_eq!(settings.jarvis.engine.port, 9955);
+    assert_eq!(settings.jarvis.engine.context_tokens, 16384);
+    assert_eq!(settings.jarvis_paths.config_file, path);
+
+    // With the pill hidden, hands-on voice drive and agents are off.
+    fs::write(
+        &path,
+        r#"{
+          "version": 1,
+          "legacy_lyfeos": {
+            "echo.drive_enabled": true,
+            "echo.show_pill": false,
+            "echo.voice_drive": true,
+            "echo.agents": true
+          }
+        }"#,
+    )
+    .unwrap();
+    let settings = load_host_settings(Some(path)).unwrap();
+    assert!(settings.drive_enabled);
+    assert!(!settings.voice_drive);
+    assert!(!settings.agents);
+}
+
+#[test]
 fn hotkey_conflicts_with_clipboard_and_screenshot_shortcuts() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("settings.json");
+    let path = directory.path().join("Jarvis/settings.json");
     for (hotkey, clipboard, screenshot, expected) in [
         (
             Some("Ctrl+Alt+J"),
@@ -75,7 +133,7 @@ fn hotkey_conflicts_with_clipboard_and_screenshot_shortcuts() {
 #[test]
 fn hotkey_conflicts_with_every_other_shortcut() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("settings.json");
+    let path = directory.path().join("Jarvis/settings.json");
     write_settings(&path, Some("Ctrl+Alt+Down"), None, None);
     let error = load_host_settings(Some(path)).err().unwrap();
     assert!(error.contains("conflicts with Park this window"), "{error}");
@@ -84,7 +142,7 @@ fn hotkey_conflicts_with_every_other_shortcut() {
 #[test]
 fn invalid_hotkey_fails_before_live_startup() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("settings.json");
+    let path = directory.path().join("Jarvis/settings.json");
     write_settings(&path, Some("Ctrl+J"), None, None);
     let error = load_host_settings(Some(path)).err().unwrap();
     assert!(error.contains("at least two modifiers"), "{error}");

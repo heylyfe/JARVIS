@@ -42,7 +42,7 @@ pub struct HostCoreAdapter {
     keeper: Option<ModelKeeper>,
     /// Gemma, while the person talks with it, and when they last spoke.
     gemma: Mutex<Option<(Arc<Gemma>, Instant)>>,
-    settings: Option<PathBuf>,
+    gemma_pick: Option<gemma::GemmaPick>,
     /// Stops the answer that is being worked out.
     turn: Mutex<CancelToken>,
     answering: AtomicBool,
@@ -149,7 +149,7 @@ impl HostCoreAdapter {
             core: Arc::new(Mutex::new(core)),
             keeper: None,
             gemma: Mutex::new(None),
-            settings: None,
+            gemma_pick: None,
             turn: Mutex::new(CancelToken::new()),
             answering: AtomicBool::new(false),
             apps,
@@ -207,9 +207,16 @@ impl HostCoreAdapter {
         }
     }
 
-    /// Where the bigger model is picked. None is the person's own Settings.
+    /// Where the bigger model is picked: the Jarvis settings file. None is
+    /// the per-user Jarvis settings file.
     pub fn use_settings(&mut self, path: Option<PathBuf>) {
-        self.settings = path;
+        self.gemma_pick = match gemma::pick(path.as_deref()) {
+            Ok(pick) => pick,
+            Err(error) => {
+                eprintln!("jarvis-host: cannot read bigger-model settings: {error}");
+                None
+            }
+        };
     }
 
     /// Who the person talks with, if not JARVIS's own model. Gemma leaves by
@@ -265,7 +272,7 @@ impl HostCoreAdapter {
                 }
                 say(Line::Coming.text(language));
                 self.answering.store(true, Ordering::Release);
-                let came = Gemma::summon(self.settings.as_deref(), language, &turn);
+                let came = Gemma::summon(self.gemma_pick.as_ref(), language, &turn);
                 self.answering.store(false, Ordering::Release);
                 match came {
                     Ok(came) => {
