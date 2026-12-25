@@ -25,6 +25,38 @@ use crate::update::{self, GitHubUpdateSource, UpdateSource};
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const LOCAL_BUILD_LABEL: &str = "local build (not from a release)";
+
+/// Checks that the About version, release tag and commit cannot disagree.
+/// The crate version is the source of truth: a release tag must be exactly
+/// `v<crate version>`, and a local build must use the plain local label.
+fn check_about_identity(version: &str, release: &str, commit: &str) -> Result<(), String> {
+    if release == LOCAL_BUILD_LABEL {
+        if commit != "unknown"
+            && !(commit.len() == 7
+                && commit
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        {
+            return Err(format!("commit {commit:?} is not a 7-character git hash"));
+        }
+        return Ok(());
+    }
+    let expected = format!("v{version}");
+    if release != expected {
+        return Err(format!(
+            "release {release:?} does not match crate version {version:?} (expected {expected:?})"
+        ));
+    }
+    if !(commit.len() == 7
+        && commit
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    {
+        return Err(format!("commit {commit:?} is not a 7-character git hash"));
+    }
+    Ok(())
+}
 
 pub struct AppState {
     pub paths: Paths,
@@ -1708,8 +1740,8 @@ fn about_snapshot(state: &AppState) -> Value {
             loaded_model.unwrap_or_else(|| "No model reported".to_string()),
         )
     };
-    let commit = option_env!("JARVIS_COMMIT").unwrap_or("unknown");
-    let release = option_env!("JARVIS_RELEASE").unwrap_or("local build (not from a release)");
+    let commit = env!("JARVIS_COMMIT");
+    let release = env!("JARVIS_RELEASE");
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "release": release,
@@ -4254,9 +4286,14 @@ os._exit(0)
         let (status, about) = call(&server.base, "GET", "/api/about", None);
         assert_eq!(status, 200, "{about}");
         assert_eq!(about["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(about["release"], env!("JARVIS_RELEASE"));
         assert_eq!(
-            about["release"],
-            option_env!("JARVIS_RELEASE").unwrap_or("local build (not from a release)")
+            check_about_identity(
+                about["version"].as_str().unwrap(),
+                about["release"].as_str().unwrap(),
+                about["commit"].as_str().unwrap(),
+            ),
+            Ok(())
         );
         assert!(!about["release"].as_str().unwrap().is_empty());
         assert!(!about["commit"].as_str().unwrap().is_empty());
@@ -4277,6 +4314,30 @@ os._exit(0)
         assert_eq!(info["download_url"], "https://github.com/heylyfe/JARVIS/releases/tag/v9.9.9");
         assert!(info["note"].as_str().unwrap().contains("does not update itself"), "{info}");
 
+    }
+
+    #[test]
+    fn about_identity_version_tag_and_commit_do_not_drift() {
+        let version = env!("CARGO_PKG_VERSION");
+        let release = env!("JARVIS_RELEASE");
+        let commit = env!("JARVIS_COMMIT");
+        check_about_identity(version, release, commit).unwrap();
+        if release == LOCAL_BUILD_LABEL {
+            assert_eq!(release, "local build (not from a release)");
+        } else {
+            assert_eq!(release, format!("v{version}"));
+        }
+
+        assert_eq!(
+            check_about_identity("0.2.0", "v0.3.1", "08a9755"),
+            Err("release \"v0.3.1\" does not match crate version \"0.2.0\" (expected \"v0.2.0\")".to_string())
+        );
+        assert_eq!(check_about_identity("0.3.1", "v0.3.1", "08a9755"), Ok(()));
+        assert_eq!(check_about_identity("0.3.1", LOCAL_BUILD_LABEL, "08a9755"), Ok(()));
+        assert_eq!(check_about_identity("0.3.1", LOCAL_BUILD_LABEL, "unknown"), Ok(()));
+        assert!(check_about_identity("0.3.1", "v0.3.0", "08a9755").is_err());
+        assert!(check_about_identity("0.3.1", "v0.3.1", "not-a-sha").is_err());
+        assert!(check_about_identity("0.3.1", LOCAL_BUILD_LABEL, "not-a-sha").is_err());
     }
 
     #[test]
