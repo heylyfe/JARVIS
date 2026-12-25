@@ -3344,6 +3344,7 @@ os._exit(0)
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
+    #[cfg(unix)]
     #[test]
     fn quit_stops_a_running_engine_before_exit() {
         let server = start_test_server(None);

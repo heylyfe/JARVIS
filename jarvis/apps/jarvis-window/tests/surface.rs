@@ -50,9 +50,11 @@ fn linux_window_helper_open_mode_serves_page_without_webkit_display() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let dir = tempfile::tempdir().unwrap();
-    let config_home = dir.path().join("config");
-    let data_home = dir.path().join("data");
+    let dir = std::env::temp_dir().join(format!("jarvis-window-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_home = dir.join("config");
+    let data_home = dir.join("data");
     let mut child = Command::new(env!("CARGO_BIN_EXE_jarvis-settings-window"))
         .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--open"])
         .env("JARVIS_SETTINGS_NO_BROWSER", "1")
@@ -83,4 +85,5 @@ fn linux_window_helper_open_mode_serves_page_without_webkit_display() {
     }
     let _ = child.kill();
     let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
 }

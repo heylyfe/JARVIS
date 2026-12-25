@@ -19,7 +19,9 @@ use jarvis_settings::app::{self, Args};
 use jarvis_settings::server::{self, AppState};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+#[cfg(windows)]
+use tao::event_loop::EventLoopProxy;
 use tao::window::{Icon as WindowIcon, Window, WindowBuilder};
 use wry::{NewWindowResponse, WebView, WebViewBuilder};
 
@@ -29,6 +31,7 @@ const MENU_STOP_ENGINE: &str = "stop-engine";
 const MENU_UNLOAD_MODEL: &str = "unload-model";
 const MENU_QUIT: &str = "quit";
 
+#[cfg_attr(not(windows), allow(dead_code))]
 const MENU_ITEMS: [(&str, &str); 5] = [
     (MENU_OPEN_SETTINGS, "Open settings"),
     (MENU_START_ENGINE, "Start engine"),
@@ -60,6 +63,7 @@ fn tray_action(id: &str) -> Option<TrayAction> {
 #[derive(Debug)]
 enum UserEvent {
     Focus,
+    #[cfg_attr(not(windows), allow(dead_code))]
     TrayMenu(String),
     TrayActionDone(Result<String, String>),
 }
@@ -138,7 +142,9 @@ fn run(args: Args) -> Result<(), String> {
 
     let host = args.host.clone();
     let port = addr.port();
+    #[cfg(windows)]
     let mut tray: Option<TrayHandle> = None;
+    #[cfg(windows)]
     let mut tray_available = false;
     let mut quitting = false;
 
@@ -167,14 +173,27 @@ fn run(args: Args) -> Result<(), String> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if tray_available && !quitting {
+                let hide_to_tray = {
+                    #[cfg(windows)]
+                    {
+                        tray_available && !quitting
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        false
+                    }
+                };
+                if hide_to_tray {
                     // Keep the server and tray alive; Open settings brings the
                     // window back. Quit from the tray exits and stops engines.
                     window.set_visible(false);
                 } else {
                     quitting = true;
                     let _ = state.stop_running_engines();
-                    tray = None;
+                    #[cfg(windows)]
+                    {
+                        tray = None;
+                    }
                     *control_flow = ControlFlow::Exit;
                 }
             }
@@ -186,7 +205,10 @@ fn run(args: Args) -> Result<(), String> {
                     // engine process is left behind.
                     quitting = true;
                     let _ = state.stop_running_engines();
-                    tray = None;
+                    #[cfg(windows)]
+                    {
+                        tray = None;
+                    }
                     *control_flow = ControlFlow::Exit;
                 }
                 Some(action @ (TrayAction::StartEngine
@@ -351,11 +373,6 @@ struct TrayHandle {
     _menu: tray_icon::menu::Menu,
     _items: Vec<tray_icon::menu::MenuItem>,
 }
-
-/// Linux has no tray icon here; the placeholder keeps the event-loop state
-/// shape the same so closing the window exits cleanly.
-#[cfg(not(windows))]
-struct TrayHandle;
 
 #[cfg(windows)]
 fn create_tray(proxy: EventLoopProxy<UserEvent>) -> Result<TrayHandle, String> {
