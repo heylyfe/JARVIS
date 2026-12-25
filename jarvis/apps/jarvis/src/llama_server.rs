@@ -275,6 +275,9 @@ pub struct LlamaServerProvider {
     cleanup_error: Option<String>,
     repair_schema: Option<Value>,
     gpu_memory: fn(u32) -> Option<GpuMemory>,
+    /// True when the server is owned by another program (Jarvis Settings); the
+    /// provider connects to it and never starts or stops its process.
+    attached: bool,
 }
 
 impl Debug for LlamaServerProvider {
@@ -299,6 +302,18 @@ impl LlamaServerProvider {
         )
     }
 
+    /// Connects to a llama-server another program already manages, such as the
+    /// engine started by Jarvis Settings. The provider never spawns or kills it.
+    pub fn attached(config: LlamaServerConfig) -> Self {
+        let mut provider = Self::with_backends(
+            config,
+            Box::new(StdProcessBackend),
+            Box::new(TcpHttpFactory),
+        );
+        provider.attached = true;
+        provider
+    }
+
     fn with_backends(
         config: LlamaServerConfig,
         process_backend: Box<dyn ProcessBackend>,
@@ -320,6 +335,7 @@ impl LlamaServerProvider {
             cleanup_error: None,
             repair_schema: None,
             gpu_memory: process_gpu_memory,
+            attached: false,
         }
     }
 
@@ -481,6 +497,9 @@ impl LlamaServerProvider {
     }
 
     fn ensure_running(&mut self) -> Result<()> {
+        if self.attached {
+            return Ok(());
+        }
         if !self.loaded && self.child.is_none() {
             return Err(CoreError::ModelUnavailable(
                 "llama-server provider is not loaded".to_string(),
@@ -510,6 +529,9 @@ impl LlamaServerProvider {
     }
 
     fn sample_usage(&mut self) -> Result<()> {
+        if self.attached {
+            return Ok(());
+        }
         let pid = self
             .child
             .as_ref()
@@ -542,6 +564,11 @@ impl LlamaServerProvider {
         self.loaded = false;
         self.http = None;
         self.context_tokens = 0;
+        if self.attached {
+            self.usage = ResourceUsage::default();
+            self.cleanup_error = None;
+            return Ok(());
+        }
         let Some(mut child) = self.child.take() else {
             self.usage = ResourceUsage::default();
             self.cleanup_error = None;
@@ -631,22 +658,24 @@ impl LlamaServerProvider {
 impl LlamaServerProvider {
     fn start(&mut self, spec: &ModelSpec, cancel: &CancelToken) -> Result<()> {
         cancel.check()?;
-        if self.loaded && self.child.is_some() {
+        if self.loaded && (self.attached || self.child.is_some()) {
             return Ok(());
         }
         self.config.validate(spec)?;
-        if self.child.is_some() {
+        if !self.attached && self.child.is_some() {
             self.terminate().map_err(|error| {
                 CoreError::Internal(format!("Previous llama-server cleanup failed: {error}"))
             })?;
         }
         let api_key = read_api_key(&self.config.api_key_file)?;
-        let launch = self.config.launch_spec(spec);
         self.logs = DiagnosticLog::default();
-        let child = self
-            .process_backend
-            .spawn(&launch, self.logs.clone(), &api_key)?;
-        self.child = Some(child);
+        if !self.attached {
+            let launch = self.config.launch_spec(spec);
+            let child = self
+                .process_backend
+                .spawn(&launch, self.logs.clone(), &api_key)?;
+            self.child = Some(child);
+        }
         let started = Instant::now();
         let result = (|| {
             let http = self.http_factory.connect(
@@ -658,7 +687,11 @@ impl LlamaServerProvider {
             self.http = Some(http);
             self.wait_until_ready(spec, cancel)?;
             self.loaded = true;
-            self.sample_usage()?;
+            if self.attached {
+                self.usage = attached_usage(spec);
+            } else {
+                self.sample_usage()?;
+            }
             self.telemetry.load_duration = started.elapsed();
             self.telemetry.total_loads = self.telemetry.total_loads.saturating_add(1);
             Ok(())
@@ -691,8 +724,8 @@ impl LlamaServerProvider {
             if streaming {
                 body["stream"] = json!(true);
             }
-            let pid = self.child.as_ref().expect("running child").id();
-            let cpu_started = process_cpu_time(pid);
+            let pid = self.child.as_ref().map(|child| child.id());
+            let cpu_started = pid.and_then(process_cpu_time);
             let started = Instant::now();
             let mut first_token = None;
             let response = if streaming {
@@ -816,7 +849,7 @@ impl LlamaServerProvider {
                 )));
             }
             let elapsed = started.elapsed();
-            let cpu_finished = process_cpu_time(pid);
+            let cpu_finished = pid.and_then(process_cpu_time);
             let cpu_percent = match (cpu_started, cpu_finished) {
                 (Some(start), Some(end)) if elapsed.as_secs_f64() > 0.0 => {
                     let used = end.total().saturating_sub(start.total()).as_secs_f64();
@@ -896,6 +929,7 @@ impl ModelProvider for LlamaServerProvider {
             (&result, &self.config.device, &self.config.draft_model)
         {
             if !matches!(error, CoreError::Cancelled | CoreError::InvalidInput(_))
+                && !self.attached
                 && self.child.is_none()
             {
                 eprintln!("jarvis: DFlash2 did not work, going on without it: {error}");
@@ -906,6 +940,7 @@ impl ModelProvider for LlamaServerProvider {
         match (&result, &self.config.device) {
             (Err(error), LlamaDevice::Gpu(name))
                 if !matches!(error, CoreError::Cancelled | CoreError::InvalidInput(_))
+                    && !self.attached
                     && self.child.is_none() =>
             {
                 eprintln!("jarvis: {name} did not work, using the processor instead: {error}");
@@ -938,11 +973,11 @@ impl ModelProvider for LlamaServerProvider {
     }
 
     fn is_loaded(&self) -> bool {
-        self.loaded && self.child.is_some()
+        self.loaded && (self.attached || self.child.is_some())
     }
 
     fn needs_cleanup(&self) -> bool {
-        self.child.is_some()
+        !self.attached && self.child.is_some()
     }
 
     fn turn_metrics(&self) -> Option<ModelTurnMetrics> {
@@ -968,6 +1003,21 @@ impl Drop for LlamaServerProvider {
         if let Err(error) = self.terminate() {
             eprintln!("JARVIS llama-server cleanup failed during drop: {error}");
         }
+    }
+}
+
+/// Usage for a server owned by Jarvis Settings. Its live memory is shown by
+/// the Settings Monitor; the Core budget uses the model's own estimate here.
+fn attached_usage(spec: &ModelSpec) -> ResourceUsage {
+    let resident = spec.estimated_resident_bytes;
+    ResourceUsage {
+        private_resident_bytes: Some(resident),
+        shared_resident_bytes: Some(0),
+        resident_bytes: Some(resident),
+        private_commit_bytes: Some(resident),
+        virtual_bytes: Some(resident),
+        dedicated_vram_bytes: Some(spec.estimated_dedicated_vram_bytes),
+        shared_vram_bytes: Some(spec.estimated_shared_vram_bytes),
     }
 }
 

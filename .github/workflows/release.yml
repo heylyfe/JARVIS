@@ -124,7 +124,9 @@ jobs:
           set -euo pipefail
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-settings/Cargo.toml
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-window/Cargo.toml
-          cargo build --release --locked --manifest-path jarvis/apps/jarvis-host/Cargo.toml --features native-audio
+          # Linux console host without native-audio: runs without ALSA or
+          # bundled voice workers; see docs/LINUX.md.
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-host/Cargo.toml
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-pill/Cargo.toml
           cargo build --release --locked --manifest-path echo/apps/desktop-agent/Cargo.toml
 

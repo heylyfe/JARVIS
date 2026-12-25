@@ -6,7 +6,7 @@ use crate::watch::HostWatch;
 use jarvis_pill::{apply_voice_event, PillConfig, PillFrame, PillInput, PillModel, PillState};
 use lyfe_voice::asr::AsrProvider;
 use lyfe_voice::contract::{AudioOutputEvent, Language, VoiceEvent, VoiceInputEvent};
-use lyfe_voice::error::VoiceResult;
+use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::io::{AudioDeviceInfo, AudioInput, AudioOutput};
 use lyfe_voice::metrics::MetricsSnapshot;
 use lyfe_voice::pipeline::VoicePipeline;
@@ -163,6 +163,34 @@ impl FakeAudioInput {
     }
 }
 
+/// No microphone: keeps the voice pipeline idle while the console handles typed
+/// commands. Capturing only waits for cancellation, so it uses no audio device.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SilentAudioInput;
+
+impl AudioInput for SilentAudioInput {
+    fn name(&self) -> &str {
+        "console-only"
+    }
+
+    fn list_devices(&self) -> VoiceResult<Vec<AudioDeviceInfo>> {
+        Ok(Vec::new())
+    }
+
+    fn capture(
+        &self,
+        _device_id: Option<&str>,
+        _target_sample_rate: u32,
+        cancel: &CancellationToken,
+        _on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+    ) -> VoiceResult<()> {
+        loop {
+            cancel.check()?;
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
 impl AudioInput for FakeAudioInput {
     fn name(&self) -> &str {
         "fake-mic-test"
@@ -286,9 +314,12 @@ where
     let hidden = renderer.hide();
     let metrics = pipeline.metrics().snapshot();
     result?;
-    joined
-        .map_err(|_| "Voice thread panicked".to_string())?
-        .map_err(|error| error.to_string())?;
+    // Quitting right away can cancel the worker before its first line.
+    if let Err(error) = joined.map_err(|_| "Voice thread panicked".to_string())? {
+        if !matches!(error, VoiceError::Cancelled) {
+            return Err(error.to_string());
+        }
+    }
     hidden?;
     Ok(metrics)
 }

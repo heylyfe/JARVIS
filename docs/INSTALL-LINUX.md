@@ -46,7 +46,7 @@ It removes all five binaries (including `desktop-agent`), `jarvis.desktop`, the 
 - The settings screen with the live Monitor: RAM from `/proc/meminfo`; VRAM from AMD/Intel sysfs or NVIDIA `nvidia-smi`; power from `nvidia-smi` or hwmon; context tokens from llama.cpp, and model/endpoint info from Strata and Magnitude.
 - Engine downloads, Start/Stop and logs for llama.cpp, Strata and Magnitude (headless on loopback). Unsloth Studio is store-only.
 - Model downloads with size/SHA-256 checks, resume and cancel; the Model checker scan/import; model removal (a model in use by a running engine is refused).
-- `jarvis-host` console mode and `mic-test`; the voice bridge library and test worker; `jarvis-pill-demo` prints pill states in the terminal.
+- `jarvis-host run --enabled` console mode (no workers, microphone or ALSA needed): type Core commands, answers print as `Jarvis: ...`, and timers, game mode and quiet hours work. `jarvis-host mic-test`, the voice bridge library and test worker, and `jarvis-pill-demo` pill states in the terminal.
 - `desktop-agent serve` builds on Linux and uses the shared Jarvis settings brain and engine; turn on Settings -> Echo first (off by default).
 
 ## Notes
@@ -54,7 +54,7 @@ It removes all five binaries (including `desktop-agent`), `jarvis.desktop`, the 
 - Strata's downloaded package is the control (headless) bundle; it does not include Strata's GPU engine. With the engine installed and a Strata run config it starts normally. On a PC without that engine, Strata's built-in scripted engine can be selected for a smoke test with `POST /api/engines/strata/settings` and `{"port":8080,"profile":"/path/to/run.json","engine":"mock"}`; the run config needs `exe`, `tokenizer` and `args` fields. The Monitor then reads the model id and context limit that Strata reports.
 - Magnitude installs its own inference engine on its first `serve` start (about 336 MB) and answers on loopback.
 - First run with no settings file opens the setup screen (LFM 3 1.7B or Gemma 4 12B, engine and model download, Start Jarvis); Skip keeps defaults and the flow does not open again. Echo has an off-by-default switch in the same settings file and uses the saved brain and engine.
-- `--features native-audio` builds and links when the ALSA development headers and library are available; on a machine without root they can be downloaded as `.deb` files and extracted. Capture was tested on Linux through a virtual ALSA device (the sandbox had no `/dev/snd`) and through the real TinyASR + llama.cpp + eSpeak voice bridge; a real microphone/speaker still needs a test on a PC with audio hardware.
+- The default Linux host build is console-only and needs no audio library. `--features native-audio` builds and links when the ALSA development headers and library are available; on a machine without root they can be downloaded as `.deb` files and extracted. Capture was tested on Linux through a virtual ALSA device (the sandbox had no `/dev/snd`) and through the real TinyASR + llama.cpp + eSpeak voice bridge; a real microphone/speaker still needs a test on a PC with audio hardware.
 - Strata's GPU engine was not available on the CPU-only test machine (`strata update --check`: no engine for this PC, needs `cpu`). The mock engine starts and is read by the Monitor (model and context limit only, no current context use).
 
 ## Windows-only for now

@@ -4,21 +4,29 @@ use jarvis_core::model::{ModelRole, ModelSpec};
 use jarvis_host::{
     load_host_settings, look_for_engine_updates, platform_hotkey, run_host_watched, ActivityPoll,
     FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter, HostRenderer, HostSettings,
-    HostWatch, HotkeyBackend, NoopHotkey, NoteVault, QuietTts, RestartingTtsProvider, VoiceAppTable,
-    VoiceHost,
+    HostWatch, HotkeyBackend, NoopHotkey, NoteVault, QuietTts, VoiceAppTable, VoiceHost,
 };
+#[cfg(feature = "native-audio")]
+use jarvis_host::RestartingTtsProvider;
+#[cfg(not(feature = "native-audio"))]
+use jarvis_host::{ConsoleTts, SilentAudioInput};
 #[cfg(windows)]
 use jarvis_host::{ResourceEngineActivity, WithSession};
 use jarvis_pill::{PillConfig, PillFrame};
-use lyfe_voice::asr::{MockAsrProvider, ServedAsrProvider};
+use lyfe_voice::asr::MockAsrProvider;
+#[cfg(feature = "native-audio")]
+use lyfe_voice::asr::ServedAsrProvider;
 use lyfe_voice::contract::Language;
 #[cfg(feature = "native-audio")]
 use lyfe_voice::cpal_io::{CpalAudioInput, CpalAudioOutput};
 use lyfe_voice::io::{AudioInput, AudioOutput, NullAudioOutput};
 use lyfe_voice::metrics::MetricsSnapshot;
 use lyfe_voice::pipeline::{CaptureMode, PipelineConfig};
+#[cfg(feature = "native-audio")]
 use lyfe_voice::pocket::PocketTtsProvider;
-use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider};
+use lyfe_voice::tts::MockTtsProvider;
+#[cfg(feature = "native-audio")]
+use lyfe_voice::tts::ProcessTtsProvider;
 use lyfe_voice::wake_word::{
     DisabledWakeWord, TemplateWakeWord, TemplateWakeWordConfig, WakeWordDetector,
 };
@@ -35,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
+#[cfg(feature = "native-audio")]
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -42,6 +51,7 @@ use resource_engine_bench::sensors::{SensorOptions, WindowsSensorSource};
 
 type AudioPair = (Arc<dyn AudioInput>, Arc<dyn AudioOutput>);
 
+#[cfg(feature = "native-audio")]
 const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
 
 enum Command {
@@ -275,6 +285,7 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         println!("jarvis-host is off; pass --enabled to start Voice explicitly.");
         return Ok(());
     }
+    #[cfg(feature = "native-audio")]
     let (tinyasr_worker, tinyasr_model, tinyasr_vad, espeak_worker) = required_workers(&options)?;
     let settings = load_host_settings(options.settings.path.clone())?;
     let model = llama_model(&options.llama, settings.dflash2, &settings)?;
@@ -283,18 +294,27 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     }
     let hotkey = settings.push_to_talk_hotkey;
     let pill_config = settings.pill;
+    #[cfg(feature = "native-audio")]
     let asr = make_asr(
         &tinyasr_worker,
         &tinyasr_model,
         &tinyasr_vad,
         options.tinyasr_french_model.as_deref(),
     );
+    #[cfg(feature = "native-audio")]
     let espeak = make_tts(&espeak_worker)?;
+    #[cfg(feature = "native-audio")]
     let pocket = pocket_tts(&options, Arc::clone(&espeak))?;
-    let tts = match &pocket {
+    #[cfg(feature = "native-audio")]
+    let tts: Arc<dyn TtsProvider> = match &pocket {
         Some(pocket) => Arc::clone(pocket) as Arc<dyn TtsProvider>,
         None => espeak,
     };
+    #[cfg(not(feature = "native-audio"))]
+    let asr: Arc<dyn lyfe_voice::asr::AsrProvider> =
+        Arc::new(MockAsrProvider::new("console-only", Language::English));
+    #[cfg(not(feature = "native-audio"))]
+    let tts: Arc<dyn TtsProvider> = Arc::new(ConsoleTts::default());
     // Quiet hours mute speech inside the host's TTS wrapper, so Jarvis and
     // Echo stay quiet without changing Echo or the voice pipeline.
     let quiet_speech = Arc::new(AtomicBool::new(false));
@@ -317,6 +337,7 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
             .map_err(|error| error.to_string())?,
         None => eprintln!("No language model is set, so only known commands work."),
     }
+    #[cfg(feature = "native-audio")]
     if let Some(pocket) = pocket {
         let language = options.language;
         core.on_rest(move |rest| {
@@ -327,14 +348,17 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
             }
         });
     }
-    let speech = Arc::clone(&asr);
-    core.on_screen_free(move |free| {
-        if !free {
-            speech.rest();
-        } else if let Err(error) = speech.warm_up() {
-            eprintln!("jarvis-host: {error}");
-        }
-    });
+    #[cfg(feature = "native-audio")]
+    {
+        let speech = Arc::clone(&asr);
+        core.on_screen_free(move |free| {
+            if !free {
+                speech.rest();
+            } else if let Err(error) = speech.warm_up() {
+                eprintln!("jarvis-host: {error}");
+            }
+        });
+    }
     let agent = ControlClient::from_env()?;
     // A wake word can be set off by a video, so only a held key gets hands-on.
     if settings.voice_drive && options.wake_refs.is_empty() {
@@ -348,6 +372,10 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     #[cfg(not(windows))]
     eprintln!("Game and resource sensors are Windows-only; JARVIS runs without them on Linux.");
     let (input, output) = live_audio()?;
+    #[cfg(not(feature = "native-audio"))]
+    eprintln!(
+        "Console mode: no microphone or speaker in this build; type Core commands here to get answers. Build with --features native-audio and worker paths for voice."
+    );
     let capture_mode = if options.wake_refs.is_empty() {
         CaptureMode::PushToTalk
     } else {
@@ -422,6 +450,7 @@ struct LlamaChoice {
 fn llama_provider(
     choice: LlamaChoice,
     dflash2: bool,
+    attached: bool,
 ) -> Result<Option<(ModelSpec, LlamaServerProvider)>, String> {
     let bytes = std::fs::metadata(&choice.model)
         .map_err(|error| format!("cannot read the model {}: {error}", choice.model.display()))?
@@ -462,7 +491,12 @@ fn llama_provider(
         estimated_shared_vram_bytes: 0,
         context_tokens: choice.context_tokens,
     };
-    Ok(Some((spec, LlamaServerProvider::new(config))))
+    let provider = if attached {
+        LlamaServerProvider::attached(config)
+    } else {
+        LlamaServerProvider::new(config)
+    };
+    Ok(Some((spec, provider)))
 }
 
 fn llama_model(
@@ -492,11 +526,13 @@ fn llama_model(
             context_tokens: 8192,
         },
         dflash2,
+        false,
     )
 }
 
 /// No --llama-* flags: use the engine, model, key file and settings that the
-/// Jarvis settings screen saved.
+/// Jarvis settings screen saved. The settings screen owns that engine, so the
+/// host attaches to it instead of starting a second llama-server.
 fn llama_model_from_settings(
     dflash2: bool,
     host: &HostSettings,
@@ -556,9 +592,11 @@ fn llama_model_from_settings(
             context_tokens: jarvis.engine.context_tokens as usize,
         },
         dflash2,
+        true,
     )
 }
 
+#[cfg(feature = "native-audio")]
 fn required_workers(options: &LiveOptions) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
     let paths = match (
         &options.tinyasr_worker,
@@ -590,6 +628,7 @@ fn required_workers(options: &LiveOptions) -> Result<(PathBuf, PathBuf, PathBuf,
     Ok(paths)
 }
 
+#[cfg(feature = "native-audio")]
 fn make_asr(
     worker: &Path,
     model: &Path,
@@ -623,6 +662,7 @@ fn make_asr(
     ))
 }
 
+#[cfg(feature = "native-audio")]
 fn make_tts(worker: &Path) -> Result<Arc<dyn TtsProvider>, String> {
     let args = vec![
         "--one-shot".to_string(),
@@ -639,6 +679,7 @@ fn make_tts(worker: &Path) -> Result<Arc<dyn TtsProvider>, String> {
 }
 
 /// JARVIS's own voice. eSpeak stays for when it is missing or at rest.
+#[cfg(feature = "native-audio")]
 fn pocket_tts(
     options: &LiveOptions,
     fallback: Arc<dyn TtsProvider>,
@@ -680,7 +721,7 @@ fn live_audio() -> Result<AudioPair, String> {
 
 #[cfg(not(feature = "native-audio"))]
 fn live_audio() -> Result<AudioPair, String> {
-    Err("live audio requires rebuilding with --features native-audio".to_string())
+    Ok((Arc::new(SilentAudioInput), Arc::new(NullAudioOutput)))
 }
 
 #[cfg(windows)]
@@ -857,9 +898,11 @@ fn usage() -> &'static str {
         "[--pocket-tts PATH --pocket-home DIR [--voice peter_yearsley]] ",
         "[--llama-server PATH --llama-model GGUF --llama-key FILE ",
         "[--llama-gpu Vulkan0] [--llama-port 9931] [--llama-threads N]]\n\n",
-        "Live mode also needs --features native-audio. The pill overlay window, ",
-        "global hotkey and game sensors are Windows-only; on Linux pill states ",
-        "print in the terminal and Enter toggles push-to-talk. ",
+        "Without --features native-audio, run --enabled works in console mode: ",
+        "answers print in the terminal and workers are not needed. With ",
+        "--features native-audio, it needs the worker paths above. The pill overlay ",
+        "window, global hotkey and game sensors are Windows-only; on Linux pill ",
+        "states print in the terminal and Enter toggles push-to-talk. ",
         "No autostart, admin, or service installation is performed."
     )
 }

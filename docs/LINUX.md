@@ -54,7 +54,7 @@ cargo run --locked                      # prints usage, starts nothing
 cargo run --locked -- mic-test          # scripted audio check, console pill states
 ```
 
-The host reads the same Jarvis settings file. Without `--llama-*` flags it starts llama.cpp with the model and engine saved in Settings. Live mode (`run --enabled`) needs the TinyASR and eSpeak worker paths on every OS. On Linux it also needs `--features native-audio` for a microphone; without it, the host exits with that message. On Linux the Windows app shortcuts (Notepad, Snipping Tool, ...) are skipped, so live voice still starts with Core commands, Echo tasks and answers.
+The host reads the same Jarvis settings file. Without `--llama-*` flags it starts llama.cpp with the model and engine saved in Settings. On Linux the default build is console-only: `jarvis-host run --enabled` needs no workers and no audio library. Type Core commands at the prompt (for example `set a timer for 2 minutes`, `game mode on`, `game mode off`); answers print as `Jarvis: ...` and timers, game mode and quiet hours work. A microphone build uses `--features native-audio` and the TinyASR and eSpeak worker paths (`--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad`, `--espeak-worker`). The Windows app shortcuts (Notepad, Snipping Tool, ...) are skipped on Linux.
 
 ## Engines that work on Linux
 
@@ -66,7 +66,7 @@ The Monitor reads RAM from `/proc/meminfo`, AMD (`amdgpu`) VRAM used and total f
 
 ## What does not work yet on Linux
 
-- Real microphone and speaker capture: `native-audio` builds and links when ALSA development headers and the library are available (they can be extracted from `.deb` files without root). The Linux build was tested without hardware (`/dev/snd` missing): a 16 kHz speech clip was played through a virtual ALSA capture device (FIFO + file plugin) on the same cpal capture path, and the live host reached Thinking/Speaking/Done. The voice bridge end-to-end run used real TinyASR, real llama.cpp with Qwen3 0.6B and real eSpeak NG. A real microphone and speaker still need a test on a PC with audio hardware.
+- Real microphone and speaker capture: the default Linux build is console-only. A `--features native-audio` build links when ALSA development headers and the library are available (they can be extracted from `.deb` files without root). The Linux build was tested without hardware (`/dev/snd` missing): a 16 kHz speech clip was played through a virtual ALSA capture device (FIFO + file plugin) on the same cpal capture path, and the live host reached Thinking/Speaking/Done. The voice bridge end-to-end run used real TinyASR, real llama.cpp with Qwen3 0.6B and real eSpeak NG. A real microphone and speaker still need a test on a PC with audio hardware.
 - The floating pill window: `jarvis-pill-demo` prints pill states in the terminal, and `--frames DIR` writes frames; the topmost overlay is Windows-only.
 - Global push-to-talk hotkey: the console Enter key toggles push-to-talk instead.
 - Game detection and Session: the Resource Engine sensors and Session are Windows-only; the host runs without them.

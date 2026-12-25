@@ -1,10 +1,40 @@
 use lyfe_voice::contract::Language;
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::resources::ResourceUsage;
-use lyfe_voice::tts::{ProcessTtsProvider, TtsCapabilities, TtsProvider};
+use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider, TtsCapabilities, TtsProvider};
 use lyfe_voice::{AudioData, CancellationToken, TtsRequest};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+/// Prints each answer in the terminal instead of speaking it. Used by the
+/// console-only host build, which has no microphone or speaker.
+#[derive(Default)]
+pub struct ConsoleTts {
+    inner: MockTtsProvider,
+}
+
+impl TtsProvider for ConsoleTts {
+    fn name(&self) -> &str {
+        "console-answers"
+    }
+
+    fn capabilities(&self) -> TtsCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn supported_languages(&self) -> Vec<Language> {
+        self.inner.supported_languages()
+    }
+
+    fn synthesize(
+        &self,
+        request: &TtsRequest,
+        cancel: &CancellationToken,
+    ) -> VoiceResult<AudioData> {
+        println!("Jarvis: {}", request.text);
+        self.inner.synthesize(request, cancel)
+    }
+}
 
 /// Wraps the selected TTS provider. While the quiet-hours flag is set, every
 /// synthesis returns 10 ms of silence instead of speech, so Jarvis (and Echo,

@@ -28,13 +28,16 @@ pub use config::{load_host_settings, HostSettings};
 pub use core_adapter::HostCoreAdapter;
 pub use desktop_agent::{DesktopAgentPort, DesktopJobCard, DesktopTask};
 pub use engine_updates::look_for_engine_updates;
-pub use host::{run_host, run_host_watched, FakeAudioInput, HostControl, HostRenderer, VoiceHost};
+pub use host::{
+    run_host, run_host_watched, FakeAudioInput, HostControl, HostRenderer, SilentAudioInput,
+    VoiceHost,
+};
 #[cfg(windows)]
 pub use hotkey::WindowsHotkey;
 pub use hotkey::{platform_hotkey, HotkeyBackend, NoopHotkey};
 pub use notes::{NoteReading, NoteVault, MAX_NOTE_CHARS};
 pub use resource::{ActivityPoll, FixedActivity, ResourceEngineActivity, WithSession};
 pub use settings_bridge::{MonitorSource, SettingsMonitor};
-pub use supervision::{QuietTts, RestartingTtsProvider};
+pub use supervision::{ConsoleTts, QuietTts, RestartingTtsProvider};
 pub use voice_timers::TimerAlert;
 pub use watch::{HostWatch, WatchUpdate};

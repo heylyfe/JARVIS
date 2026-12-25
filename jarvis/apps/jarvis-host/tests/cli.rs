@@ -1,4 +1,4 @@
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn host() -> Command {
     Command::new(env!("CARGO_BIN_EXE_jarvis-host"))
@@ -21,6 +21,7 @@ fn run_without_enabled_is_off_even_without_worker_paths() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("jarvis-host is off"));
 }
 
+#[cfg(feature = "native-audio")]
 #[test]
 fn enabled_run_validates_workers_before_opening_audio() {
     let output = host().args(["run", "--enabled"]).output().unwrap();
@@ -30,6 +31,7 @@ fn enabled_run_validates_workers_before_opening_audio() {
     assert!(stderr.contains("--espeak-worker"));
 }
 
+#[cfg(feature = "native-audio")]
 #[test]
 fn enabled_run_rejects_missing_files_before_opening_audio() {
     let output = host()
@@ -49,6 +51,37 @@ fn enabled_run_rejects_missing_files_before_opening_audio() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("is not a file"));
+}
+
+#[cfg(not(feature = "native-audio"))]
+#[test]
+fn enabled_run_without_native_audio_starts_console_mode_and_quits() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("Jarvis/settings.json");
+    let output = host()
+        .args([
+            "run",
+            "--enabled",
+            "--settings",
+            settings.to_str().unwrap(),
+        ])
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env_remove("FREEFALL_PORT")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Console mode"),
+        "stderr:\n{stderr}"
+    );
+    assert!(!stderr.contains("--tinyasr-worker"), "stderr:\n{stderr}");
 }
 
 #[test]
