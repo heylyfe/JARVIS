@@ -83,12 +83,22 @@ jobs:
             shared/crates/screenshot-config
             shared/crates/syntax-highlight
           )
+          run_crate() {
+            set +e
+            "$@"
+            local status=$?
+            set -e
+            if [ "$status" -ne 0 ]; then
+              echo "::error title=cargo failure::$* exited with status $status"
+              exit "$status"
+            fi
+          }
           for crate in "${crates[@]}"; do
             echo "::group::cargo check $crate"
-            cargo check --locked --manifest-path "$crate/Cargo.toml"
+            run_crate cargo check --locked --manifest-path "$crate/Cargo.toml"
             echo "::endgroup::"
             echo "::group::cargo test $crate"
-            cargo test --locked --manifest-path "$crate/Cargo.toml"
+            run_crate cargo test --locked --manifest-path "$crate/Cargo.toml"
             echo "::endgroup::"
           done
 
@@ -175,12 +185,22 @@ jobs:
             shared/crates/screenshot-config
             shared/crates/syntax-highlight
           )
+          run_crate() {
+            set +e
+            "$@"
+            local status=$?
+            set -e
+            if [ "$status" -ne 0 ]; then
+              echo "::error title=cargo failure::$* exited with status $status"
+              exit "$status"
+            fi
+          }
           for crate in "${crates[@]}"; do
             echo "::group::cargo check $crate"
-            cargo check --locked --manifest-path "$crate/Cargo.toml"
+            run_crate cargo check --locked --manifest-path "$crate/Cargo.toml"
             echo "::endgroup::"
             echo "::group::cargo test $crate"
-            cargo test --locked --manifest-path "$crate/Cargo.toml"
+            run_crate cargo test --locked --manifest-path "$crate/Cargo.toml"
             echo "::endgroup::"
           done
 
