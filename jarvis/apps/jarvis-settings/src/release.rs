@@ -65,7 +65,10 @@ impl ReleaseSource for GitHubSource {
         let response = self
             .agent
             .get(&url)
-            .set("User-Agent", "jarvis-settings/0.1")
+            .set(
+                "User-Agent",
+                concat!("jarvis-settings/", env!("CARGO_PKG_VERSION")),
+            )
             .set("Accept", "application/vnd.github+json")
             .call()
             .map_err(|error| match error {
@@ -307,6 +310,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(win.variants[0].asset_name, "strata-control-0.1.94-windows-x86_64.zip");
+    }
+
+    #[test]
+    fn magnitude_and_unsloth_pick_their_windows_packages() {
+        let win = Platform { os: "windows", arch: "x86_64" };
+        let magnitude = vec![release(
+            "@magnitudedev/cli@0.3.53",
+            vec![
+                asset("magnitude-cli-linux-x64-gnu.tar.gz", 10),
+                asset("magnitude-cli-only-windows-x64-msvc.tar.gz", 170_609_505),
+                asset("magnitude-desktop-windows-x64.exe", 20),
+            ],
+        )];
+        let info = resolve_engine_release(engine("magnitude").unwrap(), &magnitude, &win).unwrap();
+        assert_eq!(info.variants.len(), 1);
+        assert_eq!(
+            info.variants[0].asset_name,
+            "magnitude-cli-only-windows-x64-msvc.tar.gz"
+        );
+        assert_eq!(info.tag, "@magnitudedev/cli@0.3.53");
+
+        let unsloth = vec![release(
+            "v0.1.942-beta",
+            vec![
+                asset("Unsloth-Desktop-Linux.AppImage", 10),
+                asset("Unsloth-Desktop-Windows-x64.exe", 20),
+                asset("Unsloth-Desktop-Windows-ARM64.exe", 30),
+            ],
+        )];
+        let info =
+            resolve_engine_release(engine("unsloth-studio").unwrap(), &unsloth, &win).unwrap();
+        assert_eq!(info.variants[0].asset_name, "Unsloth-Desktop-Windows-x64.exe");
+        let arm = Platform { os: "windows", arch: "aarch64" };
+        let info =
+            resolve_engine_release(engine("unsloth-studio").unwrap(), &unsloth, &arm).unwrap();
+        assert_eq!(info.variants[0].asset_name, "Unsloth-Desktop-Windows-ARM64.exe");
     }
 
     #[test]

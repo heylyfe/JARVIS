@@ -38,7 +38,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PeekMessageW, RegisterClassExW, SetCursor, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_EXSTYLE, HTCLIENT,
     HTTRANSPARENT, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA,
     WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST,
     WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -48,7 +49,7 @@ use crate::paint::{
     echo_button, paint, paint_echo, paint_echo_outline, pill_notice_text, pill_text, Canvas, Colors,
     EchoRenderer, PillRenderer, TextRun, ECHO_PILL_HEIGHT, ECHO_PILL_WIDTH, TOP_MARGIN,
 };
-use crate::{paint_send_card, EchoFrame, PillFrame, ECHO_INPUT};
+use crate::{centered_x, dpi_scale, paint_send_card, EchoFrame, PillFrame, ECHO_INPUT};
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -213,7 +214,7 @@ impl Overlay {
                 monitor_top: info.rcMonitor.top,
                 monitor_right: info.rcMonitor.right,
                 monitor_bottom: info.rcMonitor.bottom,
-                scale: dx as f32 / 96.0,
+                scale: dpi_scale(dx),
             }
         }
     }
@@ -251,6 +252,18 @@ impl Overlay {
                 true => style | through,
             };
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style);
+            // Apply the new extended style at once, so a visible Echo pill
+            // picks up a button appearing or leaving without waiting for the
+            // next move or resize.
+            SetWindowPos(
+                self.hwnd,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
         }
     }
 
@@ -569,7 +582,7 @@ impl PillRenderer for Overlay {
         }
         let canvas = paint(&opaque, target.scale, &self.colors);
         let w = canvas.width as i32;
-        let x = target.work_left + ((target.work_right - target.work_left) - w) / 2;
+        let x = centered_x(target.work_left, target.work_right, w);
         let texts = (!runs.is_empty()).then(|| (runs.as_slice(), target.scale, frame.shape.opacity));
         update_layered(self.hwnd, &canvas, x, target.work_top, texts)?;
         show_window(self.hwnd, &mut self.visible);
@@ -611,7 +624,7 @@ impl EchoRenderer for Overlay {
                 }
             };
             let w = canvas.width as i32;
-            let x = target.work_left + ((target.work_right - target.work_left) - w) / 2;
+            let x = centered_x(target.work_left, target.work_right, w);
             update_layered(
                 self.hwnd,
                 &canvas,

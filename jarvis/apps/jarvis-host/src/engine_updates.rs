@@ -129,7 +129,16 @@ fn parts(number: &str) -> Vec<u64> {
 
 fn newest(address: &str) -> Option<String> {
     let agent = ureq::AgentBuilder::new().timeout(TIMEOUT).build();
-    let answer = agent.get(address).call().ok()?.into_reader().take(MOST);
+    let answer = agent
+        .get(address)
+        .set(
+            "User-Agent",
+            concat!("jarvis-host/", env!("CARGO_PKG_VERSION")),
+        )
+        .call()
+        .ok()?
+        .into_reader()
+        .take(MOST);
     let answer: Value = serde_json::from_reader(answer).ok()?;
     let version = answer["tag_name"].as_str();
     Some(version.or(answer["info"]["version"].as_str())?.to_string())
