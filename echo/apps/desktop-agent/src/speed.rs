@@ -207,14 +207,20 @@ impl LocalState {
     }
 }
 
+/// Echo history and saved macros. The default is the `echo` folder inside
+/// Jarvis's settings folder; `DESKTOP_AGENT_STATE_DIR` overrides it.
 pub fn default_root() -> Option<PathBuf> {
-    std::env::var_os("DESKTOP_AGENT_STATE_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(|home| PathBuf::from(home).join(".freefall"))
-        })
+    if let Some(dir) = std::env::var_os("DESKTOP_AGENT_STATE_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    if let Ok(paths) = jarvis_settings::settings::Paths::default_paths() {
+        if let Some(dir) = paths.config_file.parent() {
+            return Some(dir.join("echo"));
+        }
+    }
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| PathBuf::from(home).join(".freefall"))
 }
 
 pub fn validate_macro_name(name: &str) -> Result<(), String> {
@@ -501,6 +507,20 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn default_state_root_is_the_jarvis_echo_folder() {
+        if std::env::var_os("DESKTOP_AGENT_STATE_DIR").is_some() {
+            return;
+        }
+        let expected = jarvis_settings::settings::Paths::default_paths()
+            .unwrap()
+            .config_file
+            .parent()
+            .unwrap()
+            .join("echo");
+        assert_eq!(default_root().unwrap(), expected);
+    }
 
     struct TempDir(PathBuf);
 

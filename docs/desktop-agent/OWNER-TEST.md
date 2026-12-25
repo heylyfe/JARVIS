@@ -20,7 +20,7 @@ Use a normal, non-elevated user terminal throughout. No administrator rights, Wi
    ```
 
    This is loopback-only and uses an unprivileged port. If the selected Vulkan device or an LFM operation is unsupported, stop and use the CPU fallback (`--device none --gpu-layers 0`) rather than elevating or changing drivers. Record the selected device and any errors; no VRAM or performance result is assumed.
-4. Create `%USERPROFILE%\.freefall\desktop-agent.json` with a text editor:
+4. Create `%APPDATA%\Jarvis\desktop-agent.json` with a text editor:
 
    ```json
    {
@@ -41,10 +41,10 @@ Use a normal, non-elevated user terminal throughout. No administrator rights, Wi
 1. Start the brain:
 
    ```bat
-   apps\desktop-agent\target\release\desktop-agent.exe serve --config "%USERPROFILE%\.freefall\desktop-agent.json"
+   apps\desktop-agent\target\release\desktop-agent.exe serve --config "%APPDATA%\Jarvis\desktop-agent.json"
    ```
 
-   It prints the existing `%USERPROFILE%\.freefall\control-8765.json` endpoint and listens for Echo sessions at `ws://127.0.0.1:8765/v1/session`. The control endpoint still contains only the same `port` and per-run `token` fields used by Workspaces PR #101.
+   It prints the existing `%APPDATA%\Jarvis\control-8765.json` endpoint and listens for Echo sessions at `ws://127.0.0.1:8765/v1/session`. The control endpoint still contains only the same `port` and per-run `token` fields used by Workspaces PR #101.
 2. Start the existing Echo Rust Windows client/bar from the pinned Echo commit used by this project (`7b57c7d4aa9463981968cca895da0ef5b35f9e6d`, Echo 1.0.5) and connect it to that session URL. The client supplies screen capture, UI Automation, click/type input, the overlay, and confirmation UI; the agent does not download or bundle a client binary. Select **Guide** explicitly if the client offers a mode choice. Guide is the safe default: Echo points and says what to do, and you click.
 3. Read and accept the client's screen-sharing disclosure only if you intentionally want to share the screen with this local brain. Type `open my inbox`. Watch for the **Echo is acting** indicator. In Guide, no acting line is posted to the app. Confirm and Deny verdicts always require your explicit answer; they are never auto-approved.
 4. Press **Esc twice** to kill the session and release held input. The client also stops on your takeover where its mode rules allow it. If an elevated window prevents the hook from receiving Esc, click a normal-user window first or close the client terminal; do not elevate the agent to bypass this.
@@ -70,7 +70,7 @@ These checks need no administrator rights and no model. You can stop `llama-serv
    desktop-agent.exe run-macro "morning"
    ```
 
-   The second command explicitly starts a **Guide** replay. The plain JSON store is `%USERPROFILE%\.freefall\macros.json`; it contains command lines, UIA expectations, and screen fingerprints, not screenshots. There are at most 32 macros and five recorded actions per macro. Raw coordinates, direct element numbers, incomplete tasks, and tasks needing input are refused.
+   The second command explicitly starts a **Guide** replay. The plain JSON store is `%APPDATA%\Jarvis\echo\macros.json`; it contains command lines, UIA expectations, and screen fingerprints, not screenshots. There are at most 32 macros and five recorded actions per macro. Raw coordinates, direct element numbers, incomplete tasks, and tasks needing input are refused.
 3. Replay once without changing the screen. Expected: each step is gate-checked again on a fresh frame. Then change the window content or remove the target and replay again. Expected: the replay stops at the changed screen or missing/ambiguous element rather than guessing or calling vision.
 4. Save and replay a task containing a risky line such as `press alt+f4`, answering its original prompt explicitly. Expected: replay asks again. Deny and verify that no input is posted. Macros recorded in Drive, and every replay started while the client is in Drive, also require fresh confirmation. Guide remains the default and Drive is never enabled by a macro.
 
@@ -86,7 +86,7 @@ Activate the project with the Echo client connected in the same mode. Workspaces
 
 ### Local Echo history
 
-- `desktop-agent.exe history` prints at most the last 20 task ids, results, modes, and titles. When the agent is running it queries the same loopback control port; otherwise it reads `%USERPROFILE%\.freefall\history.json` directly.
+- `desktop-agent.exe history` prints at most the last 20 task ids, results, modes, and titles. When the agent is running it queries the same loopback control port; otherwise it reads `%APPDATA%\Jarvis\echo\history.json` directly.
 - `desktop-agent.exe forget-history` clears the running agent's retained finished-task records and the local history file. Saved macros are kept. If the agent is not running, it clears the local file directly.
 - History and macros stay on this PC. No history rows, macro contents, or screen fingerprints are uploaded. For an isolated test, set `DESKTOP_AGENT_STATE_DIR` to a temporary per-user folder before starting the agent and CLI; do not point it at a repository.
 
@@ -131,7 +131,7 @@ Voice reuse requires your existing TinyASR/eSpeak workers and models. The host d
    cargo build --release --manifest-path apps\jarvis-host\Cargo.toml --features native-audio
    ```
 
-2. Start `desktop-agent serve` and connect the Echo Rust client in **Guide** mode as above. Voice always sends `mode: "guide"` through the existing `%USERPROFILE%\.freefall\control-8765.json` endpoint, unless `echo.voice_drive` is on (leave it off for this test). Set `FREEFALL_PORT` only if you deliberately used a different endpoint port.
+2. Start `desktop-agent serve` and connect the Echo Rust client in **Guide** mode as above. Voice always sends `mode: "guide"` through the existing `%APPDATA%\Jarvis\control-8765.json` endpoint, unless `echo.voice_drive` is on (leave it off for this test). Set `FREEFALL_PORT` only if you deliberately used a different endpoint port.
 3. Start the host with your existing worker paths, using the same isolated Settings file as your other JARVIS tests:
 
    ```bat
@@ -168,7 +168,7 @@ With the Echo Rust client connected in the same mode as the Workspaces request, 
 agent_task = "open my inbox"
 ```
 
-Workspaces still reads `%USERPROFILE%\.freefall\control-8765.json` and sends the same token-authenticated JSON-lines `run_task` request as PR #101. The response keeps the existing `value`/`error`, `task_id`, `state`, `notes`, `origin`, and `outcome` shape. `task_status`, `tasks`, and `stop` are forwarded to the connected session. If no Echo client is connected, or its mode differs from the request, the control request fails instead of claiming that input ran. Guide requests remain Guide; they never escalate to Drive.
+Workspaces still reads `%APPDATA%\Jarvis\control-8765.json` and sends the same token-authenticated JSON-lines `run_task` request as PR #101. The response keeps the existing `value`/`error`, `task_id`, `state`, `notes`, `origin`, and `outcome` shape. `task_status`, `tasks`, and `stop` are forwarded to the connected session. If no Echo client is connected, or its mode differs from the request, the control request fails instead of claiming that input ran. Guide requests remain Guide; they never escalate to Drive.
 
 ## Optional Mistral planner
 
@@ -213,7 +213,7 @@ These steps use an isolated Settings file and do not overwrite the real per-user
    '@ | Set-Content -Encoding ASCII $echoSettings
    ```
 
-   Start the agent with `desktop-agent.exe serve --config "%USERPROFILE%\.freefall\desktop-agent.json" --settings $echoSettings` (use the release binary path from the build step). Connect the pinned client in **Guide** mode and run a short task that points, asks for confirmation, finishes, and can be stopped.
+   Start the agent with `desktop-agent.exe serve --config "%APPDATA%\Jarvis\desktop-agent.json" --settings $echoSettings` (use the release binary path from the build step). Connect the pinned client in **Guide** mode and run a short task that points, asks for confirmation, finishes, and can be stopped.
 
 3. **Guide states:** expect the pill text `Echo · pointing`, then `Echo · waiting for you` when confirmation is needed, with `Esc Esc to stop` on active states. Expect `Echo · done` after completion and `Echo · stopped` after Esc Esc. There must be **no screen-edge outline in Guide**. Done/stopped remove the outline immediately and use one 200 ms pill fade-out; record the visible labels and approximate timing.
 

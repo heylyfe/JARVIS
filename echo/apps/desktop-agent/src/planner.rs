@@ -14,6 +14,7 @@ use data_encoding::BASE64;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use settings::ECHO_BIG_ENGINE_OFF;
+use jarvis_settings::settings::Paths;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -356,7 +357,15 @@ impl PlannerConfig {
     }
 }
 
+/// `desktop-agent.json` beside Jarvis's settings file, so the agent starts
+/// from the same settings folder as Jarvis. Falls back to the old Echo folder
+/// when no per-user config folder can be found.
 pub fn default_config_path() -> Option<PathBuf> {
+    if let Ok(paths) = Paths::default_paths() {
+        if let Some(dir) = paths.config_file.parent() {
+            return Some(dir.join("desktop-agent.json"));
+        }
+    }
     env::var_os("USERPROFILE")
         .or_else(|| env::var_os("HOME"))
         .map(|home| {
@@ -1128,6 +1137,17 @@ pub(crate) fn request_error(error: ureq::Error, kind: &str) -> String {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn default_config_lives_beside_the_jarvis_settings_file() {
+        let expected = Paths::default_paths()
+            .unwrap()
+            .config_file
+            .parent()
+            .unwrap()
+            .join("desktop-agent.json");
+        assert_eq!(default_config_path().unwrap(), expected);
+    }
 
     /// The request body the Mistral planner sends for a screen with "Bob's invoice".
     fn sent(send_screen_text: bool, streaming: bool) -> String {

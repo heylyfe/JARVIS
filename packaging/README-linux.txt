@@ -1,21 +1,59 @@
-Jarvis for Linux (x64)
+Jarvis v0.3.0 for Linux (x64)
 
 Two commands, in a terminal in this folder:
 
   bash ./install.sh
   "$HOME/.local/bin/jarvis-settings"
 
-The first command copies jarvis-settings, jarvis-settings-window, jarvis-host
-and jarvis-pill-demo to ~/.local/bin and adds "Jarvis Settings" to the
-applications menu. After that, launch Jarvis Settings from the applications
-menu.
+The first command copies the programs to ~/.local/bin and adds "Jarvis
+Settings" to the applications menu. After that, launch Jarvis Settings from
+the applications menu. Run install.sh again to update; it is safe to repeat.
+
+Files in this zip:
+  install.sh                  installs the programs from this folder.
+  uninstall.sh                removes the programs, menu entry, notices and
+                              runtime files; settings and models stay.
+  jarvis-settings             Settings launcher; opens a native window.
+  jarvis-settings-window      Native settings window (WebKitGTK).
+  jarvis-host                 JARVIS voice host (console and mic-test; the
+                              Windows-only parts are noted in docs).
+  jarvis-pill-demo            Wake status pill demo; prints states in terminal.
+  desktop-agent               Echo desktop agent (shared brain/engine from
+                              Jarvis settings; Echo is off by default).
+  ECHO-LICENSE                Echo licence (MIT).
+  ECHO-GATE-LICENSE           Vendored echo-gate licence (MIT).
+  THIRD_PARTY.md              Licence and Apache-2.0 notes (no model shipped).
+  ECHO.md                     Short guide for the Echo desktop agent.
+  README.txt                  This file.
 
 Jarvis Settings opens a native window with WebKitGTK. If WebKitGTK is missing,
 it prints one line and opens the page in your browser instead. Use --open on
 jarvis-settings to open the browser directly for debugging.
 
+Echo desktop agent
+Echo is off by default. Turn it on in Settings -> Echo, pick a main brain and
+download its model, then run:
+
+  ~/.local/bin/desktop-agent serve
+
+It starts from ~/.config/Jarvis/settings.json with no extra flags and uses
+the shared main brain, bigger brain (when picked), engine and llama.cpp port
+from Jarvis settings. Optional flags: --settings PATH, --config PATH,
+--port N. Control endpoint: ~/.config/Jarvis/control-8765.json. History and
+macros: ~/.config/Jarvis/echo. See ECHO.md for paths, environment overrides
+and what to try.
+
+Voice phrases (same as the Windows README): "set a timer for 20 minutes",
+"set a timer for an hour and a half", "remind me at 4 to call mum",
+"cancel the timer", "cancel all"; GPU: "what's eating my GPU?",
+"how much VRAM is used?"; game mode: "game mode on" and "game mode off";
+panic key for Echo: Ctrl+Alt+Shift+E (the global hotkey is Windows-only as
+noted in docs).
+
 Settings are kept in ~/.config/Jarvis; models and engines are kept in
 ~/.local/share/Jarvis/models.
 
-To remove the programs and the menu entry (settings and models stay):
+To remove the programs, menu entry, notices and runtime files (voice-timers.json,
+echo-jobs.json, desktop-agent.json, control-*.json and the echo folder; settings
+and models stay):
   bash ./uninstall.sh

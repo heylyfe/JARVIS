@@ -1,5 +1,6 @@
 //! Sends the "undo last action" request to Echo's loopback control port.
-//! Uses the same `~/.freefall/control-<port>.json` endpoint as the desktop agent.
+//! Uses the same `control-<port>.json` endpoint in Jarvis's settings folder
+//! as the desktop agent.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -9,13 +10,18 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-/// `~/.freefall/control-<FREEFALL_PORT or 8765>.json`.
+/// `control-<FREEFALL_PORT or 8765>.json` beside Jarvis's settings file.
 pub fn default_endpoint() -> PathBuf {
     let port = std::env::var("FREEFALL_PORT")
         .ok()
         .and_then(|value| value.parse::<u16>().ok())
         .filter(|port| *port != 0)
         .unwrap_or(8765);
+    if let Ok(paths) = crate::settings::Paths::default_paths() {
+        if let Some(dir) = paths.config_file.parent() {
+            return dir.join(format!("control-{port}.json"));
+        }
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
     let base = home.map(PathBuf::from).unwrap_or_default();
     base.join(".freefall").join(format!("control-{port}.json"))

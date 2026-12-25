@@ -2,11 +2,13 @@
 # source), put them in %LOCALAPPDATA%\Jarvis, and add a Start menu shortcut
 # that opens the settings screen. Safe to run more than once. Settings and
 # models are kept in %APPDATA%\Jarvis and %LOCALAPPDATA%\Jarvis\models.
+# The Echo desktop agent starts from the same %APPDATA%\Jarvis folder and
+# stays off until Settings -> Echo is switched on.
 $ErrorActionPreference = 'Stop'
 
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Jarvis'
 $SourceDir = $PSScriptRoot
-$Binaries = @('jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')
+$Binaries = @('jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe', 'desktop-agent.exe')
 
 function Quote-Arg([string]$Value) {
     if ($Value -match '[\s"]') { return '"' + ($Value -replace '"', '\"') + '"' }
@@ -28,6 +30,7 @@ if ($Prebuilt) {
     $windowManifest = Join-Path $SourceDir 'jarvis\apps\jarvis-window\Cargo.toml'
     $hostManifest = Join-Path $SourceDir 'jarvis\apps\jarvis-host\Cargo.toml'
     $pillManifest = Join-Path $SourceDir 'jarvis\apps\jarvis-pill\Cargo.toml'
+    $agentManifest = Join-Path $SourceDir 'echo\apps\desktop-agent\Cargo.toml'
     if (-not (Test-Path -LiteralPath $settingsManifest -PathType Leaf)) {
         throw "No prebuilt programs and no source tree were found in $SourceDir. Run install.ps1 from the release zip or the repository root."
     }
@@ -77,6 +80,10 @@ Or download a release zip, which already holds the built programs.
     & $cargoExe build --release --locked --manifest-path $pillManifest
     if ($LASTEXITCODE -ne 0) { throw "Building jarvis-pill-demo failed ($LASTEXITCODE)." }
 
+    Write-Host 'Building desktop-agent (release)...'
+    & $cargoExe build --release --locked --manifest-path $agentManifest
+    if ($LASTEXITCODE -ne 0) { throw "Building desktop-agent failed ($LASTEXITCODE)." }
+
     $ReleaseDir = Join-Path $env:CARGO_TARGET_DIR 'release'
     foreach ($name in $Binaries) {
         if (-not (Test-Path -LiteralPath (Join-Path $ReleaseDir $name) -PathType Leaf)) {
@@ -95,11 +102,25 @@ foreach ($name in $Binaries) {
     Write-Host "  installed $to"
 }
 
-# Keep the uninstaller and readme beside the programs so they are easy to find.
-foreach ($extra in @('uninstall.ps1', 'README.txt')) {
-    $from = Join-Path $SourceDir $extra
-    $to = Join-Path $InstallDir $extra
-    if ((Test-Path -LiteralPath $from -PathType Leaf) -and ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to))) {
+# Keep the uninstaller, readme, licences and Echo guide beside the programs.
+$Extras = @(
+    @{ Name = 'uninstall.ps1'; Candidates = @('uninstall.ps1') },
+    @{ Name = 'README.txt'; Candidates = @('README.txt') },
+    @{ Name = 'ECHO-LICENSE'; Candidates = @('ECHO-LICENSE', 'echo\ECHO-LICENSE') },
+    @{ Name = 'ECHO-GATE-LICENSE'; Candidates = @('ECHO-GATE-LICENSE', 'echo\third_party\echo-gate\LICENSE') },
+    @{ Name = 'THIRD_PARTY.md'; Candidates = @('THIRD_PARTY.md', 'docs\THIRD_PARTY.md') },
+    @{ Name = 'ECHO.md'; Candidates = @('ECHO.md', 'packaging\ECHO.md') }
+)
+foreach ($extra in $Extras) {
+    $name = $extra.Name
+    $from = $null
+    foreach ($candidate in $extra.Candidates) {
+        $path = Join-Path $SourceDir $candidate
+        if (Test-Path -LiteralPath $path -PathType Leaf) { $from = $path; break }
+    }
+    if (-not $from) { continue }
+    $to = Join-Path $InstallDir $name
+    if ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to)) {
         Copy-Item -LiteralPath $from -Destination $to -Force
     }
 }
@@ -127,3 +148,6 @@ Write-Host "  $(Quote-Arg (Join-Path $InstallDir 'jarvis-settings.exe'))"
 Write-Host 'For troubleshooting, add --open to use the default browser instead of the window.'
 Write-Host "Programs are in $InstallDir."
 Write-Host "Your settings and models stay in $env:APPDATA\Jarvis and $(Join-Path $InstallDir 'models')."
+Write-Host 'Echo desktop agent is included and OFF by default.'
+Write-Host 'Turn on Settings -> Echo, pick a brain and download its model, then start:'
+Write-Host "  $(Quote-Arg (Join-Path $InstallDir 'desktop-agent.exe')) serve"

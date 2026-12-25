@@ -1,27 +1,106 @@
-Jarvis for Windows (64-bit)
+Jarvis v0.3.0 for Windows (64-bit)
 
 Two commands, in PowerShell in this folder:
 
   powershell -ExecutionPolicy Bypass -File .\install.ps1
   & "$env:LOCALAPPDATA\Jarvis\jarvis-settings.exe"
 
-The first command copies jarvis-settings.exe, jarvis-settings-window.exe,
-jarvis-host.exe and jarvis-pill-demo.exe to %LOCALAPPDATA%\Jarvis and adds
-"Jarvis Settings" to the Start menu. After that, open Jarvis Settings from
-the Start menu.
+The first command copies the programs and notices to %LOCALAPPDATA%\Jarvis
+and adds "Jarvis Settings" to the Start menu. After that, open Jarvis Settings
+from the Start menu. Run install.ps1 again to update; it is safe to repeat it
+from a folder whose path has spaces.
+
+Files in this zip:
+  install.ps1                 installs the programs from this folder.
+  uninstall.ps1               removes the programs, Start menu shortcut and
+                              runtime files; your settings and models stay.
+  jarvis-settings.exe         Settings launcher (no console window). Opens the
+                              native settings window and tray icon; add
+                              --open to use your browser for debugging.
+  jarvis-settings-window.exe  Native settings window with the tray icon, run
+                              by jarvis-settings.exe. Has Open settings, Start
+                              engine, Stop engine, Unload model and Quit.
+  jarvis-host.exe             JARVIS voice host: wake pill, timers, GPU
+                              answer, game mode and Echo control. Run with
+                              --enabled to start voice; jarvis-host --help
+                              lists options. jarvis-host mic-test checks audio.
+  jarvis-pill-demo.exe        Wake status pill demo and overlay (on Windows).
+  desktop-agent.exe           Echo desktop agent (the shared brain/engine from
+                              Jarvis settings; Echo is off by default).
+  ECHO-LICENSE                Echo licence (MIT).
+  ECHO-GATE-LICENSE           Vendored echo-gate licence (MIT).
+  THIRD_PARTY.md              Licence and Apache-2.0 notes (no model shipped).
+  ECHO.md                     Short guide: starting Echo, paths, env settings.
+  README.txt                  This file.
 
 Jarvis Settings opens a native window with the LyfeOS look, and a tray icon
 with Open settings, Start engine, Stop engine, Unload model and Quit.
 Closing the window hides it to the tray; Quit stops a running engine and exits.
-Use --open on jarvis-settings.exe to open the page in your browser for
-debugging.
+Use --open on jarvis-settings.exe to open the page in your browser instead.
+
+Echo desktop agent
+Echo stays OFF until you turn on Settings -> Echo. Pick a main brain and
+download its model there, then start the agent:
+
+  & "$env:LOCALAPPDATA\Jarvis\desktop-agent.exe" serve
+
+It starts from the same settings folder as Jarvis (%APPDATA%\Jarvis) with no
+extra flags, and uses the main brain, bigger brain (when picked), engine and
+llama.cpp port saved in Jarvis settings. It downloads no model and starts no
+engine itself. Optional flags: --settings PATH, --config PATH, --port N.
+The control endpoint is %APPDATA%\Jarvis\control-8765.json. History and macros
+are in %APPDATA%\Jarvis\echo. See ECHO.md for the full short guide and the
+optional DESKTOP_AGENT_* / FREEFALL_PORT / ECHO_ENGINE_KEY environment list.
+
+Real voice phrases to try with jarvis-host:
+  Timers and reminders:
+    "set a timer for 20 minutes"
+    "set a timer for an hour and a half"
+    "set a timer for half an hour"
+    "remind me at 4 to call mum"
+    "remind me at 4:30 pm to call mum"
+    "remind me at 16:00 to call mum"
+    "cancel the timer"
+    "cancel all"
+    A finished timer says "Timer finished." and a reminder says
+    "Reminder: call mum." Timers are saved in %APPDATA%\Jarvis\voice-timers.json,
+    fire once after a host restart, and stay silent in quiet hours while the
+    pill still shows "Timer finished".
+  GPU question:
+    "what's eating my GPU?"
+    "what is using my graphics card?"
+    "how much VRAM is used?"
+    Answers come from the live Monitor snapshot; anything unknown is spoken
+    as "not reported", and a stopped Monitor says "The monitor is not
+    answering." with every field "not reported".
+  Game mode:
+    "game mode on"        (also "turn game mode on", "start game mode")
+    "game mode off"       (also "turn game mode off", "stop game mode")
+    Game mode waits/refuses while Echo is working. On stops the managed
+    engine and pauses Echo; off starts the engine with saved settings and
+    resumes Echo. If the engine will not start, game mode stays on.
+  Echo panic key:
+    Ctrl+Alt+Shift+E
+
+    Stops Echo mouse and keyboard actions at once. It says it does not close
+    apps or undo clicks already done. Pressing it twice is safe; with no Echo
+    session it says there is nothing to freeze.
+  Echo job card and undo (Settings -> Echo jobs):
+    Long Echo jobs (over 30 seconds of actions) leave a short card in
+    Settings -> Echo jobs and in %APPDATA%\Jarvis\echo-jobs.json (capped at
+    10 jobs and 24 KiB). "Undo last action" takes back only the last action;
+    if another window is in front, Echo says "cannot undo this one" and
+    changes nothing.
 
 Settings are kept in %APPDATA%\Jarvis; models and engines are kept in
 %LOCALAPPDATA%\Jarvis\models.
 
-To remove the programs and the shortcut (settings and models stay):
+To remove the programs, Start menu shortcut, notices and runtime files
+(voice-timers.json, echo-jobs.json, desktop-agent.json, control-*.json and
+the echo folder; settings.json, your API key and models stay):
   powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Jarvis\uninstall.ps1"
 
 No extra DLLs are needed: the programs use the static C runtime, and the
 settings page files are built into jarvis-settings.exe. The window uses the
-WebView2 Runtime that comes with Windows 10 and 11.
+WebView2 Runtime that comes with Windows 10 and 11. jarvis-settings.exe and
+jarvis-settings-window.exe are no-console Windows GUI programs.

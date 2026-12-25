@@ -23,11 +23,13 @@ The tray icon is Windows-first; on Linux the app has no tray icon and closing th
 
 ## Where things live
 
-- Binaries: `~/.local/bin/jarvis-settings`, `~/.local/bin/jarvis-settings-window`, `~/.local/bin/jarvis-host`, `~/.local/bin/jarvis-pill-demo`.
+- Binaries: `~/.local/bin/jarvis-settings`, `~/.local/bin/jarvis-settings-window`, `~/.local/bin/jarvis-host`, `~/.local/bin/jarvis-pill-demo`, `~/.local/bin/desktop-agent`.
+- Readme and notices (when installed from the release zip): `~/.local/share/Jarvis/docs`.
 - Desktop entry: `~/.local/share/applications/jarvis.desktop` (or `$XDG_DATA_HOME/applications/jarvis.desktop`).
 - Autostart entry (when the Start-up switch is on): `~/.config/autostart/jarvis-settings.desktop` (or `$XDG_CONFIG_HOME/autostart/jarvis-settings.desktop`).
 - Settings: `~/.config/Jarvis/settings.json` (or `$XDG_CONFIG_HOME/Jarvis/settings.json`).
 - API key and engine logs: next to the settings file (`llama-api-key.txt`, `engine.log`, `engine-<id>.log`).
+- Runtime files next to settings: `voice-timers.json`, `echo-jobs.json`, optional `desktop-agent.json`, `control-*.json` while the agent runs, and the `echo` folder (history and macros).
 - Models and downloaded engines: `~/.local/share/Jarvis/models` (or `$XDG_DATA_HOME/Jarvis/models`); engines go under `models/engines/<id>/<version>/`.
 - Build cache: `~/.cache/jarvis/build` (or set `CARGO_TARGET_DIR` before running the installer).
 
@@ -37,7 +39,7 @@ The tray icon is Windows-first; on Linux the app has no tray icon and closing th
 ./uninstall.sh
 ```
 
-It removes the four binaries, `jarvis.desktop` and the default build cache. It leaves your settings and models in place, and is safe to run twice. Turn the Start-up switch off before uninstalling to remove the autostart entry. The old LyfeOS settings file is only ever read, never written.
+It removes all five binaries (including `desktop-agent`), `jarvis.desktop`, the installed notices in `~/.local/share/Jarvis/docs`, the new runtime files (`voice-timers.json`, `echo-jobs.json`, `desktop-agent.json`, `control-*.json`, `echo/`) and the default build cache. It leaves your settings, API key and models in place, and is safe to run twice. Turn the Start-up switch off before uninstalling to remove the autostart entry. The old LyfeOS settings file is only ever read, never written.
 
 ## What works on Linux
 
@@ -45,6 +47,7 @@ It removes the four binaries, `jarvis.desktop` and the default build cache. It l
 - Engine downloads, Start/Stop and logs for llama.cpp, Strata and Magnitude (headless on loopback). Unsloth Studio is store-only.
 - Model downloads with size/SHA-256 checks, resume and cancel; the Model checker scan/import; model removal (a model in use by a running engine is refused).
 - `jarvis-host` console mode and `mic-test`; the voice bridge library and test worker; `jarvis-pill-demo` prints pill states in the terminal.
+- `desktop-agent serve` builds on Linux and uses the shared Jarvis settings brain and engine; turn on Settings -> Echo first (off by default).
 
 ## Notes
 

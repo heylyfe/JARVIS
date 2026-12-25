@@ -2,7 +2,7 @@
 
 ## Install from the release zip
 
-1. Download `Jarvis-v0.1.0-windows-x64.zip` from the GitHub Releases page.
+1. Download `Jarvis-v0.3.0-windows-x64.zip` from the GitHub Releases page.
 2. Extract it to any folder (a folder with a space in its path is fine).
 3. Open PowerShell in that folder and run:
 
@@ -12,8 +12,9 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 `install.ps1` copies `jarvis-settings.exe`, `jarvis-settings-window.exe`,
-`jarvis-host.exe` and `jarvis-pill-demo.exe` to `%LOCALAPPDATA%\Jarvis` and
-adds **Jarvis Settings** to the Start menu. The settings screen opens in its
+`jarvis-host.exe`, `jarvis-pill-demo.exe` and `desktop-agent.exe` to
+`%LOCALAPPDATA%\Jarvis`, copies the readme, Echo notices and `ECHO.md` beside
+them, and adds **Jarvis Settings** to the Start menu. The settings screen opens in its
 own native window with the LyfeOS look, with a tray icon for Open settings,
 Start engine, Stop engine, Unload model and Quit. Closing the window hides it
 to the tray; Quit stops a running engine and exits. Add `--open` to
@@ -30,14 +31,36 @@ If you run `install.ps1` from a source checkout instead of the release zip, it
 builds the programs with Cargo (Rust 1.85 or newer, stable MSVC toolchain).
 `install.ps1` is safe to run again.
 
+## Echo desktop agent
+
+Echo stays **off** by default. Turn on Settings -> Echo, pick a main brain and
+download its model, then start the agent:
+
+```powershell
+& "$env:LOCALAPPDATA\Jarvis\desktop-agent.exe" serve
+```
+
+It starts from the same folder as Jarvis (`%APPDATA%\Jarvis\settings.json`)
+with no extra flags and uses the shared main brain, bigger brain (when picked),
+engine and llama.cpp port from Jarvis settings. It downloads no model and starts
+no engine itself. The control endpoint is
+`%APPDATA%\Jarvis\control-8765.json`; history and macros are in
+`%APPDATA%\Jarvis\echo`. See `ECHO.md` in the zip (and in the install folder)
+for the optional environment variables and what to try.
+
 ## Where things live
 
 - Programs: `%LOCALAPPDATA%\Jarvis\jarvis-settings.exe`,
   `jarvis-settings-window.exe`, `jarvis-host.exe`, `jarvis-pill-demo.exe`,
-  `uninstall.ps1`, `README.txt`.
+  `desktop-agent.exe`, `uninstall.ps1`, `README.txt`, `ECHO-LICENSE`,
+  `ECHO-GATE-LICENSE`, `THIRD_PARTY.md`, `ECHO.md`.
 - Start menu shortcut: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Jarvis Settings.lnk`.
 - Settings: `%APPDATA%\Jarvis\settings.json`.
 - API key and engine logs: next to the settings file.
+- Runtime files in `%APPDATA%\Jarvis`: `voice-timers.json` (timers and
+  reminders), `echo-jobs.json` (Echo job cards), optional `desktop-agent.json`,
+  `control-*.json` while the agent runs, and the `echo` folder (history and
+  macros).
 - Models and downloaded engines: `%LOCALAPPDATA%\Jarvis\models`.
 
 On first start with no `%APPDATA%\Jarvis\settings.json`, the settings screen
@@ -51,10 +74,14 @@ does not open again.
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Jarvis\uninstall.ps1"
 ```
 
-It removes the four programs, the Start menu shortcut and `uninstall.ps1`. It
-keeps your settings in `%APPDATA%\Jarvis` and models in
-`%LOCALAPPDATA%\Jarvis\models`. Remove the Jarvis Start-up entry with the
-Start-up switch in Settings before uninstalling, or with `reg delete` later.
+It removes all five programs (`jarvis-settings.exe`, `jarvis-settings-window.exe`,
+`jarvis-host.exe`, `jarvis-pill-demo.exe`, `desktop-agent.exe`), the readme and
+notices, the Start menu shortcut, `uninstall.ps1`, and the new runtime files
+(`voice-timers.json`, `echo-jobs.json`, `desktop-agent.json`,
+`control-*.json` and the `echo` folder). It keeps your settings and API key in
+`%APPDATA%\Jarvis` and models in `%LOCALAPPDATA%\Jarvis\models`. Remove the
+Jarvis Start-up entry with the Start-up switch in Settings before uninstalling,
+or with `reg delete` later.
 
 ## What is checked and what still needs a real PC
 

@@ -18,7 +18,7 @@ fi
 # A release zip holds the built programs next to this script. A source folder
 # does not, so it builds them with Cargo instead.
 PREBUILT=0
-if [[ -f "$ROOT/jarvis-settings" && -f "$ROOT/jarvis-settings-window" && -f "$ROOT/jarvis-host" && -f "$ROOT/jarvis-pill-demo" ]]; then
+if [[ -f "$ROOT/jarvis-settings" && -f "$ROOT/jarvis-settings-window" && -f "$ROOT/jarvis-host" && -f "$ROOT/jarvis-pill-demo" && -f "$ROOT/desktop-agent" ]]; then
   PREBUILT=1
 fi
 
@@ -82,6 +82,7 @@ if [[ "$PREBUILT" -eq 1 ]]; then
   install_binary "jarvis-settings-window" "$ROOT/jarvis-settings-window"
   install_binary "jarvis-host" "$ROOT/jarvis-host"
   install_binary "jarvis-pill-demo" "$ROOT/jarvis-pill-demo"
+  install_binary "desktop-agent" "$ROOT/desktop-agent"
 else
   build_and_install "jarvis/apps/jarvis-settings/Cargo.toml" "jarvis-settings"
   # The native window helper needs WebKitGTK and GTK 3 headers at build time.
@@ -96,7 +97,29 @@ else
   fi
   build_and_install "jarvis/apps/jarvis-host/Cargo.toml" "jarvis-host"
   build_and_install "jarvis/apps/jarvis-pill/Cargo.toml" "jarvis-pill-demo"
+  build_and_install "echo/apps/desktop-agent/Cargo.toml" "desktop-agent"
 fi
+
+# The release zip holds the readme and Echo notices beside this script. Keep
+# them with the other Jarvis data; uninstall.sh removes them again.
+DOC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/Jarvis/docs"
+install_doc() {
+  local name="$1"
+  shift
+  for candidate in "$@"; do
+    if [[ -f "$ROOT/$candidate" ]]; then
+      mkdir -p "$DOC_DIR"
+      install -m 0644 "$ROOT/$candidate" "$DOC_DIR/$name"
+      echo "  installed $DOC_DIR/$name"
+      return
+    fi
+  done
+}
+install_doc README.txt README.txt
+install_doc ECHO-LICENSE ECHO-LICENSE echo/ECHO-LICENSE
+install_doc ECHO-GATE-LICENSE ECHO-GATE-LICENSE echo/third_party/echo-gate/LICENSE
+install_doc THIRD_PARTY.md THIRD_PARTY.md docs/THIRD_PARTY.md
+install_doc ECHO.md ECHO.md packaging/ECHO.md
 
 # The desktop entry opens the native window; --open stays for browser debugging.
 if [[ "$BIN_DIR" == *" "* ]]; then
@@ -130,6 +153,9 @@ echo "Start the settings screen with:"
 echo "  $BIN_DIR/jarvis-settings"
 echo "  $BIN_DIR/jarvis-settings --open   # browser debugging mode"
 echo "Or launch Jarvis Settings from the applications menu."
+echo "Echo desktop agent is included and OFF by default. Turn on Settings -> Echo,"
+echo "pick a brain and download its model, then run:"
+echo "  $BIN_DIR/desktop-agent serve"
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
   echo "Note: $BIN_DIR is not in PATH; use the full path above or add ~/.local/bin to PATH."
 fi

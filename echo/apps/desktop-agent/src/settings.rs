@@ -153,9 +153,10 @@ enum Source {
     Jarvis(PathBuf),
 }
 
-/// Finds the settings file Echo should read: the Jarvis settings file when it
-/// exists (or when an explicit path points to one), otherwise the old Echo /
-/// LyfeOS per-user file so existing installs and tests keep working.
+/// Finds the settings file Echo should read. With no explicit path it always
+/// uses the Jarvis settings file in the same folder as Jarvis itself, creating
+/// fresh defaults (Echo off) when it does not exist yet. An explicit path may
+/// point to a Jarvis settings file or an old Echo / LyfeOS settings file.
 fn source(path: Option<&Path>) -> Result<Source, String> {
     if let Some(path) = path {
         if is_jarvis_settings_file(path) {
@@ -164,9 +165,7 @@ fn source(path: Option<&Path>) -> Result<Source, String> {
         return Ok(Source::Legacy(path.to_path_buf()));
     }
     if let Some(default) = default_jarvis_path() {
-        if is_jarvis_settings_file(&default) {
-            return Ok(Source::Jarvis(default));
-        }
+        return Ok(Source::Jarvis(default));
     }
     Ok(Source::Legacy(
         PerUserConfigBackend::default_path().map_err(|error| error.to_string())?,
@@ -233,5 +232,20 @@ fn flag(backend: &mut dyn SettingsBackend, key: &str, default: bool) -> Result<b
         None => Ok(default),
         Some(SettingValue::Bool(value)) => Ok(value),
         Some(other) => Err(format!("{key} must be a boolean, got {other}")),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_source_is_the_jarvis_settings_file() {
+        let expected = Paths::default_paths().unwrap().config_file;
+        match source(None).unwrap() {
+            Source::Jarvis(found) => assert_eq!(found, expected),
+            Source::Legacy(path) => panic!("expected Jarvis settings, got {}", path.display()),
+        }
     }
 }

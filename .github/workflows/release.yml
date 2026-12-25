@@ -49,6 +49,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-pill/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --manifest-path echo/apps/desktop-agent/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Both settings programs must be GUI-subsystem exes (2), else Windows
           # opens a terminal window with them.
@@ -68,12 +70,16 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stage = 'dist/windows'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          foreach ($name in @('jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')) {
+          foreach ($name in @('jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe', 'desktop-agent.exe')) {
             Copy-Item -LiteralPath "target/release/$name" -Destination "$stage/$name" -Force
           }
           Copy-Item -LiteralPath 'install.ps1' -Destination "$stage/install.ps1" -Force
           Copy-Item -LiteralPath 'uninstall.ps1' -Destination "$stage/uninstall.ps1" -Force
           Copy-Item -LiteralPath 'packaging/README-windows.txt' -Destination "$stage/README.txt" -Force
+          Copy-Item -LiteralPath 'echo/ECHO-LICENSE' -Destination "$stage/ECHO-LICENSE" -Force
+          Copy-Item -LiteralPath 'echo/third_party/echo-gate/LICENSE' -Destination "$stage/ECHO-GATE-LICENSE" -Force
+          Copy-Item -LiteralPath 'docs/THIRD_PARTY.md' -Destination "$stage/THIRD_PARTY.md" -Force
+          Copy-Item -LiteralPath 'packaging/ECHO.md' -Destination "$stage/ECHO.md" -Force
           New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/Jarvis-${{ github.ref_name }}-windows-x64.zip" -Force
           Get-ChildItem -LiteralPath $stage | Select-Object Name, Length
@@ -120,6 +126,7 @@ jobs:
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-window/Cargo.toml
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-host/Cargo.toml --features native-audio
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-pill/Cargo.toml
+          cargo build --release --locked --manifest-path echo/apps/desktop-agent/Cargo.toml
 
       - name: Make Linux zip
         shell: bash
@@ -127,12 +134,16 @@ jobs:
           set -euo pipefail
           stage=dist/linux
           mkdir -p "$stage" dist
-          for name in jarvis-settings jarvis-settings-window jarvis-host jarvis-pill-demo; do
+          for name in jarvis-settings jarvis-settings-window jarvis-host jarvis-pill-demo desktop-agent; do
             install -m 0755 "target/release/$name" "$stage/$name"
           done
           install -m 0755 install.sh "$stage/install.sh"
           install -m 0755 uninstall.sh "$stage/uninstall.sh"
           install -m 0644 packaging/README-linux.txt "$stage/README.txt"
+          install -m 0644 echo/ECHO-LICENSE "$stage/ECHO-LICENSE"
+          install -m 0644 echo/third_party/echo-gate/LICENSE "$stage/ECHO-GATE-LICENSE"
+          install -m 0644 docs/THIRD_PARTY.md "$stage/THIRD_PARTY.md"
+          install -m 0644 packaging/ECHO.md "$stage/ECHO.md"
           (cd "$stage" && zip -9 "../Jarvis-${{ github.ref_name }}-linux-x64.zip" ./*)
           ls -l "$stage"
 

@@ -1,6 +1,6 @@
 //! Echo's loopback control port: a random port on 127.0.0.1, and an
-//! endpoint file `~/.freefall/control-<port>.json` holding that port and a
-//! per-run token. One JSON line in, one JSON line out, per connection. Same
+//! endpoint file `control-<port>.json` in Jarvis's settings folder holding
+//! that port and a per-run token. One JSON line in, one JSON line out, per connection. Same
 //! wire as Echo, so Workspaces' `EchoAgent` and Echo's MCP server work
 //! with either brain.
 
@@ -13,8 +13,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// `%USERPROFILE%\.freefall\control-<port>.json`.
+/// `%APPDATA%\Jarvis\control-<port>.json` (or the Linux equivalent beside
+/// `settings.json`). Falls back to the old `~/.freefall` folder if needed.
 pub fn endpoint_path(port: u16) -> Option<PathBuf> {
+    if let Ok(paths) = jarvis_settings::settings::Paths::default_paths() {
+        if let Some(dir) = paths.config_file.parent() {
+            return Some(dir.join(format!("control-{port}.json")));
+        }
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(
         PathBuf::from(home)
