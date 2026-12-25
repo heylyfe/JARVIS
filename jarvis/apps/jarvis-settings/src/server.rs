@@ -2660,13 +2660,11 @@ mod tests {
         // with an error, so the failed start must say why.
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             let models_dir = server.state.models_dir();
             let bin_dir = models_dir.join("engines/llama.cpp/b13708");
             std::fs::create_dir_all(&bin_dir).unwrap();
             let bin = bin_dir.join("llama-server");
-            std::fs::write(&bin, "#!/bin/sh\necho \"error: unsupported model\" >&2\nexit 3\n").unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_test_script(&bin, "#!/bin/sh\necho \"error: unsupported model\" >&2\nexit 3\n");
             std::fs::create_dir_all(&models_dir).unwrap();
             std::fs::write(models_dir.join("LFM3-1.7B-Q4_K_M.gguf"), fake_gguf(2)).unwrap();
             let (_, state) = call(&server.base, "GET", "/api/state", None);
@@ -2934,27 +2932,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn strata_and_magnitude_start_stop_with_their_own_logs_and_unsloth_stays_store_only() {
-        use std::os::unix::fs::PermissionsExt;
         let server = start_test_server(None);
         let models_dir = server.state.models_dir();
         let strata_dir = models_dir.join("engines/strata/v0.2.42/bin");
         std::fs::create_dir_all(&strata_dir).unwrap();
         let strata_bin = strata_dir.join("strata");
-        std::fs::write(
+        write_test_script(
             &strata_bin,
             "#!/bin/sh\necho \"strata args=$*\"\ntrap 'echo strata-term; exit 0' TERM\nwhile true; do sleep 0.05; done\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&strata_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mag_dir = models_dir.join("engines/magnitude/cli/0.3.52");
         std::fs::create_dir_all(&mag_dir).unwrap();
         let mag_bin = mag_dir.join("magnitude");
-        std::fs::write(
+        write_test_script(
             &mag_bin,
             "#!/bin/sh\necho \"mag args=$* pwd=$(pwd) port=$MAGNITUDE_PORT\"\ntrap 'echo mag-term; exit 0' TERM\nwhile true; do sleep 0.05; done\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&mag_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let profile = server._dir.path().join("strata-run.json");
         std::fs::write(&profile, "{}").unwrap();
 
@@ -3173,15 +3166,25 @@ mod tests {
         assert!(error["error"].as_str().unwrap().contains("Unknown model"));
     }
 
+    /// Writes a test script through a temp name and rename so a parallel test's
+    /// fork cannot inherit a write handle to the executable and cause ETXTBSY.
+    #[cfg(unix)]
+    fn write_test_script(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let name = path.file_name().unwrap().to_string_lossy();
+        let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, body).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&tmp, path).unwrap();
+    }
+
     #[cfg(unix)]
     fn install_fake_llama(server: &TestServer, script: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let models_dir = server.state.models_dir();
         let bin_dir = models_dir.join("engines/llama.cpp/b13708");
         std::fs::create_dir_all(&bin_dir).unwrap();
         let bin = bin_dir.join("llama-server");
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&bin, script);
         let model = models_dir.join("Qwen3-0.6B-Q4_K_M.gguf");
         std::fs::write(&model, fake_gguf(2)).unwrap();
         let mut settings = server.state.settings.lock().unwrap();
@@ -3412,7 +3415,6 @@ os._exit(0)
         assert_eq!(saved["main_brain"], "lfm3-1.7b");
     }
 
-    #[test]
     #[test]
     fn settings_page_and_host_writes_keep_each_others_values() {
         use settings::{SettingValue, SettingsBackend};

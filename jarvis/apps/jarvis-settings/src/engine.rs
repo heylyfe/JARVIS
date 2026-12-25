@@ -122,6 +122,16 @@ pub fn llama_server_args(req: &StartRequest) -> Vec<String> {
     args
 }
 
+/// Device name reported for a launch: CPU-only runs report none even when a
+/// GPU name is still saved in settings.
+fn effective_gpu_device(req: &StartRequest) -> Option<String> {
+    if req.gpu_layers == Some(0) {
+        None
+    } else {
+        req.gpu_device.clone()
+    }
+}
+
 /// A headless engine start that is not llama.cpp. Strata and Magnitude only
 /// need a program, arguments, a few environment variables and a folder.
 #[derive(Clone, Debug)]
@@ -418,11 +428,11 @@ impl HeadlessEngine {
             "[jarvis-settings] KV cache type: {} (--cache-type-k/--cache-type-v).",
             req.kv_cache_type
         ));
-        let effective_device = if layers == 0 {
+        let effective_device = effective_gpu_device(&req);
+        if layers == 0 {
             extra.push("[jarvis-settings] Running on the processor (--n-gpu-layers 0).".to_string());
-            None
         } else {
-            match &req.gpu_device {
+            match &effective_device {
                 Some(device) => extra.push(format!(
                     "[jarvis-settings] Graphics card: {device} (--n-gpu-layers {layers})"
                 )),
@@ -430,8 +440,7 @@ impl HeadlessEngine {
                     "[jarvis-settings] Graphics card: automatic (--n-gpu-layers {layers})"
                 )),
             }
-            req.gpu_device.clone()
-        };
+        }
         self.launch(
             launch,
             extra,
@@ -888,33 +897,39 @@ mod tests {
         assert_eq!(strata.program.display().to_string(), spaced.join("llama server.exe").display().to_string());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn cpu_only_start_does_not_report_the_saved_gpu_device() {
+    fn cpu_only_uses_no_gpu_device_for_its_status() {
         let dir = tempfile::tempdir().unwrap();
-        let program = fake_program(dir.path(), "exec sleep 20");
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
-        let engine = HeadlessEngine::new(dir.path().join("engine.log"));
-        let mut req = StartRequest::new(
-            program,
-            temp_gguf(dir.path()),
+        let base = StartRequest::new(
+            dir.path().join("llama-server"),
+            dir.path().join("m.gguf"),
             dir.path().join("key.txt"),
-            port,
+            9931,
             8192,
             None,
             Some("Vulkan0".to_string()),
         );
-        req.gpu_layers = Some(0);
-        engine.start(req).unwrap();
-        let status = engine.status();
-        assert_eq!(status.state, "running");
-        assert!(
-            status.gpu_device.is_none(),
-            "CPU-only start must report no GPU device: {status:?}"
+        assert_eq!(effective_gpu_device(&base).as_deref(), Some("Vulkan0"));
+        let cpu = StartRequest {
+            gpu_layers: Some(0),
+            ..base.clone()
+        };
+        assert_eq!(effective_gpu_device(&cpu), None);
+        let small = StartRequest {
+            gpu_layers: Some(12),
+            ..base
+        };
+        assert_eq!(effective_gpu_device(&small).as_deref(), Some("Vulkan0"));
+        let auto = StartRequest::new(
+            dir.path().join("llama-server"),
+            dir.path().join("m.gguf"),
+            dir.path().join("key.txt"),
+            9931,
+            8192,
+            None,
+            None,
         );
-        engine.stop().unwrap();
+        assert_eq!(effective_gpu_device(&auto), None);
     }
 
     #[test]
@@ -998,13 +1013,30 @@ mod tests {
         assert!(engine.start(bad_layers).unwrap_err().contains("GPU layers"));
     }
 
+    /// Writes an executable script through a temp name and rename. Writing it
+    /// in place can make a concurrent test's exec fail with ETXTBSY when a
+    /// fork inherits the open write handle in a parallel test run.
+    #[cfg(unix)]
+    fn write_executable(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let name = path.file_name().unwrap().to_string_lossy();
+        let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+        fs::write(&tmp, body).unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&tmp, path).unwrap();
+    }
+
     #[cfg(unix)]
     fn fake_program(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("fake-llama-server");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
         path
+    }
+
+    #[cfg(unix)]
+    fn free_loopback_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
     }
 
     #[cfg(unix)]
@@ -1125,7 +1157,22 @@ mod tests {
         assert!(status.pid.is_none());
         assert!(status.log_tail.iter().any(|line| line.contains("already in use")));
         drop(listener);
-        engine.start(req).unwrap();
+        // Another parallel test can briefly take the just-freed port. Retry
+        // with a fresh port until the restart succeeds.
+        let mut req = StartRequest {
+            port: free_loopback_port(),
+            ..req
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match engine.start(req.clone()) {
+                Ok(()) => break,
+                Err(error) if error.contains("already in use") && Instant::now() < deadline => {
+                    req.port = free_loopback_port();
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
         assert_eq!(engine.status().state, "running");
         engine.stop().unwrap();
     }
@@ -1148,11 +1195,9 @@ mod tests {
             None,
             None,
         );
-        // Pick a free port, then release it for the engine.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
-        let req = StartRequest { port, ..req };
+        // Fixed non-ephemeral port: no other test picks this from the kernel's
+        // random port pool while this start is in flight.
+        let req = StartRequest { port: 19931, ..req };
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let handles: Vec<_> = (0..2)
             .map(|_| {
@@ -1238,17 +1283,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn generic_launch_passes_args_env_cwd_and_stops_with_sigterm() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("cli/0.3.52");
         fs::create_dir_all(&work).unwrap();
         let program = work.join("fake-magnitude");
-        fs::write(
+        write_executable(
             &program,
             "#!/bin/sh\necho \"args=$* pwd=$(pwd) port=$MAGNITUDE_PORT\"\ntrap 'echo got-term; exit 0' TERM\nwhile true; do sleep 0.05; done\n",
-        )
-        .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let log_path = dir.path().join("engine-magnitude.log");
         let engine = HeadlessEngine::new(log_path.clone());
         let req = LaunchRequest::magnitude(program, 10123);
