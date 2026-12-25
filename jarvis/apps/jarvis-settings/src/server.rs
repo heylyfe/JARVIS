@@ -1752,6 +1752,8 @@ mod tests {
                 assets: vec![
                     asset("llama-b13708-bin-ubuntu-x64.tar.gz", 24_832_111),
                     asset("llama-b13708-bin-ubuntu-vulkan-x64.tar.gz", 29_523_757),
+                    asset("llama-b13708-bin-win-cpu-x64.zip", 27_791_800),
+                    asset("llama-b13708-bin-win-vulkan-x64.zip", 31_191_653),
                 ],
             },
         ]
@@ -1974,6 +1976,10 @@ mod tests {
         assert_eq!(value["release"]["variants"][0]["label"], "Vulkan (recommended)");
         assert!(value["disk_free_bytes"].as_u64().unwrap() > 0);
         assert_eq!(value["reserve_bytes"], RESERVE_BYTES);
+        let recommended = value["release"]["variants"][0]["asset_name"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
         let (status, error) = call(&server.base, "GET", "/api/engines/nope/release", None);
         assert_eq!(status, 404);
@@ -1997,7 +2003,7 @@ mod tests {
             &server.base,
             "POST",
             "/api/engines/llama.cpp/download",
-            Some(json!({"asset_name": "llama-b13708-bin-ubuntu-vulkan-x64.tar.gz"})),
+            Some(json!({"asset_name": recommended})),
         );
         assert_eq!(status, 200, "{value}");
         let job = wait_job_done(&server.base, "llama.cpp");
@@ -2234,7 +2240,7 @@ mod tests {
             &server.base,
             "POST",
             "/api/import",
-            Some(json!({"folder": "/tmp", "paths": []})),
+            Some(json!({"folder": server._dir.path().display().to_string(), "paths": []})),
         );
         assert_eq!(status, 400);
         assert!(error["error"].as_str().unwrap().contains("No model files"));

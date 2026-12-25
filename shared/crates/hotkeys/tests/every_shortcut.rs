@@ -8,37 +8,36 @@ use std::path::{Path, PathBuf};
 /// Files that ask Windows for keys themselves, and why that is right.
 const ALLOWED: &[(&str, &str)] = &[
     (
-        "apps/clipboard/src/app.rs",
-        "its keys come from the list, but egui needs its own way to take them",
-    ),
-    (
-        "apps/dictation/src/windows/mod.rs",
-        "Esc while it listens, and keys from its command line",
-    ),
-    (
-        "apps/helper/src/windows.rs",
-        "setups, whose keys are chosen in Workspaces",
-    ),
-    (
-        "apps/helper/src/windows/windows_key.rs",
-        "a signal that nobody presses: how it hears about the Windows key",
-    ),
-    (
-        "apps/jarvis-host/src/hotkey.rs",
+        "jarvis/apps/jarvis-host/src/hotkey.rs",
         "its keys come from the settings file it was started with",
     ),
     (
-        "apps/media/src/platform/windows.rs",
-        "the play and next keys of the keyboard",
-    ),
-    (
-        "apps/screenshot/src/windows.rs",
-        "Esc, Enter and numbers, only while you select",
-    ),
-    (
-        "apps/workspaces/src/windows.rs",
+        "shared/apps/workspaces/src/windows.rs",
         "setups, whose keys are chosen in Workspaces",
     ),
+];
+
+/// Shortcuts whose apps are in the full LyfeOS tree, not in this repository.
+/// Jarvis and Automation live here and are still checked below.
+const OUTSIDE_THIS_REPO: &[Shortcut] = &[
+    Shortcut::Search,
+    Shortcut::Launcher,
+    Shortcut::ControlCentre,
+    Shortcut::Clipboard,
+    Shortcut::Terminal,
+    Shortcut::Park,
+    Shortcut::Parked,
+    Shortcut::Screenshot,
+    Shortcut::CopyText,
+    Shortcut::LastScreenshot,
+    Shortcut::PinScreenshot,
+    Shortcut::PickColour,
+    Shortcut::ScreenshotToNotepad,
+    Shortcut::PasteNext,
+    Shortcut::Dictation,
+    Shortcut::QuickNote,
+    Shortcut::CopyResult,
+    Shortcut::PlayMacro,
 ];
 
 const WAYS: &[&str] = &[
@@ -68,11 +67,22 @@ fn sources(folder: &Path, found: &mut Vec<(String, String)>, root: &Path) {
 }
 
 fn all_sources() -> Vec<(String, String)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut found = Vec::new();
-    for folder in ["apps", "services"] {
-        sources(&root.join(folder), &mut found, &root);
+    for folder in [
+        "jarvis/apps",
+        "jarvis/services",
+        "echo/apps",
+        "shared/apps",
+        "shared/crates",
+    ] {
+        let path = root.join(folder);
+        if path.is_dir() {
+            sources(&path, &mut found, &root);
+        }
     }
+    // This crate is the list itself; it is the one place allowed to call Windows.
+    found.retain(|(file, _)| !file.starts_with("shared/crates/hotkeys/"));
     found
 }
 
@@ -103,10 +113,15 @@ fn every_app_takes_its_shortcuts_from_the_list() {
 fn every_listed_shortcut_belongs_to_an_app() {
     let sources = all_sources();
     for shortcut in Shortcut::ALL {
+        if OUTSIDE_THIS_REPO.contains(&shortcut) {
+            continue;
+        }
         let name = format!("Shortcut::{shortcut:?}");
         let used = sources.iter().any(|(file, text)| {
             let ends = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric());
-            !file.starts_with("apps/settings/") && text.split(&name).skip(1).any(ends)
+            !file.starts_with("shared/apps/settings/")
+                && !file.starts_with("jarvis/apps/jarvis-settings/")
+                && text.split(&name).skip(1).any(ends)
         });
         assert!(used, "no app takes {name}");
     }
