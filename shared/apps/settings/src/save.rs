@@ -9,8 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
-/// A save takes milliseconds, so longer than this means that an app hangs.
-const PATIENCE: Duration = Duration::from_secs(5);
+/// A save takes milliseconds, but a slow disk with several apps saving at
+/// once can take longer. After this, the other app has likely hung.
+const PATIENCE: Duration = Duration::from_secs(15);
 
 /// How long a reader may be in the way of a save.
 #[cfg(windows)]
