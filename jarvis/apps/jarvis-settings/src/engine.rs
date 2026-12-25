@@ -418,8 +418,9 @@ impl HeadlessEngine {
             "[jarvis-settings] KV cache type: {} (--cache-type-k/--cache-type-v).",
             req.kv_cache_type
         ));
-        if layers == 0 {
+        let effective_device = if layers == 0 {
             extra.push("[jarvis-settings] Running on the processor (--n-gpu-layers 0).".to_string());
+            None
         } else {
             match &req.gpu_device {
                 Some(device) => extra.push(format!(
@@ -429,8 +430,15 @@ impl HeadlessEngine {
                     "[jarvis-settings] Graphics card: automatic (--n-gpu-layers {layers})"
                 )),
             }
-        }
-        self.launch(launch, extra, req.context_tokens, req.gpu_device, Some(req.api_key_file))
+            req.gpu_device.clone()
+        };
+        self.launch(
+            launch,
+            extra,
+            req.context_tokens,
+            effective_device,
+            Some(req.api_key_file),
+        )
     }
 
     /// Starts a non-llama.cpp managed engine headless. A failed start keeps
@@ -880,6 +888,35 @@ mod tests {
         assert_eq!(strata.program.display().to_string(), spaced.join("llama server.exe").display().to_string());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn cpu_only_start_does_not_report_the_saved_gpu_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_program(dir.path(), "exec sleep 20");
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let engine = HeadlessEngine::new(dir.path().join("engine.log"));
+        let mut req = StartRequest::new(
+            program,
+            temp_gguf(dir.path()),
+            dir.path().join("key.txt"),
+            port,
+            8192,
+            None,
+            Some("Vulkan0".to_string()),
+        );
+        req.gpu_layers = Some(0);
+        engine.start(req).unwrap();
+        let status = engine.status();
+        assert_eq!(status.state, "running");
+        assert!(
+            status.gpu_device.is_none(),
+            "CPU-only start must report no GPU device: {status:?}"
+        );
+        engine.stop().unwrap();
+    }
+
     #[test]
     fn missing_binary_and_bad_inputs_fail_with_a_reason() {
         let dir = tempfile::tempdir().unwrap();
@@ -1004,6 +1041,7 @@ mod tests {
         assert_eq!(status.state, "running");
         assert!(status.pid.is_some());
         assert_eq!(status.port, 9931);
+        assert!(status.gpu_device.is_none());
         assert_eq!(status.endpoint.as_deref(), Some("http://127.0.0.1:9931/v1"));
         assert!(status.log_tail.iter().any(|line| line.contains("[stderr] listening on 127.0.0.1")));
         assert!(status.log_tail.iter().any(|line| line.contains("Starting") && line.contains("headless")));
