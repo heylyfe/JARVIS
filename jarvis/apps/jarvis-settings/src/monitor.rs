@@ -583,7 +583,9 @@ impl MonitorService {
             .collect();
 
         // VRAM: used is the sum of running Jarvis engine processes' dedicated
-        // graphics memory; total is the adapter total from the shared sensor.
+        // graphics memory on Windows; total is the adapter total from the
+        // shared sensor. On Linux the graphics driver reports system-wide
+        // used and total, which win when both are present.
         let mut per_engine = Vec::new();
         let mut used_sum = 0u64;
         let mut measured = 0usize;
@@ -608,7 +610,24 @@ impl MonitorService {
                 used_bytes: used,
             });
         }
-        let vram = match hardware.vram_total_bytes {
+        let system_vram = hardware
+            .vram_used_bytes
+            .zip(hardware.vram_total_bytes)
+            .filter(|(_, total)| *total > 0);
+        let vram = if let Some((used, total)) = system_vram {
+            VramReadout {
+                reported: true,
+                used_bytes: Some(used),
+                total_bytes: Some(total),
+                percent_used: percent(used, total),
+                gpu_name: hardware.gpu_name.clone(),
+                per_engine,
+                note: hardware.vram_note.clone().unwrap_or_else(|| {
+                    "Used and total are reported by the graphics driver.".to_string()
+                }),
+            }
+        } else {
+            match hardware.vram_total_bytes {
             Some(total) if total > 0 && (measured > 0 || unmeasured == 0) => {
                 let mut note = if running.is_empty() {
                     "No Jarvis engine is running; used shows only Jarvis engine graphics memory."
@@ -653,6 +672,7 @@ impl MonitorService {
                     .clone()
                     .unwrap_or_else(|| "GPU memory is not reported on this system.".to_string()),
             },
+            }
         };
 
         let (reported, watts, power_note) = match hardware.power_watts {
@@ -944,6 +964,7 @@ mod tests {
             ram_total_bytes: Some(16 * gb),
             ram_note: None,
             gpu_name: Some("Fake GPU".to_string()),
+            vram_used_bytes: None,
             vram_total_bytes: Some(10 * gb),
             vram_note: None,
             power_watts: Some(42.46),
@@ -996,6 +1017,7 @@ mod tests {
                 ram_total_bytes: Some(16 * gb),
                 ram_note: None,
                 gpu_name: Some("Fake GPU".to_string()),
+                vram_used_bytes: None,
                 vram_total_bytes: Some(10 * gb),
                 vram_note: None,
                 power_watts: Some(42.46),
@@ -1011,6 +1033,37 @@ mod tests {
         assert_eq!(snapshot.warnings.len(), 2, "{:?}", snapshot.warnings);
         assert!(snapshot.warnings[0].contains("VRAM is close to full"));
         assert!(snapshot.warnings[1].contains("Context is close to full"));
+    }
+
+    #[test]
+    fn hardware_reported_vram_is_used_system_wide_without_running_engines() {
+        let gb = 1024 * 1024 * 1024u64;
+        let hardware = FakeHardware(HardwareReadout {
+            ram_used_bytes: Some(4 * gb),
+            ram_total_bytes: Some(16 * gb),
+            ram_note: None,
+            gpu_name: Some("AMD Radeon".to_string()),
+            vram_used_bytes: Some(9 * gb),
+            vram_total_bytes: Some(10 * gb),
+            vram_note: Some("Used and total are reported by the kernel graphics driver (amdgpu).".to_string()),
+            power_watts: Some(40.0),
+            power_note: Some("Reported by the hwmon power sensor.".to_string()),
+        });
+        let service = MonitorService::new(
+            Arc::new(hardware),
+            Arc::new(FakeProbe::new(Vec::new())),
+            Arc::new(FakeVram(HashMap::new())),
+        );
+        let snapshot = service.snapshot(&[], &MonitorConfig::default());
+        assert!(snapshot.vram.reported);
+        assert_eq!(snapshot.vram.used_bytes, Some(9 * gb));
+        assert_eq!(snapshot.vram.total_bytes, Some(10 * gb));
+        assert_eq!(snapshot.vram.percent_used, Some(90.0));
+        assert_eq!(snapshot.vram.gpu_name.as_deref(), Some("AMD Radeon"));
+        assert!(snapshot.vram.note.contains("amdgpu"));
+        assert!(snapshot.vram.per_engine.is_empty());
+        assert_eq!(snapshot.warnings.len(), 1, "{:?}", snapshot.warnings);
+        assert!(snapshot.warnings[0].contains("VRAM is close to full"));
     }
 
     #[test]
