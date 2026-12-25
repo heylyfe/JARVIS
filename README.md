@@ -101,9 +101,24 @@ cd jarvis/apps/jarvis-settings && cargo run --locked
 Options: `--port N`, `--host ADDR`, `--config FILE`, `--models-dir DIR`. It
 binds to loopback unless `--host` says otherwise.
 
-- **Brain:** LFM 3 1.7B (recommended main), Gemma 4 12B (recommended bigger),
-  plus Qwen3 1.7B, Granite 4.0 1B, SmolLM2 1.7B Instruct and Qwen3 0.6B, with
-  size, RAM/VRAM need and licence.
+- **First-run setup:** asks in order 1) engine (llama.cpp, Strata or Magnitude,
+  with the real release size for this PC and what it needs), 2) model, 3) quant
+  (the real GGUF files with size, RAM/VRAM and SHA-256). Saves `active_engine`,
+  `main_brain` and `main_quant`, downloads only what is missing, then starts
+  the chosen engine.
+- **Brain:** LFM 3 1.7B (recommended main, real quants Q8_0 default plus Q4_K_M,
+  Q5_K_M, Q6_K, F16), Gemma 4 12B (recommended bigger, Q4_K), plus Qwen3 1.7B,
+  Granite 4.0 1B, SmolLM2 1.7B Instruct and Qwen3 0.6B, each with its real
+  quants, size, RAM/VRAM need and licence.
+- **Engine options:** context size, KV cache type (`f16`, `q8_0`, `q4_0`) and
+  GPU layers (Auto or 0 for CPU) are saved in Jarvis settings and applied when
+  llama.cpp starts (`--ctx-size`, `--cache-type-k`/`--cache-type-v`,
+  `--n-gpu-layers`). Strata and Magnitude say "not supported by this engine".
+- **Pixel pet:** a Pixel pet section turns the pill pet on or off, picks any of
+  the 15 built-in pets (4 new: owl, panda, bunny, turtle) and sets small,
+  medium or large size. On Windows it sits at the left of the wake pill and is
+  the tray icon; on Linux the setting is saved for the host, while the overlay
+  and tray are Windows-only.
 - **Engines:** llama.cpp (built-in), Strata and Magnitude, each with Start,
   Stop and its own log view on the same card; Strata and Magnitude have port
   settings (Strata also a profile file). Unsloth Studio stays store-only: it

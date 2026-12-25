@@ -9,7 +9,8 @@ Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay
 A pixel pet sits at the left of the pill, where the rose dot was. It is still while JARVIS listens, moves twice a second while he thinks or acts and a little faster while he speaks, hops once when he is done, and closes its eyes on an error. Reduced motion keeps it still. The Echo indicator keeps the rose dot.
 
 - **Choose one:** Setup's welcome asks once (`apps/setup/cli/src/companion.rs`), and Settings has *JARVIS: your companion*. A double click there shows the next pet. The key is `jarvis.pill.companion`: a pet's id, a pet code, or `none` for the rose dot. The JARVIS host reads it when it starts.
-- **Drawings:** our own, 16 by 16 pixels, two pictures each. They live once, in `apps/tern-agents/pets.luau`; `design_tokens::pets` reads that file, so the agent panel and the pill have the same pets.
+- **Jarvis settings screen:** the Pixel pet section lists every built-in pet with a pixel preview, plus on/off and size (small 16 DIP, medium 32 DIP, default, large 48 DIP with a taller pill). It writes `pet.enabled`, `pet.pet` and `pet.size` in Jarvis's own settings file; the host backend exposes `jarvis.pill.companion` (`none` when off) and `jarvis.pill.pet_size`, which `jarvis_pill::settings` reads. On Windows the tray icon also follows the chosen pet and updates as soon as the setting is saved; pet off keeps the Jarvis logo. On Linux these settings are saved and read by `jarvis-host`, but the floating pill overlay and tray icon are Windows-only (the console demo prints pill states).
+- **Drawings:** our own, 16 by 16 pixels, two pictures each. They live once, in `apps/tern-agents/pets.luau`; `design_tokens::pets` reads that file, so the agent panel and the pill have the same pets. Built in now: sunset, cat, fox, frog, penguin, daruma, onigiri, ghost, robot, axolotl, mushroom, owl, panda, bunny and turtle.
 ### Add a pet
 
 Your own, without touching any code:
@@ -60,6 +61,7 @@ Stray final, playback, and cancellation events do not pop the pill up while it i
 | `jarvis.pill.enabled` | `true` | Show the pill and accept Voice events. |
 | `jarvis.pill.show_over_fullscreen` | `false` | Allow the pill when Windows reports busy/full-screen/presentation or Resource Engine reports Gaming. Lock-screen suppression still wins. |
 | `jarvis.pill.companion` | `sunset` | Which pixel pet sits in the pill, or `none`. |
+| `jarvis.pill.pet_size` | `2` | Pet size in DIP per picture pixel: 1 small, 2 medium, 3 large. Read from the Jarvis settings backend, not a shared LyfeOS schema key. |
 | `jarvis.pill.my_pets` | empty | Codes of the pets you added. |
 | `jarvis.pill.reduced_motion` | `false` | Disable pill animation, meter, and progress motion. |
 
