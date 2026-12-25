@@ -192,6 +192,7 @@ pub fn desktop_entry_for_test(exe: &Path) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn linux_desktop_entry_quotes_paths_with_spaces_and_turns_off_cleanly() {
         let dir = tempfile::tempdir().unwrap();

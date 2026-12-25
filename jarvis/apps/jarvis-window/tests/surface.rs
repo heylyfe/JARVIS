@@ -58,7 +58,7 @@ fn linux_window_helper_open_mode_serves_page_without_webkit_display() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_jarvis-settings-window"))
         .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--open"])
         .env("JARVIS_SETTINGS_NO_BROWSER", "1")
-        .env("HOME", dir.path())
+        .env("HOME", dir.as_path())
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_DATA_HOME", &data_home)
         .stdout(Stdio::null())

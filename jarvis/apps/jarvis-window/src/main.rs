@@ -146,6 +146,7 @@ fn run(args: Args) -> Result<(), String> {
     let mut tray: Option<TrayHandle> = None;
     #[cfg(windows)]
     let mut tray_available = false;
+    #[cfg(windows)]
     let mut quitting = false;
 
     event_loop.run(move |event, _, control_flow| {
@@ -188,7 +189,6 @@ fn run(args: Args) -> Result<(), String> {
                     // window back. Quit from the tray exits and stops engines.
                     window.set_visible(false);
                 } else {
-                    quitting = true;
                     let _ = state.stop_running_engines();
                     #[cfg(windows)]
                     {
@@ -203,10 +203,10 @@ fn run(args: Args) -> Result<(), String> {
                 Some(TrayAction::Quit) => {
                     // Stop every running managed engine before exiting, so no
                     // engine process is left behind.
-                    quitting = true;
                     let _ = state.stop_running_engines();
                     #[cfg(windows)]
                     {
+                        quitting = true;
                         tray = None;
                     }
                     *control_flow = ControlFlow::Exit;
