@@ -1,0 +1,19 @@
+[package]
+name = "resource-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Deterministic pure-logic resource-arbitration policy core"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+network-adapter = ["dep:network-diagnostics"]
+
+[dependencies]
+network-diagnostics = { path = "../network", optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"

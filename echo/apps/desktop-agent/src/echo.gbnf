@@ -1,0 +1,17 @@
+# The command lines Echo understands, for llama.cpp. Keep in step with SYSTEM_PROMPT.
+root ::= line ("\n" line){0,11} "\n"?
+line ::= "move " xy | "click " xy clicks? | "click @" short | "click #" id | "double " xy | "drag " xy " " xy | "scroll " xy " " signed " " signed | "type " text | "type #" id " " text | "press " combo | "press #" id | "focus #" id | "open " short | ("hold " | "release ") (modifier | "mouse" (" " button)?) | "wait " number | "inspect " xy " " size | ("say " | "note " | "done " | "answer " | "task add ") text | ("task activate " | "task done ") id | mark
+mark ::= "box " (xy " " size | "#" id) " " short | "arrow " xy " " xy " " short | "step " [1-9] " " xy " " short | "label " xy " " short | "clear"
+clicks ::= " " button (" x" [23])? | " x" [23]
+button ::= "left" | "right" | "middle"
+combo ::= (modifier "+"){0,3} key
+modifier ::= "ctrl" | "shift" | "alt" | "win"
+key ::= [a-z0-9] | "return" | "tab" | "space" | "backspace" | "del" | "escape" | "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" | "f" [1-9] | "f1" [0-2] | "volumeup" | "volumedown" | "mute" | "win" | "alt" | "=" | "-" | "." | ","
+xy ::= number " " number
+number ::= "0" | [1-9] [0-9]{0,3}
+size ::= id " " id
+signed ::= "-"? number
+id ::= [1-9] [0-9]{0,3}
+text ::= "\"" char+ "\""
+short ::= "\"" [^ "“”„\\\x00-\x1F\x7F] char{0,79} "\""
+char ::= [^"“”„\\\x00-\x1F\x7F] | "\\" ["\\nt]

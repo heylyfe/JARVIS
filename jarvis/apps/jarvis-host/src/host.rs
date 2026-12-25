@@ -1,0 +1,498 @@
+use crate::core_adapter::HostCoreAdapter;
+use crate::desktop_agent::DesktopTask;
+use crate::hotkey::HotkeyBackend;
+use crate::resource::ActivityPoll;
+use jarvis_pill::{apply_voice_event, PillConfig, PillFrame, PillInput, PillModel, PillState};
+use lyfe_voice::asr::AsrProvider;
+use lyfe_voice::contract::{Language, VoiceEvent, VoiceInputEvent};
+use lyfe_voice::error::VoiceResult;
+use lyfe_voice::io::{AudioDeviceInfo, AudioInput, AudioOutput};
+use lyfe_voice::metrics::MetricsSnapshot;
+use lyfe_voice::pipeline::VoicePipeline;
+use lyfe_voice::tts::TtsProvider;
+use lyfe_voice::vad::rms_dbfs;
+use lyfe_voice::wake_word::WakeWordDetector;
+use lyfe_voice::{AudioData, CancellationToken};
+use notifications_core::{PolicyState, SystemPresence, SystemPresenceSource};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+pub enum HostControl {
+    TogglePushToTalk,
+    SetPushToTalk(bool),
+    SubmitText(String),
+    Quit,
+}
+
+pub trait HostRenderer {
+    fn show(&mut self, frame: &PillFrame) -> Result<(), String>;
+    fn hide(&mut self) -> Result<(), String>;
+    fn pump(&mut self) {}
+}
+
+pub struct VoiceHost {
+    pipeline: Arc<VoicePipeline>,
+    core: Arc<HostCoreAdapter>,
+    events: Receiver<VoiceEvent>,
+    meter: Arc<AtomicU32>,
+}
+
+impl VoiceHost {
+    pub fn new(
+        config: lyfe_voice::PipelineConfig,
+        input: Arc<dyn AudioInput>,
+        asr: Arc<dyn AsrProvider>,
+        tts: Arc<dyn TtsProvider>,
+        output: Arc<dyn AudioOutput>,
+        wake_word: Box<dyn WakeWordDetector>,
+    ) -> VoiceResult<Self> {
+        Self::with_core(
+            config,
+            input,
+            asr,
+            Arc::new(HostCoreAdapter::new()?),
+            tts,
+            output,
+            wake_word,
+        )
+    }
+
+    pub fn submit_text(&self, text: &str, language: Language) -> VoiceResult<u64> {
+        self.pipeline.submit_text(text, language)
+    }
+
+    pub fn pending_confirmation_id(&self) -> VoiceResult<Option<String>> {
+        self.core.pending_confirmation_id()
+    }
+
+    pub fn with_core(
+        config: lyfe_voice::PipelineConfig,
+        input: Arc<dyn AudioInput>,
+        asr: Arc<dyn AsrProvider>,
+        core: Arc<HostCoreAdapter>,
+        tts: Arc<dyn TtsProvider>,
+        output: Arc<dyn AudioOutput>,
+        wake_word: Box<dyn WakeWordDetector>,
+    ) -> VoiceResult<Self> {
+        let (event_sender, events) = mpsc::channel();
+        let meter = Arc::new(AtomicU32::new((-120.0_f32).to_bits()));
+        let input = Arc::new(MeteredInput {
+            inner: input,
+            meter: Arc::clone(&meter),
+        });
+        let pipeline = Arc::new(VoicePipeline::new(
+            config,
+            input,
+            asr,
+            core.clone(),
+            tts,
+            output,
+            wake_word,
+            event_sender,
+        )?);
+        Ok(Self {
+            pipeline,
+            core,
+            events,
+            meter,
+        })
+    }
+}
+
+struct MeteredInput {
+    inner: Arc<dyn AudioInput>,
+    meter: Arc<AtomicU32>,
+}
+
+impl AudioInput for MeteredInput {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn list_devices(&self) -> VoiceResult<Vec<AudioDeviceInfo>> {
+        self.inner.list_devices()
+    }
+
+    fn capture(
+        &self,
+        device_id: Option<&str>,
+        target_sample_rate: u32,
+        cancel: &CancellationToken,
+        on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+    ) -> VoiceResult<()> {
+        self.inner
+            .capture(device_id, target_sample_rate, cancel, &mut |audio| {
+                self.meter
+                    .store(rms_dbfs(&audio.to_mono()).to_bits(), Ordering::Release);
+                on_audio(audio)
+            })
+    }
+}
+
+pub struct FakeAudioInput {
+    chunks: Vec<AudioData>,
+    delay: Duration,
+}
+
+impl FakeAudioInput {
+    pub fn new(chunks: Vec<AudioData>, delay: Duration) -> Self {
+        Self { chunks, delay }
+    }
+
+    pub fn mic_test() -> Self {
+        let chunks = (0..100)
+            .map(|index| {
+                let amplitude = if (10..70).contains(&index) {
+                    0.15 + 0.35 * (index as f32 * 0.17).sin().abs()
+                } else {
+                    0.0
+                };
+                let samples = (0..320)
+                    .map(|sample| amplitude * (sample as f32 * 0.07 + index as f32 * 0.11).sin())
+                    .collect();
+                AudioData::mono(samples, 16_000)
+            })
+            .collect();
+        Self::new(chunks, Duration::from_millis(20))
+    }
+}
+
+impl AudioInput for FakeAudioInput {
+    fn name(&self) -> &str {
+        "fake-mic-test"
+    }
+
+    fn list_devices(&self) -> VoiceResult<Vec<AudioDeviceInfo>> {
+        Ok(vec![AudioDeviceInfo {
+            id: "fake-mic-test".to_string(),
+            name: "Fake microphone (scripted audio)".to_string(),
+            is_default: true,
+        }])
+    }
+
+    fn capture(
+        &self,
+        _device_id: Option<&str>,
+        _target_sample_rate: u32,
+        cancel: &CancellationToken,
+        on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+    ) -> VoiceResult<()> {
+        for chunk in &self.chunks {
+            cancel.check()?;
+            on_audio(chunk.clone())?;
+            if !self.delay.is_zero() {
+                thread::sleep(self.delay);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_host<R, A, P>(
+    host: VoiceHost,
+    renderer: &mut R,
+    activity: &mut A,
+    presence: &P,
+    hotkey: &mut dyn HotkeyBackend,
+    pill_config: PillConfig,
+    controls: Receiver<HostControl>,
+    initial_push_to_talk: bool,
+) -> Result<MetricsSnapshot, String>
+where
+    R: HostRenderer,
+    A: ActivityPoll,
+    P: SystemPresenceSource,
+{
+    let VoiceHost {
+        pipeline,
+        core,
+        events,
+        meter,
+    } = host;
+    if initial_push_to_talk {
+        pipeline.set_push_to_talk(true);
+    }
+    let worker_pipeline = Arc::clone(&pipeline);
+    let worker = match thread::Builder::new()
+        .name("jarvis-voice".to_string())
+        .spawn(move || worker_pipeline.run())
+    {
+        Ok(worker) => worker,
+        Err(error) => {
+            pipeline.cancel();
+            core.cancel();
+            let _ = renderer.hide();
+            return Err(format!("cannot start Voice thread: {error}"));
+        }
+    };
+    let mut model = PillModel::new(pill_config, Instant::now());
+    let result = event_loop(
+        &pipeline,
+        &events,
+        &core,
+        &meter,
+        &worker,
+        renderer,
+        activity,
+        presence,
+        hotkey,
+        &mut model,
+        &controls,
+        initial_push_to_talk,
+    );
+    pipeline.cancel();
+    core.cancel();
+    let joined = worker.join();
+    let hidden = renderer.hide();
+    let metrics = pipeline.metrics().snapshot();
+    result?;
+    joined
+        .map_err(|_| "Voice thread panicked".to_string())?
+        .map_err(|error| error.to_string())?;
+    hidden?;
+    Ok(metrics)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn event_loop<R, A, P>(
+    pipeline: &Arc<VoicePipeline>,
+    events: &Receiver<VoiceEvent>,
+    core: &HostCoreAdapter,
+    meter: &AtomicU32,
+    worker: &JoinHandle<VoiceResult<()>>,
+    renderer: &mut R,
+    activity: &mut A,
+    presence: &P,
+    hotkey: &mut dyn HotkeyBackend,
+    model: &mut PillModel,
+    controls: &Receiver<HostControl>,
+    initial_push_to_talk: bool,
+) -> Result<(), String>
+where
+    R: HostRenderer,
+    A: ActivityPoll,
+    P: SystemPresenceSource,
+{
+    let mut activity_state = PolicyState::Gaming;
+    let mut presence_state = SystemPresence::Available;
+    let mut last_activity = None;
+    let mut last_presence = None;
+    let mut pushed = initial_push_to_talk;
+    let mut desktop_key = None;
+    let mut desktop_active = false;
+    let mut desktop_failed = false;
+    let mut last_desktop_poll = None;
+    loop {
+        hotkey.pump()?;
+        let now = Instant::now();
+        if last_activity
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
+        {
+            match activity.poll() {
+                Ok(state) => activity_state = state,
+                Err(error) => {
+                    activity_state = PolicyState::Gaming;
+                    eprintln!("jarvis-host: Resource Engine unavailable; hiding pill: {error}");
+                }
+            }
+            last_activity = Some(now);
+        }
+        if last_presence
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(200))
+        {
+            presence_state = presence.system_presence();
+            last_presence = Some(now);
+        }
+        model.set_presence(presence_state, activity_state);
+        let screen_free =
+            presence_state == SystemPresence::Available && activity_state != PolicyState::Gaming;
+        core.rest_model(activity_state != PolicyState::Normal);
+        if let Err(error) = core.set_screen_free(screen_free) {
+            eprintln!("jarvis-host: could not stop Echo for a full-screen app: {error}");
+        }
+        if last_desktop_poll.is_none_or(|at: Instant| {
+            now.saturating_duration_since(at) >= Duration::from_millis(250)
+        }) {
+            match core.poll_desktop_task() {
+                Ok(task) => {
+                    desktop_failed = false;
+                    if let Some(task) = task {
+                        update_desktop_pill(
+                            model,
+                            &task,
+                            now,
+                            &mut desktop_key,
+                            &mut desktop_active,
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!("jarvis-host: Desktop Agent status failed: {error}");
+                    if !desktop_failed {
+                        let _ = model.apply(
+                            PillInput::Failed {
+                                reason: "Desktop Agent status unavailable".into(),
+                            },
+                            now,
+                        );
+                    }
+                    desktop_failed = true;
+                }
+            }
+            last_desktop_poll = Some(now);
+        }
+        for control in controls.try_iter() {
+            match control {
+                HostControl::TogglePushToTalk => {
+                    pushed = !pushed;
+                    pipeline.set_push_to_talk(pushed);
+                }
+                HostControl::SetPushToTalk(pressed) => {
+                    if pushed != pressed {
+                        pushed = pressed;
+                        pipeline.set_push_to_talk(pressed);
+                    }
+                }
+                HostControl::SubmitText(text) => {
+                    // An answer can take seconds; the pill and keys go on.
+                    let pipeline = Arc::clone(pipeline);
+                    thread::spawn(move || {
+                        if let Err(error) = pipeline.submit_text(&text, Language::English) {
+                            eprintln!("jarvis-host: Core command failed: {error}");
+                        }
+                    });
+                }
+                HostControl::Quit => return Ok(()),
+            }
+        }
+        for event in events.try_iter() {
+            forward_host_event(
+                core,
+                model,
+                &event,
+                now,
+                &mut desktop_key,
+                &mut desktop_active,
+            );
+        }
+        if worker.is_finished() {
+            return Ok(());
+        }
+        let wait = model
+            .next_wakeup(now)
+            .map(|next| next.saturating_duration_since(now))
+            .unwrap_or(Duration::from_millis(100))
+            .clamp(Duration::from_millis(16), Duration::from_millis(100));
+        match events.recv_timeout(wait) {
+            Ok(event) => forward_host_event(
+                core,
+                model,
+                &event,
+                Instant::now(),
+                &mut desktop_key,
+                &mut desktop_active,
+            ),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        let now = Instant::now();
+        model.set_mic_level_dbfs(f32::from_bits(meter.load(Ordering::Acquire)), now);
+        model.tick(now);
+        model.set_guest(core.guest(now), now);
+        match model.frame(now) {
+            Some(frame) => renderer.show(&frame)?,
+            None => renderer.hide()?,
+        }
+        renderer.pump();
+    }
+}
+
+type DesktopKey = (u64, String, Option<String>);
+
+fn desktop_key_for(task: &DesktopTask) -> DesktopKey {
+    (task.id, task.state.clone(), task.outcome.clone())
+}
+
+fn update_desktop_pill(
+    model: &mut PillModel,
+    task: &DesktopTask,
+    now: Instant,
+    desktop_key: &mut Option<DesktopKey>,
+    desktop_active: &mut bool,
+) {
+    let key = desktop_key_for(task);
+    if desktop_key.as_ref() == Some(&key) {
+        return;
+    }
+    *desktop_key = Some(key);
+    *desktop_active = task.is_open();
+    let input = if task.is_running() {
+        PillInput::Acting
+    } else if matches!(task.state.as_str(), "stopped" | "paused") {
+        // While paused, Echo's own pill asks, in the same place.
+        PillInput::Cancelled
+    } else if task.outcome.as_deref() == Some("needs_input") {
+        PillInput::Failed {
+            reason: "Echo could not finish".into(),
+        }
+    } else {
+        PillInput::Answered
+    };
+    let _ = model.apply(input, now);
+}
+
+fn forward_host_event(
+    core: &HostCoreAdapter,
+    model: &mut PillModel,
+    event: &VoiceEvent,
+    now: Instant,
+    desktop_key: &mut Option<DesktopKey>,
+    desktop_active: &mut bool,
+) {
+    let wake = matches!(
+        event,
+        VoiceEvent::Input(VoiceInputEvent::PushToTalk { pressed: true, .. })
+            | VoiceEvent::Input(VoiceInputEvent::WakeWord { .. })
+    );
+    if wake {
+        core.interrupt_answer();
+        core.keep_guest();
+    }
+    if wake && *desktop_active {
+        match core.hold_desktop_task() {
+            Ok(task) => {
+                *desktop_active = false;
+                if let Some(task) = task {
+                    *desktop_key = Some(desktop_key_for(&task));
+                }
+            }
+            Err(error) => {
+                eprintln!("jarvis-host: could not stop Desktop Agent before a new wake: {error}");
+                let _ = model.apply(
+                    PillInput::Failed {
+                        reason: "Desktop Agent could not be stopped".into(),
+                    },
+                    now,
+                );
+                return;
+            }
+        }
+    }
+    forward_event(model, event, now);
+    if *desktop_active && model.state() == PillState::Done {
+        let _ = model.apply(PillInput::Acting, now);
+    } else if core.answering() && model.state() == PillState::Done {
+        // Only its first sentences were said.
+        let _ = model.apply(PillInput::Heard, now);
+    }
+}
+
+fn forward_event(model: &mut PillModel, event: &VoiceEvent, now: Instant) {
+    if let Some(notification) = apply_voice_event(model, event, now) {
+        eprintln!("jarvis-host: {}", notification.body);
+    }
+}

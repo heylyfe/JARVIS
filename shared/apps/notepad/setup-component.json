@@ -1,0 +1,7 @@
+{
+  "id": "notepad",
+  "name": "Notepad",
+  "depends": [],
+  "exe": "notepad/notepad.exe",
+  "features": []
+}

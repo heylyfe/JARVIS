@@ -1,0 +1,16 @@
+# Build output
+target/
+**/target/
+obj/
+build/
+dist/
+
+# Local runtime assets and secrets
+*.wav
+*.onnx
+*.gguf
+*.safetensors
+.env
+.env.*
+!.env.example
+*.log

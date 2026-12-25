@@ -1,0 +1,29 @@
+[package]
+name = "voice-transcribe-worker"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "UNLICENSED"
+publish = false
+description = "Offline speech-to-text worker process on transcribe.cpp"
+
+[workspace]
+
+[features]
+default = []
+# Needs the Vulkan SDK at build time.
+vulkan = ["transcribe-cpp/vulkan"]
+
+[dependencies]
+lyfe-voice = { path = "../voice", default-features = false }
+transcribe-cpp = { version = "=0.6.0", default-features = false }
+
+[[bin]]
+name = "transcribe-worker"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "deny"

@@ -1,0 +1,37 @@
+[package]
+name = "daily-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Headless shared logic for LyfeOS Calculator, Clock, Notes, and Calendar"
+publish = false
+
+[workspace]
+
+[features]
+default = []
+notepad-inbox = ["dep:notepad"]
+
+[lib]
+name = "daily_core"
+path = "src/lib.rs"
+
+[dependencies]
+chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
+chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
+design-tokens = { path = "../../crates/design-tokens" }
+iana-time-zone = "=0.1.65"
+notifications-core = { path = "../notifications" }
+notepad = { path = "../notepad", optional = true }
+rust_decimal = { version = "=1.43.0", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+session = { path = "../session" }
+
+[dev-dependencies]
+notepad = { path = "../notepad" }
+
+[profile.release]
+debug = false

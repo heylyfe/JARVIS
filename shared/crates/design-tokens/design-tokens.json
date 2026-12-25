@@ -1,0 +1,337 @@
+{
+  "name": "lyfeos-design-tokens",
+  "version": "0.1.0",
+  "description": "Framework-neutral design tokens for LyfeOS. Japanese-inspired, solid surfaces, no glass or blur. The JSON file is the canonical source; the Rust crate reads it and enforces accessibility invariants.",
+  "principles": {
+    "functional": 80,
+    "artistic": 15,
+    "whimsical": 5,
+    "surfaces": "solid; no glass, blur, transparency or live shaders",
+    "style": "Japanese-inspired; whimsical not childish, artistic not cluttered; cats rare and optional"
+  },
+  "palette": {
+    "cobalt": {
+      "value": "#1845F5",
+      "role": "primary accent: links and filled buttons on light surfaces"
+    },
+    "sky": {
+      "value": "#A6C9F5",
+      "role": "secondary accent: dark-theme links, focus rings, pastel highlight surface"
+    },
+    "paper": {
+      "value": "#F5F5F2",
+      "role": "light background; text on dark or cobalt surfaces"
+    },
+    "lilac": {
+      "value": "#C4B5ED",
+      "role": "pastel highlight surface"
+    },
+    "ink": {
+      "value": "#17171B",
+      "role": "primary text on light surfaces; dark-theme background"
+    },
+    "sakura": {
+      "value": "#F2C4D8",
+      "role": "pastel highlight surface (proposed)"
+    },
+    "lavender": {
+      "value": "#DCD0F2",
+      "role": "pastel highlight surface (proposed)"
+    },
+    "mint": {
+      "value": "#C4E8D2",
+      "role": "pastel highlight surface (proposed)"
+    },
+    "peach": {
+      "value": "#F6D8C0",
+      "role": "pastel highlight surface (proposed)"
+    },
+    "butter": {
+      "value": "#F2E8B8",
+      "role": "pastel highlight surface (proposed)"
+    },
+    "periwinkle": {
+      "value": "#C2CDF2",
+      "role": "pastel highlight surface (proposed)"
+    },
+    "slate": {
+      "value": "#565D6D",
+      "role": "muted text on light surfaces (proposed)"
+    },
+    "rose": {
+      "value": "#D96C8A",
+      "role": "decorative accent; pair with ink text only, never paper text (proposed)"
+    }
+  },
+  "themes": {
+    "light": {
+      "colors": {
+        "background": "{palette.paper}",
+        "surface": "#FFFFFF",
+        "text": "{palette.ink}",
+        "textMuted": "{palette.slate}",
+        "accent": "{palette.cobalt}",
+        "accentText": "{palette.paper}",
+        "focusRing": "{palette.cobalt}",
+        "border": "#D8D8D2"
+      },
+      "syntax": {
+        "text": "{palette.ink}",
+        "comment": "{palette.slate}",
+        "keyword": "#6B3FB8",
+        "function": "{palette.cobalt}",
+        "variable": "#2B2B33",
+        "type": "#0B6E78",
+        "string": "#1E7A46",
+        "number": "#A4501A",
+        "constant": "#B0305C",
+        "operator": "#4A4F5C",
+        "macro": "#8A2FA0",
+        "property": "#2F4FB0",
+        "heading": "#7A5200",
+        "link": "{palette.cobalt}",
+        "error": "#C0283F",
+        "warning": "#7A5200",
+        "success": "#1E7A46"
+      },
+      "contrastPairs": [
+        { "foreground": "{themes.light.colors.text}", "background": "{themes.light.colors.background}", "minRatio": 4.5, "usage": "body text" },
+        { "foreground": "{themes.light.colors.text}", "background": "{themes.light.colors.surface}", "minRatio": 4.5, "usage": "body text on cards" },
+        { "foreground": "{themes.light.colors.textMuted}", "background": "{themes.light.colors.background}", "minRatio": 4.5, "usage": "muted text" },
+        { "foreground": "{themes.light.colors.textMuted}", "background": "{themes.light.colors.surface}", "minRatio": 4.5, "usage": "muted text on cards" },
+        { "foreground": "{themes.light.colors.accent}", "background": "{themes.light.colors.background}", "minRatio": 4.5, "usage": "link text" },
+        { "foreground": "{themes.light.colors.accentText}", "background": "{themes.light.colors.accent}", "minRatio": 4.5, "usage": "text on filled primary buttons" },
+        { "foreground": "{themes.light.colors.focusRing}", "background": "{themes.light.colors.background}", "minRatio": 3.0, "usage": "focus indicator (WCAG non-text contrast)" },
+        { "foreground": "{themes.light.colors.focusRing}", "background": "{themes.light.colors.surface}", "minRatio": 3.0, "usage": "focus indicator on cards (WCAG non-text contrast)" }
+      ]
+    },
+    "dark": {
+      "colors": {
+        "background": "{palette.ink}",
+        "surface": "#232329",
+        "surfaceRaised": "#2E2E36",
+        "text": "{palette.paper}",
+        "textMuted": "#A6ADBD",
+        "accent": "{palette.sky}",
+        "accentStrong": "{palette.cobalt}",
+        "accentText": "{palette.paper}",
+        "focusRing": "{palette.sky}",
+        "border": "#3A3A44"
+      },
+      "syntax": {
+        "text": "{palette.paper}",
+        "comment": "#949BAB",
+        "keyword": "{palette.lilac}",
+        "function": "{palette.sky}",
+        "variable": "#E8E4DC",
+        "type": "#8FD3D9",
+        "string": "#A8DDB5",
+        "number": "#F5B98E",
+        "constant": "{palette.sakura}",
+        "operator": "#A6ADBD",
+        "macro": "#E3A6F0",
+        "property": "{palette.periwinkle}",
+        "heading": "#F2CC6B",
+        "link": "{palette.sky}",
+        "error": "#F28B95",
+        "warning": "#F2CC6B",
+        "success": "#8FD4A4"
+      },
+      "contrastPairs": [
+        { "foreground": "{themes.dark.colors.text}", "background": "{themes.dark.colors.background}", "minRatio": 4.5, "usage": "body text" },
+        { "foreground": "{themes.dark.colors.text}", "background": "{themes.dark.colors.surface}", "minRatio": 4.5, "usage": "body text on cards" },
+        { "foreground": "{themes.dark.colors.text}", "background": "{themes.dark.colors.surfaceRaised}", "minRatio": 4.5, "usage": "body text on raised surfaces" },
+        { "foreground": "{themes.dark.colors.textMuted}", "background": "{themes.dark.colors.background}", "minRatio": 4.5, "usage": "muted text" },
+        { "foreground": "{themes.dark.colors.textMuted}", "background": "{themes.dark.colors.surface}", "minRatio": 4.5, "usage": "muted text on cards" },
+        { "foreground": "{themes.dark.colors.accent}", "background": "{themes.dark.colors.background}", "minRatio": 4.5, "usage": "link text (sky, not cobalt, on dark)" },
+        { "foreground": "{themes.dark.colors.accentText}", "background": "{themes.dark.colors.accentStrong}", "minRatio": 4.5, "usage": "text on filled primary buttons" },
+        { "foreground": "{themes.dark.colors.focusRing}", "background": "{themes.dark.colors.background}", "minRatio": 3.0, "usage": "focus indicator (WCAG non-text contrast)" },
+        { "foreground": "{themes.dark.colors.focusRing}", "background": "{themes.dark.colors.surface}", "minRatio": 3.0, "usage": "focus indicator on cards (WCAG non-text contrast)" }
+      ]
+    },
+    "high-contrast": {
+      "colors": {
+        "background": "#000000",
+        "surface": "#000000",
+        "text": "#FFFFFF",
+        "textMuted": "{palette.paper}",
+        "accent": "{palette.sky}",
+        "accentStrong": "{palette.sky}",
+        "accentText": "{palette.ink}",
+        "focusRing": "#FFFFFF",
+        "border": "#FFFFFF"
+      },
+      "syntax": {
+        "text": "#FFFFFF",
+        "comment": "#C8CCD6",
+        "keyword": "#D9CCFF",
+        "function": "{palette.sky}",
+        "variable": "#FFFFFF",
+        "type": "#8FF0F5",
+        "string": "#9EF0B5",
+        "number": "#FFC79A",
+        "constant": "#FFC2DA",
+        "operator": "{palette.paper}",
+        "macro": "#F0C2FA",
+        "property": "#C8D4FF",
+        "heading": "#FFE08A",
+        "link": "{palette.sky}",
+        "error": "#FF9AA8",
+        "warning": "#FFE08A",
+        "success": "#9EF0B5"
+      },
+      "contrastPairs": [
+        { "foreground": "{themes.high-contrast.colors.text}", "background": "{themes.high-contrast.colors.background}", "minRatio": 7.0, "usage": "body text (AAA)" },
+        { "foreground": "{themes.high-contrast.colors.textMuted}", "background": "{themes.high-contrast.colors.background}", "minRatio": 7.0, "usage": "muted text (AAA)" },
+        { "foreground": "{themes.high-contrast.colors.accent}", "background": "{themes.high-contrast.colors.background}", "minRatio": 7.0, "usage": "link text (AAA)" },
+        { "foreground": "{themes.high-contrast.colors.accentText}", "background": "{themes.high-contrast.colors.accentStrong}", "minRatio": 7.0, "usage": "text on filled buttons (AAA)" },
+        { "foreground": "{themes.high-contrast.colors.focusRing}", "background": "{themes.high-contrast.colors.background}", "minRatio": 7.0, "usage": "focus indicator (AAA)" }
+      ]
+    }
+  },
+  "contrastPairs": [
+    { "foreground": "{palette.ink}", "background": "{palette.sky}", "minRatio": 4.5, "usage": "ink text on sky highlight" },
+    { "foreground": "{palette.ink}", "background": "{palette.lilac}", "minRatio": 4.5, "usage": "ink text on lilac highlight" },
+    { "foreground": "{palette.ink}", "background": "{palette.sakura}", "minRatio": 4.5, "usage": "ink text on sakura highlight" },
+    { "foreground": "{palette.ink}", "background": "{palette.lavender}", "minRatio": 4.5, "usage": "ink text on lavender highlight" },
+    { "foreground": "{palette.ink}", "background": "{palette.mint}", "minRatio": 4.5, "usage": "ink text on mint highlight" },
+    { "foreground": "{palette.ink}", "background": "{palette.peach}", "minRatio": 4.5, "usage": "ink text on peach highlight" },
+    { "foreground": "{palette.ink}", "background": "{palette.butter}", "minRatio": 4.5, "usage": "ink text on butter highlight" },
+    { "foreground": "{palette.ink}", "background": "{palette.periwinkle}", "minRatio": 4.5, "usage": "ink text on periwinkle highlight" },
+    { "foreground": "{palette.ink}", "background": "{palette.rose}", "minRatio": 4.5, "usage": "ink text on rose accent" },
+    { "foreground": "{palette.paper}", "background": "{palette.cobalt}", "minRatio": 4.5, "usage": "paper text on cobalt buttons" },
+    { "foreground": "{palette.paper}", "background": "{palette.ink}", "minRatio": 4.5, "usage": "paper text on ink (dark theme)" },
+    { "foreground": "{palette.slate}", "background": "{palette.paper}", "minRatio": 4.5, "usage": "slate muted text on paper" },
+    { "foreground": "{palette.cobalt}", "background": "{palette.paper}", "minRatio": 4.5, "usage": "cobalt link text on paper" }
+  ],
+  "terminal": {
+    "usage": "16-colour ANSI schemes for Windows Terminal, WezTerm and Alacritty. Every slot keeps 4.5:1 on the background except the slots listed in lowContrastSlots, which programs use as backgrounds.",
+    "lowContrastSlots": { "dark": ["black"], "light": ["white", "brightWhite"] },
+    "dark": {
+      "background": "{themes.dark.colors.background}",
+      "foreground": "{themes.dark.colors.text}",
+      "cursor": "{palette.sky}",
+      "selectionBackground": "#3A3A44",
+      "black": "{themes.dark.colors.surfaceRaised}",
+      "red": "{themes.dark.syntax.error}",
+      "green": "{themes.dark.syntax.success}",
+      "yellow": "{themes.dark.syntax.warning}",
+      "blue": "{themes.dark.syntax.function}",
+      "purple": "{themes.dark.syntax.keyword}",
+      "cyan": "{themes.dark.syntax.type}",
+      "white": "#D5D8E0",
+      "brightBlack": "{themes.dark.syntax.comment}",
+      "brightRed": "#FFA8B2",
+      "brightGreen": "#AEE6BF",
+      "brightYellow": "#F7DC94",
+      "brightBlue": "#C6DCF8",
+      "brightPurple": "{palette.lavender}",
+      "brightCyan": "#ADE4E8",
+      "brightWhite": "{palette.paper}"
+    },
+    "light": {
+      "background": "{themes.light.colors.background}",
+      "foreground": "{themes.light.colors.text}",
+      "cursor": "{palette.cobalt}",
+      "selectionBackground": "{palette.periwinkle}",
+      "black": "{palette.ink}",
+      "red": "{themes.light.syntax.error}",
+      "green": "{themes.light.syntax.success}",
+      "yellow": "{themes.light.syntax.warning}",
+      "blue": "{themes.light.syntax.function}",
+      "purple": "{themes.light.syntax.keyword}",
+      "cyan": "{themes.light.syntax.type}",
+      "white": "#D8D8D2",
+      "brightBlack": "{themes.light.syntax.comment}",
+      "brightRed": "#A11E34",
+      "brightGreen": "#17633A",
+      "brightYellow": "#614100",
+      "brightBlue": "#1236C4",
+      "brightPurple": "#55309A",
+      "brightCyan": "#085760",
+      "brightWhite": "#FFFFFF"
+    }
+  },
+  "typography": {
+    "fontFamily": {
+      "sans": "\"Hiragino Kaku Gothic ProN\", \"Yu Gothic UI\", \"Meiryo\", system-ui, sans-serif",
+      "serif": "\"Hiragino Mincho ProN\", \"Yu Mincho\", \"Noto Serif JP\", serif",
+      "mono": "\"Cascadia Code\", \"Consolas\", \"SF Mono\", monospace"
+    },
+    "fontSize": {
+      "xs": "12px",
+      "sm": "14px",
+      "md": "16px",
+      "lg": "20px",
+      "xl": "24px",
+      "2xl": "32px"
+    },
+    "lineHeight": {
+      "tight": 1.3,
+      "normal": 1.6,
+      "relaxed": 1.8
+    },
+    "fontWeight": {
+      "regular": 400,
+      "medium": 500,
+      "bold": 700
+    },
+    "usage": "Gothic sans for functional UI (80%), Mincho serif reserved for artistic accents (15%); relaxed line height suits Japanese text."
+  },
+  "spacing": {
+    "base": "4px",
+    "scale": {
+      "0": "0px",
+      "1": "4px",
+      "2": "8px",
+      "3": "12px",
+      "4": "16px",
+      "6": "24px",
+      "8": "32px",
+      "12": "48px",
+      "16": "64px"
+    }
+  },
+  "layout": {
+    "usage": "Shared window layout for every native app. Sizes are 96-DPI pixels; scale by DPI.",
+    "windowPadding": "16px",
+    "gap": "8px",
+    "controlHeight": "32px",
+    "focusWidth": "2px",
+    "icon": "20px"
+  },
+  "radii": {
+    "none": "0px",
+    "sm": "4px",
+    "md": "8px",
+    "lg": "12px",
+    "xl": "20px",
+    "full": "9999px"
+  },
+  "motion": {
+    "duration": {
+      "fast": "100ms",
+      "normal": "200ms",
+      "slow": "300ms"
+    },
+    "easing": {
+      "standard": "cubic-bezier(0.2, 0, 0, 1)"
+    },
+    "decorativeAnimationMaxFps": 24,
+    "reducedMotion": {
+      "duration": {
+        "fast": "0ms",
+        "normal": "0ms",
+        "slow": "0ms"
+      },
+      "transition": "none",
+      "decorativeAnimation": "disabled",
+      "rules": [
+        "No perpetual or looping animation in any theme.",
+        "Reduced motion zeroes all durations and disables decorative animation; static cached frames only.",
+        "Startup artwork is immediately skippable and never delays sign-in.",
+        "Essential state changes use instant or opacity-only feedback under reduced motion."
+      ]
+    }
+  }
+}

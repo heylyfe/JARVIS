@@ -1,0 +1,28 @@
+[package]
+name = "notifications-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Shared notification model, suppression policy, history and delivery for LyfeOS apps"
+
+[lib]
+name = "notifications_core"
+path = "src/lib.rs"
+
+[dependencies]
+resource-engine = { path = "../resource-engine" }
+settings = { path = "../settings" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.101.0", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_UI_Shell",
+] }
+
+[lints.rust]
+unsafe_code = "deny"

@@ -1,0 +1,7 @@
+{
+  "id": "weather",
+  "name": "Weather",
+  "depends": [],
+  "exe": "weather/weather.exe",
+  "features": []
+}

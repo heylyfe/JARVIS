@@ -1,0 +1,23 @@
+# Vendored from https://github.com/deegolol/echo clients/brain/gate at
+# e0195b65d5f128a620db471ea1a7adeadbde3153 (MIT, LICENSE kept). Upstream's
+# src/agent.rs is missing from that commit, so the crate did not build;
+# LyfeOS wrote src/agent.rs from Echo's Python reference (safety/gate.py).
+# Every other file is unchanged except the fixture path in tests/parity.rs.
+[package]
+name = "freefall-gate"
+description = "Echo/Freefall brain safety gate in Rust (vendored)"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+
+[dependencies]
+freefall-lines = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
+freefall-pycompat = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode", "perf"] }
+fancy-regex = { version = "=0.20.2", default-features = false, features = ["std", "unicode", "perf"] }
+
+[dev-dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"

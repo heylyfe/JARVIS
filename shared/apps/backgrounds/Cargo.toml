@@ -1,0 +1,50 @@
+[package]
+name = "backgrounds"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "Desktop and lock screen pictures, and the flower at the first sign-in"
+publish = false
+
+[workspace]
+
+[lib]
+name = "backgrounds_core"
+path = "src/lib.rs"
+
+[dependencies]
+design-tokens = { path = "../../crates/design-tokens" }
+png = "=0.18.1"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+
+[target.'cfg(windows)'.dependencies]
+design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
+windows = { version = "=0.101.0", features = [
+    "Storage",
+    "Storage_Streams",
+    "System_UserProfile",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The tests stand in for Windows' wallpaper object; its macro names this crate.
+windows-core = "=0.101.0"
+
+[profile.release]
+debug = false

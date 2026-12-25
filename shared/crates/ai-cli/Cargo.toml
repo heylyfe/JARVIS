@@ -1,0 +1,22 @@
+[package]
+name = "ai-cli"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Talks to the AI programs a person already has: their models, and one question at a time"
+
+[dependencies]
+getrandom = "0.3"
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[workspace]

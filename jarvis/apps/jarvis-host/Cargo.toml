@@ -1,0 +1,45 @@
+[package]
+name = "jarvis-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "UNLICENSED"
+publish = false
+description = "Per-user long-running JARVIS Voice host and wake-pill frontend"
+
+[features]
+default = []
+native-audio = ["lyfe-voice/native-audio"]
+
+[dependencies]
+audio-core = { path = "../../../shared/apps/audio" }
+chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
+chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
+daily-core = { path = "../../../shared/apps/daily-core" }
+desktop-agent = { path = "../../../echo/apps/desktop-agent" }
+hotkeys = { path = "../../../shared/crates/hotkeys" }
+jarvis-core = { path = "../jarvis" }
+jarvis-pill = { path = "../jarvis-pill" }
+lyfe-voice = { path = "../../services/voice", default-features = false }
+notifications-core = { path = "../../../shared/apps/notifications" }
+resource-engine = { path = "../../../shared/apps/resource-engine" }
+serde_json = "1"
+session = { path = "../../../shared/apps/session" }
+settings = { path = "../../../shared/apps/settings" }
+ureq = { version = "=2.12.1", default-features = false, features = ["json", "tls"] }
+weather = { path = "../../../shared/apps/weather" }
+
+[target.'cfg(windows)'.dependencies]
+resource-engine-bench = { path = "../../../shared/apps/resource-engine-bench" }
+windows = { version = "=0.101.0", features = ["Media_Control", "Win32_System_Power", "Win32_System_Shutdown"] }
+
+[dev-dependencies]
+freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
+tempfile = "=3.27.0"
+
+[[bin]]
+name = "jarvis-host"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "deny"

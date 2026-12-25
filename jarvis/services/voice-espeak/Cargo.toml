@@ -1,0 +1,16 @@
+[package]
+name = "voice-espeak-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Separate GPL eSpeak NG worker for the canonical JARVIS voice contract"
+
+[dependencies]
+lyfe-voice = { path = "../voice" }
+espeak-ng = { version = "=0.3.0", default-features = false, features = ["bundled-data-en", "bundled-data-fr"] }
+
+[[bin]]
+name = "espeak-ng-worker"
+path = "src/main.rs"

@@ -1,0 +1,38 @@
+[package]
+name = "desktop-agent"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Rust brain for an Echo-style desktop agent, no Python. Phases 2-6: control port, planners, safety gate, Echo session, vision, voice, instant commands, macros, and local history."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.3"
+ureq = { version = "=2.12.1", default-features = false, features = ["json", "tls"] }
+data-encoding = "=2.11.1"
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+ai-cli = { path = "../../../shared/crates/ai-cli" }
+settings = { path = "../../../shared/apps/settings" }
+jarvis-pill = { path = "../../../jarvis/apps/jarvis-pill" }
+notifications-core = { path = "../../../shared/apps/notifications" }
+resource-engine = { path = "../../../shared/apps/resource-engine" }
+freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
+# Echo's own Rust brain crates (MIT), pinned to one audited commit.
+# https://github.com/deegolol/echo clients/brain/lines; the gate is vendored
+# in third_party/echo-gate (upstream misses one file at this commit).
+freefall-gate = { path = "../../third_party/echo-gate" }
+freefall-lines = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
+
+[target.'cfg(windows)'.dependencies]
+resource-engine-bench = { path = "../../../shared/apps/resource-engine-bench" }
+windows = { version = "=0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }

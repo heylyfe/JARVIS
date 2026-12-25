@@ -1,0 +1,7 @@
+{
+  "id": "workspaces",
+  "name": "Workspaces",
+  "depends": [],
+  "exe": "workspaces/workspaces.exe",
+  "features": []
+}

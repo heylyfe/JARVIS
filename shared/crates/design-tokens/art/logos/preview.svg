@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<rect x="36" y="12" width="78" height="96" rx="10" fill="#0F5A63"/>
+<rect x="36" y="7" width="78" height="95" rx="10" fill="#4FB7BF"/>
+<rect x="14" y="28" width="82" height="94" rx="10" fill="#A9B0C4"/>
+<path d="M24 22H72L96 46V106Q96 116 86 116H24Q14 116 14 106V32Q14 22 24 22Z" fill="#F5F5F2"/>
+<path d="M72 22L96 46H80Q72 46 72 38Z" fill="#A6C9F5"/>
+<clipPath id="p">
+<rect x="24" y="56" width="62" height="34" rx="5" fill="#F5F5F2"/>
+</clipPath>
+<g clip-path="url(#p)">
+<rect x="24" y="56" width="62" height="34" fill="#A6C9F5"/>
+<circle cx="74" cy="66" r="6" fill="#D96C8A"/>
+<path d="M18 96L46 62L74 96Z" fill="#2F45C8"/>
+<path d="M52 96L70 76L94 96Z" fill="#5381D3"/>
+</g>
+<rect x="24" y="97" width="44" height="7" rx="3.5" fill="#A9B0C4"/>
+<g class="d">
+<rect x="24" y="38" width="34" height="7" rx="3.5" fill="#A9B0C4"/>
+</g>
+</svg>

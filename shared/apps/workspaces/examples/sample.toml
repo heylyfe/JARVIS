@@ -1,0 +1,18 @@
+# Copy, then replace device_path with the values `workspaces list` prints.
+name = "Coding"
+hotkey = "Ctrl+Alt+1"
+
+[[monitors]]
+id = "main"
+device_path = '\\?\DISPLAY#XXX0000#replace-me'
+layout = { kind = "grid", columns = 2, rows = 1, gap = 8 }
+
+[[rules]]
+exe = "Code.exe"
+monitor = "main"
+zone = 0
+
+[[rules]]
+exe = "WindowsTerminal.exe"
+monitor = "main"
+zone = 1

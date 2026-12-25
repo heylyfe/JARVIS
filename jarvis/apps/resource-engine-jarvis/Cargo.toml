@@ -1,0 +1,20 @@
+[package]
+name = "resource-engine-jarvis"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Maps resource-engine directives onto JARVIS Core model residency and exports worker-hosted bench telemetry"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+jarvis-core = { path = "../jarvis" }
+resource-engine = { path = "../../../shared/apps/resource-engine" }
+resource-engine-bench = { path = "../../../shared/apps/resource-engine-bench" }
+
+[dev-dependencies]
+serde_json = "=1.0.157"
+
+[lints.rust]
+unsafe_code = "forbid"

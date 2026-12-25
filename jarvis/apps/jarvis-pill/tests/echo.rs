@@ -1,0 +1,421 @@
+use design_tokens::TokenSet;
+use jarvis_pill::paint::{echo_button, paint_echo, paint_echo_outline};
+use jarvis_pill::{
+    Colors, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoRenderer,
+    EchoState, OUTLINE_THICKNESS_PX,
+};
+use notifications_core::{PolicyState, SystemPresence};
+use settings::{
+    SettingValue, ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL, JARVIS_PILL_REDUCED_MOTION,
+    REDUCED_MOTION_SETTING,
+};
+use std::collections::BTreeMap;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+fn ms(value: u64) -> Duration {
+    Duration::from_millis(value)
+}
+
+#[derive(Default)]
+struct FakeRenderer {
+    frames: Vec<EchoFrame>,
+    hides: usize,
+}
+
+impl EchoRenderer for FakeRenderer {
+    type Error = String;
+
+    fn show(&mut self, frame: &EchoFrame) -> Result<(), Self::Error> {
+        self.frames.push(frame.clone());
+        Ok(())
+    }
+
+    fn hide(&mut self) -> Result<(), Self::Error> {
+        self.hides += 1;
+        Ok(())
+    }
+}
+
+fn render(model: &mut EchoModel, renderer: &mut FakeRenderer, now: Instant) {
+    model.tick(now);
+    match model.frame(now) {
+        Some(frame) => renderer.show(&frame).unwrap(),
+        None => renderer.hide().unwrap(),
+    }
+}
+
+fn apply(model: &mut EchoModel, events: &Receiver<EchoEvent>, now: Instant) {
+    model.apply(events.recv().unwrap(), now);
+}
+
+#[test]
+fn fake_session_covers_every_state_and_drive_outline() {
+    let (session, events) = channel();
+    let start = Instant::now();
+    let mut model = EchoModel::new(EchoConfig::default(), start);
+    let mut renderer = FakeRenderer::default();
+
+    session
+        .send(EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        })
+        .unwrap();
+    apply(&mut model, &events, start);
+    session.send(EchoEvent::Acting).unwrap();
+    apply(&mut model, &events, start + ms(10));
+    render(&mut model, &mut renderer, start + ms(310));
+    let acting = renderer.frames.last().unwrap();
+    assert_eq!(acting.state, EchoState::Acting);
+    assert_eq!(acting.label, "Echo · acting");
+    assert_eq!(acting.detail, Some("Esc Esc to stop"));
+    assert_eq!(acting.outline.unwrap().thickness_px, OUTLINE_THICKNESS_PX);
+    assert_eq!(acting.outline.unwrap().opacity, 1.0);
+
+    session.send(EchoEvent::Pointing).unwrap();
+    apply(&mut model, &events, start + ms(320));
+    render(&mut model, &mut renderer, start + ms(320));
+    let pointing = renderer.frames.last().unwrap();
+    assert_eq!(pointing.label, "Echo · pointing");
+    assert_eq!(pointing.detail, Some("Esc Esc to stop"));
+    assert!(pointing.outline.is_none());
+
+    session.send(EchoEvent::WaitingForYou).unwrap();
+    apply(&mut model, &events, start + ms(330));
+    render(&mut model, &mut renderer, start + ms(330));
+    let waiting = renderer.frames.last().unwrap();
+    assert_eq!(waiting.label, "Echo · waiting for you");
+    assert_eq!(waiting.detail, Some("Esc Esc to stop"));
+    assert!(waiting.outline.is_none());
+
+    session.send(EchoEvent::Done).unwrap();
+    apply(&mut model, &events, start + ms(340));
+    render(&mut model, &mut renderer, start + ms(340));
+    let done = renderer.frames.last().unwrap();
+    assert_eq!(done.label, "Echo · done");
+    assert!(done.outline.is_none());
+    render(&mut model, &mut renderer, start + ms(540));
+    assert_eq!(model.state(), EchoState::Hidden);
+
+    session.send(EchoEvent::Acting).unwrap();
+    apply(&mut model, &events, start + ms(550));
+    session.send(EchoEvent::Stopped).unwrap();
+    apply(&mut model, &events, start + ms(560));
+    render(&mut model, &mut renderer, start + ms(560));
+    let stopped = renderer.frames.last().unwrap();
+    assert_eq!(stopped.label, "Echo · stopped");
+    assert!(stopped.outline.is_none());
+    render(&mut model, &mut renderer, start + ms(760));
+    assert_eq!(model.state(), EchoState::Hidden);
+    assert!(renderer.hides >= 2);
+}
+
+#[test]
+fn guide_never_gets_an_outline_and_disconnect_hides_immediately() {
+    let start = Instant::now();
+    let mut model = EchoModel::new(EchoConfig::default(), start);
+    model.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Guide,
+        },
+        start,
+    );
+    model.apply(EchoEvent::Acting, start);
+    let frame = model.frame(start + ms(300)).unwrap();
+    assert!(frame.outline.is_none());
+
+    model.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        start + ms(310),
+    );
+    model.apply(EchoEvent::Acting, start + ms(310));
+    assert!(model.frame(start + ms(600)).unwrap().outline.is_some());
+    model.apply(EchoEvent::Disconnected, start + ms(610));
+    assert_eq!(model.state(), EchoState::Hidden);
+    assert!(model.frame(start + ms(610)).is_none());
+}
+
+#[test]
+fn crash_watchdog_hides_pill_and_outline_without_more_events() {
+    let start = Instant::now();
+    let config = EchoConfig {
+        watchdog_timeout: ms(500),
+        ..EchoConfig::default()
+    };
+    let mut model = EchoModel::new(config, start);
+    let mut renderer = FakeRenderer::default();
+    model.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        start,
+    );
+    model.apply(EchoEvent::Acting, start);
+    render(&mut model, &mut renderer, start + ms(300));
+    assert!(renderer.frames.last().unwrap().outline.is_some());
+    assert_eq!(model.next_wakeup(start + ms(300)), Some(start + ms(500)));
+
+    render(&mut model, &mut renderer, start + ms(500));
+    assert_eq!(model.state(), EchoState::Hidden);
+    assert!(model.frame(start + ms(500)).is_none());
+    assert_eq!(renderer.hides, 1);
+    model.apply(EchoEvent::Acting, start + ms(600));
+    assert_eq!(model.state(), EchoState::Hidden, "late events stay hidden");
+}
+
+#[test]
+fn reduced_motion_is_instant_including_terminal_states() {
+    let start = Instant::now();
+    let config = EchoConfig {
+        reduced_motion: true,
+        ..EchoConfig::default()
+    };
+    let mut model = EchoModel::new(config, start);
+    model.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        start,
+    );
+    model.apply(EchoEvent::Acting, start);
+    let frame = model.frame(start).unwrap();
+    assert_eq!(frame.opacity, 1.0);
+    assert_eq!(frame.outline.unwrap().opacity, 1.0);
+
+    model.apply(EchoEvent::Done, start + ms(1));
+    assert_eq!(model.state(), EchoState::Hidden);
+    assert!(model.frame(start + ms(1)).is_none());
+}
+
+#[test]
+fn fullscreen_and_games_hide_both_unless_explicitly_allowed() {
+    let start = Instant::now();
+    let config = EchoConfig {
+        reduced_motion: true,
+        ..EchoConfig::default()
+    };
+    let mut model = EchoModel::new(config.clone(), start);
+    model.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        start,
+    );
+    model.apply(EchoEvent::Acting, start);
+    let mut renderer = FakeRenderer::default();
+    model.set_presence(SystemPresence::Busy, PolicyState::Normal);
+    render(&mut model, &mut renderer, start);
+    assert!(model.frame(start).is_none());
+    model.set_presence(SystemPresence::Available, PolicyState::Gaming);
+    render(&mut model, &mut renderer, start);
+    assert!(model.frame(start).is_none());
+    assert_eq!(renderer.hides, 2);
+
+    let mut allowed = EchoModel::new(
+        EchoConfig {
+            show_over_fullscreen: true,
+            ..config
+        },
+        start,
+    );
+    allowed.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        start,
+    );
+    allowed.apply(EchoEvent::Acting, start);
+    allowed.set_presence(SystemPresence::Busy, PolicyState::Normal);
+    assert!(allowed.frame(start).is_some());
+    allowed.set_presence(SystemPresence::Away, PolicyState::Normal);
+    assert!(allowed.frame(start).is_none());
+}
+
+#[test]
+fn echo_painters_use_solid_rose_edges_and_a_clear_center() {
+    let colors = Colors::from_tokens();
+    assert_eq!(
+        colors.mark,
+        TokenSet::embedded().palette_color("rose").unwrap()
+    );
+    let frame = EchoFrame {
+        state: EchoState::Acting,
+        label: "Echo · acting",
+        detail: Some("Esc Esc to stop"),
+        opacity: 1.0,
+        show_pill: true,
+        card: None,
+        outline: Some(EchoOutline {
+            opacity: 1.0,
+            thickness_px: OUTLINE_THICKNESS_PX,
+        }),
+    };
+    let outline = paint_echo_outline(&frame, 20, 10, &colors);
+    let pixel = |x: u32, y: u32| {
+        let index = ((y * outline.width + x) * 4) as usize;
+        &outline.pixels[index..index + 4]
+    };
+    assert_eq!(
+        pixel(0, 0),
+        [colors.mark.b, colors.mark.g, colors.mark.r, 255]
+    );
+    assert_eq!(
+        pixel(2, 5),
+        [colors.mark.b, colors.mark.g, colors.mark.r, 255]
+    );
+    assert_eq!(pixel(3, 5), [0, 0, 0, 0]);
+    assert_eq!(pixel(10, 5), [0, 0, 0, 0]);
+
+    let pill = paint_echo(&frame, 1.0, &colors);
+    assert_eq!(pill.pixels[3], 0, "outside the pill stays transparent");
+    let center = ((pill.height / 2 * pill.width + pill.width / 2) * 4 + 3) as usize;
+    assert_eq!(pill.pixels[center], 255, "the pill surface is solid");
+}
+
+#[derive(Default)]
+struct FakeSettingsBackend {
+    values: BTreeMap<String, SettingValue>,
+}
+
+impl settings::SettingsBackend for FakeSettingsBackend {
+    fn kind(&self) -> settings::BackendKind {
+        settings::BackendKind::AppPreferences
+    }
+
+    fn read(&mut self, key: &str) -> Result<Option<SettingValue>, settings::BackendError> {
+        Ok(self.values.get(key).cloned())
+    }
+
+    fn write(
+        &mut self,
+        key: &str,
+        value: &SettingValue,
+        _privileged: bool,
+    ) -> Result<(), settings::BackendError> {
+        self.values.insert(key.to_string(), value.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn settings_defaults_on_and_pill_and_outline_are_independent() {
+    let empty = BTreeMap::new();
+    assert_eq!(
+        jarvis_pill::settings::echo_config_from_values(&empty).unwrap(),
+        EchoConfig::default()
+    );
+    let values = BTreeMap::from([
+        (ECHO_SHOW_PILL.to_string(), SettingValue::Bool(false)),
+        (ECHO_SHOW_OUTLINE.to_string(), SettingValue::Bool(true)),
+        (REDUCED_MOTION_SETTING.to_string(), SettingValue::Bool(true)),
+        (
+            JARVIS_PILL_REDUCED_MOTION.to_string(),
+            SettingValue::Bool(false),
+        ),
+    ]);
+    let config = jarvis_pill::settings::echo_config_from_values(&values).unwrap();
+    assert!(!config.show_pill);
+    assert!(config.show_outline);
+    assert!(config.reduced_motion);
+    let mut backend = FakeSettingsBackend {
+        values: values.clone(),
+    };
+    assert_eq!(
+        jarvis_pill::settings::echo_config_from_backend(&mut backend).unwrap(),
+        config
+    );
+
+    let start = Instant::now();
+    let mut model = EchoModel::new(config, start);
+    model.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        start,
+    );
+    model.apply(EchoEvent::Acting, start);
+    let frame = model.frame(start).unwrap();
+    assert!(!frame.show_pill);
+    assert!(frame.outline.is_some());
+
+    let mut no_outline = EchoModel::new(
+        EchoConfig {
+            show_outline: false,
+            reduced_motion: true,
+            ..EchoConfig::default()
+        },
+        start,
+    );
+    no_outline.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        start,
+    );
+    no_outline.apply(EchoEvent::Acting, start);
+    assert!(no_outline.frame(start).unwrap().outline.is_none());
+
+    let mut disabled = EchoModel::new(
+        EchoConfig {
+            show_pill: false,
+            show_outline: false,
+            ..EchoConfig::default()
+        },
+        start,
+    );
+    disabled.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        start,
+    );
+    disabled.apply(EchoEvent::Acting, start);
+    assert!(disabled.frame(start).is_none());
+}
+
+#[test]
+fn the_question_after_taking_the_mouse_has_a_button_and_stays() {
+    let start = Instant::now();
+    let mut model = EchoModel::new(EchoConfig::default(), start);
+    let mode = EchoMode::Drive;
+    model.apply(EchoEvent::Connected { mode }, start);
+    model.apply(EchoEvent::Acting, start);
+    model.apply(EchoEvent::Paused, start + ms(100));
+    for second in 1..10 {
+        model.apply(EchoEvent::Heartbeat, start + ms(second * 1000));
+        model.tick(start + ms(second * 1000));
+    }
+    let frame = model.frame(start + ms(9000)).unwrap();
+    assert_eq!(frame.label, "Want me to continue?");
+    assert_eq!(frame.state.button(), Some("Continue"));
+    assert!(frame.outline.is_none());
+
+    let colors = Colors::from_tokens();
+    for scale in [1.0, 1.5, 2.0] {
+        let canvas = paint_echo(&frame, scale, &colors);
+        let [left, top, right, bottom] = echo_button(scale);
+        let at = |x: i32, y: i32| {
+            let i = ((y as u32 * canvas.width + x as u32) * 4) as usize;
+            [canvas.pixels[i + 2], canvas.pixels[i + 1], canvas.pixels[i]]
+        };
+        let (mark, surface) = (colors.mark, colors.surface);
+        let middle = (top + bottom) / 2;
+        assert_eq!(at((left + right) / 2, middle), [mark.r, mark.g, mark.b]);
+        assert_eq!(at(left - 4, middle), [surface.r, surface.g, surface.b]);
+    }
+    let luminance = |c: design_tokens::Rgb| {
+        let part = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+    };
+    let ratio = (luminance(colors.mark) + 0.05) / (luminance(colors.surface) + 0.05);
+    assert!(ratio >= 4.5, "the button's words are hard to read: {ratio}");
+}

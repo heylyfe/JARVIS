@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<clipPath id="fe">
+<circle cx="64" cy="106" r="80" fill="#000"/>
+</clipPath>
+<g clip-path="url(#fe)">
+<path d="M64 106L-36.87 27.2L7.89 -9.05L64 -22L120.11 -9.05L164.87 27.2Z" fill="#0F4C54"/>
+</g>
+<clipPath id="f0">
+<circle cx="64" cy="98" r="80" fill="#000"/>
+</clipPath>
+<g clip-path="url(#f0)">
+<path d="M64 98L-36.87 19.2L7.89 -17.05L64 -30L120.11 -17.05L164.87 19.2Z" fill="#1E7F8A"/>
+</g>
+<clipPath id="f1">
+<circle cx="64" cy="98" r="66" fill="#000"/>
+</clipPath>
+<g clip-path="url(#f1)">
+<path d="M64 98L-19.21 32.99L17.71 3.09L64 -7.6L110.29 3.09L147.21 32.99Z" fill="#D9F1F0"/>
+</g>
+<clipPath id="f2">
+<circle cx="64" cy="98" r="54" fill="#000"/>
+</clipPath>
+<g clip-path="url(#f2)">
+<path d="M64 98L-4.08 44.81L26.12 20.34L64 11.6L101.88 20.34L132.08 44.81Z" fill="#4FB7BF"/>
+</g>
+<clipPath id="f3">
+<circle cx="64" cy="98" r="40" fill="#000"/>
+</clipPath>
+<g clip-path="url(#f3)">
+<path d="M64 98L13.57 58.6L35.94 40.48L64 34L92.06 40.48L114.43 58.6Z" fill="#D9F1F0"/>
+</g>
+<clipPath id="f4">
+<circle cx="64" cy="98" r="28" fill="#000"/>
+</clipPath>
+<g clip-path="url(#f4)">
+<path d="M64 98L28.7 70.42L44.36 57.73L64 53.2L83.64 57.73L99.3 70.42Z" fill="#1E7F8A"/>
+</g>
+<g class="d">
+<path d="M55.97 86.53L20.41 35.74" fill="none" stroke="#0F5A63" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M59.79 84.65L41.15 25.52" fill="none" stroke="#0F5A63" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M64 84L64 22" fill="none" stroke="#0F5A63" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M68.21 84.65L86.85 25.52" fill="none" stroke="#0F5A63" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M72.03 86.53L107.59 35.74" fill="none" stroke="#0F5A63" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<circle cx="64" cy="101" r="11" fill="#A43350"/>
+<circle cx="64" cy="98" r="11" fill="#D96C8A"/>
+</svg>

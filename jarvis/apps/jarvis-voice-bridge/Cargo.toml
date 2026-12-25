@@ -1,0 +1,30 @@
+[package]
+name = "jarvis-voice-bridge"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "UNLICENSED"
+publish = false
+description = "Wires JARVIS Core to the lyfe-voice canonical stdio worker transport (JARVIS-VOICE-CONTRACT 1)"
+
+[features]
+default = []
+# Permissive FLAC/Ogg-Opus decoders, used only by the end-to-end binary to read corpus clips.
+corpus-codecs = ["lyfe-voice/corpus-codecs"]
+
+[dependencies]
+jarvis-core = { path = "../jarvis" }
+# Default features only: no GPL provider is linked. TinyASR and eSpeak NG run as
+# separate worker executables spoken to over JSONL stdio.
+lyfe-voice = { path = "../../services/voice" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[[bin]]
+name = "jarvis-voice-e2e"
+path = "src/bin/jarvis-voice-e2e.rs"
+required-features = ["corpus-codecs"]
+
+[[bin]]
+name = "jarvis-voice-test-worker"
+path = "src/bin/jarvis-voice-test-worker.rs"

@@ -1,0 +1,15 @@
+[package]
+name = "screenshot-config"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+publish = false
+description = "Dependency-free Screenshot preferences and hotkey validation"
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

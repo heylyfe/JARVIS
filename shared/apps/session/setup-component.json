@@ -1,0 +1,13 @@
+{
+  "id": "session",
+  "name": "Session",
+  "depends": [],
+  "exe": "session/session.exe",
+  "features": [
+    {
+      "id": "startup",
+      "label": "Start Session with Windows",
+      "kind": "startup"
+    }
+  ]
+}

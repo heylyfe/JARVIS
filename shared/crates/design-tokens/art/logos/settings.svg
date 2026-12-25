@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<path d="M55.24 13.69L72.76 13.69L73.32 34.23L54.68 34.23Z" fill="#3A405A" stroke="#3A405A" stroke-width="4" stroke-linejoin="round"/>
+<path d="M96.92 23.7L109.3 36.08L95.18 51L82 37.82Z" fill="#3A405A" stroke="#3A405A" stroke-width="4" stroke-linejoin="round"/>
+<path d="M119.31 60.24L119.31 77.76L98.77 78.32L98.77 59.68Z" fill="#3A405A" stroke="#3A405A" stroke-width="4" stroke-linejoin="round"/>
+<path d="M109.3 101.92L96.92 114.3L82 100.18L95.18 87Z" fill="#3A405A" stroke="#3A405A" stroke-width="4" stroke-linejoin="round"/>
+<path d="M72.76 124.31L55.24 124.31L54.68 103.77L73.32 103.77Z" fill="#3A405A" stroke="#3A405A" stroke-width="4" stroke-linejoin="round"/>
+<path d="M31.08 114.3L18.7 101.92L32.82 87L46 100.18Z" fill="#3A405A" stroke="#3A405A" stroke-width="4" stroke-linejoin="round"/>
+<path d="M8.69 77.76L8.69 60.24L29.23 59.68L29.23 78.32Z" fill="#3A405A" stroke="#3A405A" stroke-width="4" stroke-linejoin="round"/>
+<path d="M18.7 36.08L31.08 23.7L46 37.82L32.82 51Z" fill="#3A405A" stroke="#3A405A" stroke-width="4" stroke-linejoin="round"/>
+<circle cx="64" cy="69" r="43" fill="#3A405A"/>
+<path d="M55.24 6.69L72.76 6.69L73.32 27.23L54.68 27.23Z" fill="#7C86A6" stroke="#7C86A6" stroke-width="4" stroke-linejoin="round"/>
+<path d="M96.92 16.7L109.3 29.08L95.18 44L82 30.82Z" fill="#7C86A6" stroke="#7C86A6" stroke-width="4" stroke-linejoin="round"/>
+<path d="M119.31 53.24L119.31 70.76L98.77 71.32L98.77 52.68Z" fill="#7C86A6" stroke="#7C86A6" stroke-width="4" stroke-linejoin="round"/>
+<path d="M109.3 94.92L96.92 107.3L82 93.18L95.18 80Z" fill="#7C86A6" stroke="#7C86A6" stroke-width="4" stroke-linejoin="round"/>
+<path d="M72.76 117.31L55.24 117.31L54.68 96.77L73.32 96.77Z" fill="#7C86A6" stroke="#7C86A6" stroke-width="4" stroke-linejoin="round"/>
+<path d="M31.08 107.3L18.7 94.92L32.82 80L46 93.18Z" fill="#7C86A6" stroke="#7C86A6" stroke-width="4" stroke-linejoin="round"/>
+<path d="M8.69 70.76L8.69 53.24L29.23 52.68L29.23 71.32Z" fill="#7C86A6" stroke="#7C86A6" stroke-width="4" stroke-linejoin="round"/>
+<path d="M18.7 29.08L31.08 16.7L46 30.82L32.82 44Z" fill="#7C86A6" stroke="#7C86A6" stroke-width="4" stroke-linejoin="round"/>
+<circle cx="64" cy="62" r="43" fill="#7C86A6"/>
+<circle cx="64" cy="62" r="27" fill="#4B5272"/>
+<circle cx="64" cy="62" r="22" fill="#A6C9F5"/>
+<circle cx="64" cy="62" r="10" fill="#1845F5"/>
+</svg>

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<path d="M64 60L64 120" fill="none" stroke="#7E4320" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M64 52L64 2L99.36 16.64Z" fill="#E0523F" stroke="#E0523F" stroke-width="3" stroke-linejoin="round"/>
+<path d="M64 52L99.36 16.64L87.78 44.27Z" fill="#A83324" stroke="#A83324" stroke-width="3" stroke-linejoin="round"/>
+<path d="M64 52L114 52L99.36 87.36Z" fill="#F3C64E" stroke="#F3C64E" stroke-width="3" stroke-linejoin="round"/>
+<path d="M64 52L99.36 87.36L71.73 75.78Z" fill="#C98A1B" stroke="#C98A1B" stroke-width="3" stroke-linejoin="round"/>
+<path d="M64 52L64 102L28.64 87.36Z" fill="#3FAE82" stroke="#3FAE82" stroke-width="3" stroke-linejoin="round"/>
+<path d="M64 52L28.64 87.36L40.22 59.73Z" fill="#1C6B4C" stroke="#1C6B4C" stroke-width="3" stroke-linejoin="round"/>
+<path d="M64 52L14 52L28.64 16.64Z" fill="#3C62F0" stroke="#3C62F0" stroke-width="3" stroke-linejoin="round"/>
+<path d="M64 52L28.64 16.64L56.27 28.22Z" fill="#1B2A85" stroke="#1B2A85" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="64" cy="52" r="9" fill="#F5F5F2"/>
+</svg>

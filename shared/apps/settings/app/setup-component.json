@@ -1,0 +1,7 @@
+{
+  "id": "settings",
+  "name": "Settings",
+  "depends": [],
+  "exe": "settings/settings.exe",
+  "features": []
+}

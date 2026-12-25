@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<rect x="44" y="8" width="40" height="12" rx="5" fill="#59607A"/>
+<path d="M58 9Q58 2 64 2Q70 2 70 9Z" fill="#59607A"/>
+<path d="M36 24H92Q116 40 116 64Q116 90 92 106H36Q12 90 12 66Q12 40 36 24Z" fill="#C27A12"/>
+<path d="M36 18H92Q116 34 116 58Q116 82 92 98H36Q12 82 12 58Q12 34 36 18Z" fill="#F3C64E"/>
+<clipPath id="h">
+<path d="M36 18H92Q116 34 116 58Q116 82 92 98H36Q12 82 12 58Q12 34 36 18Z" fill="#F5F5F2"/>
+</clipPath>
+<g clip-path="url(#h)">
+<rect x="0" y="34" width="128" height="5" fill="#DDA62B"/>
+<rect x="0" y="55" width="128" height="5" fill="#DDA62B"/>
+<rect x="0" y="76" width="128" height="5" fill="#DDA62B"/>
+</g>
+<rect x="38" y="96" width="52" height="14" rx="6" fill="#59607A"/>
+<path d="M64 112L64 121" fill="none" stroke="#E0523F" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="64" cy="58" r="17" fill="#E0523F"/>
+<g class="d">
+<circle cx="64" cy="51.28" r="5.28" fill="#F5F5F2"/>
+<circle cx="70.39" cy="55.92" r="5.28" fill="#F5F5F2"/>
+<circle cx="67.95" cy="63.44" r="5.28" fill="#F5F5F2"/>
+<circle cx="60.05" cy="63.44" r="5.28" fill="#F5F5F2"/>
+<circle cx="57.61" cy="55.92" r="5.28" fill="#F5F5F2"/>
+<circle cx="64" cy="58" r="2.88" fill="#E0523F"/>
+</g>
+</svg>

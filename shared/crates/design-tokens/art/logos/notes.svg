@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<rect x="20" y="12" width="92" height="108" rx="13" fill="#A5670F"/>
+<rect x="20" y="90" width="87" height="24.5" rx="12" fill="#F5F5F2"/>
+<rect x="20" y="8" width="92" height="102" rx="12" fill="#F0B23C"/>
+<clipPath id="an">
+<rect x="20" y="8" width="92" height="102" rx="12" fill="#F5F5F2"/>
+</clipPath>
+<g clip-path="url(#an)">
+<rect x="92" y="8" width="20" height="102" fill="#DB9422"/>
+<g class="d">
+<rect x="92" y="24" width="20" height="4" fill="#F5F5F2"/>
+<rect x="92" y="46" width="20" height="4" fill="#F5F5F2"/>
+<rect x="92" y="68" width="20" height="4" fill="#F5F5F2"/>
+<rect x="92" y="90" width="20" height="4" fill="#F5F5F2"/>
+<rect x="90" y="8" width="4" height="102" fill="#F5F5F2"/>
+</g>
+<g class="s">
+<rect x="88" y="8" width="7" height="102" fill="#F5F5F2"/>
+</g>
+</g>
+<rect x="32" y="20" width="24" height="50" rx="4" fill="#F5F5F2"/>
+<g class="d">
+<path d="M44 30L44 58" fill="none" stroke="#17171B" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<path d="M66 104H82V126L74 119L66 126Z" fill="#D96C8A"/>
+</svg>

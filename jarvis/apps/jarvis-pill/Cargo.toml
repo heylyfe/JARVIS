@@ -1,0 +1,31 @@
+[package]
+name = "jarvis-pill"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "UNLICENSED"
+publish = false
+description = "JARVIS wake status pill: state model, animation timeline, software painter and a thin Windows overlay"
+
+[dependencies]
+design-tokens = { path = "../../../shared/crates/design-tokens" }
+# Default features only: no audio capture, no GPL provider. Used for event types.
+lyfe-voice = { path = "../../services/voice" }
+notifications-core = { path = "../../../shared/apps/notifications" }
+settings = { path = "../../../shared/apps/settings" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[[bin]]
+name = "jarvis-pill-demo"
+path = "src/bin/jarvis-pill-demo.rs"
+
+[lints.rust]
+unsafe_code = "deny"

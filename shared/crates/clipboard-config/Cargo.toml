@@ -1,0 +1,12 @@
+[package]
+name = "clipboard-config"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+publish = false
+description = "Lightweight Clipboard history policy and hotkey configuration"
+readme = "README.md"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

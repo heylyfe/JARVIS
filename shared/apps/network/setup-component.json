@@ -1,0 +1,7 @@
+{
+  "id": "network",
+  "name": "Network",
+  "depends": [],
+  "exe": "network/network.exe",
+  "features": []
+}

@@ -1,0 +1,381 @@
+use jarvis_core::{CancelToken, CoreError, Result as CoreResult};
+use jarvis_host::{
+    run_host, DesktopAgentPort, DesktopTask, FixedActivity, HostControl, HostCoreAdapter,
+    HostRenderer, NoopHotkey, VoiceHost,
+};
+use jarvis_pill::{PillConfig, PillFrame, PillState};
+use lyfe_voice::asr::MockAsrProvider;
+use lyfe_voice::contract::{Language, Transcription, VoiceInputEvent, VOICE_CONTRACT_VERSION};
+use lyfe_voice::core::{CoreAdapter, CoreDirective};
+use lyfe_voice::io::{AudioDeviceInfo, AudioInput, NullAudioOutput};
+use lyfe_voice::pipeline::{CaptureMode, PipelineConfig};
+use lyfe_voice::tts::MockTtsProvider;
+use lyfe_voice::wake_word::DisabledWakeWord;
+use lyfe_voice::{AudioData, CancellationToken, VoiceError, VoiceResult};
+use notifications_core::{FixedPresence, SystemPresence};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+#[derive(Default)]
+struct FakeState {
+    calls: Vec<String>,
+    status: Option<DesktopTask>,
+}
+
+#[derive(Default)]
+struct FakePort {
+    state: Mutex<FakeState>,
+    cancel_on_run: bool,
+    fail_stop: bool,
+}
+
+impl FakePort {
+    fn calls(&self) -> Vec<String> {
+        self.state.lock().unwrap().calls.clone()
+    }
+
+    fn run_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("run:"))
+            .count()
+    }
+
+    fn finish(&self) {
+        let mut state = self.state.lock().unwrap();
+        let mut task = state.status.clone().unwrap();
+        task.state = "done".into();
+        task.outcome = Some("completed".into());
+        state.status = Some(task);
+    }
+}
+
+impl DesktopAgentPort for FakePort {
+    fn run_task(&self, task: &str, cancel: &CancelToken) -> CoreResult<DesktopTask> {
+        cancel.check()?;
+        let accepted = DesktopTask {
+            id: 41,
+            title: task.into(),
+            state: "running".into(),
+            outcome: None,
+            notes: Vec::new(),
+        };
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("run:{task}"));
+        state.status = Some(accepted.clone());
+        drop(state);
+        if self.cancel_on_run {
+            cancel.cancel();
+        }
+        Ok(accepted)
+    }
+
+    fn task_status(&self, id: u64, cancel: &CancelToken) -> CoreResult<DesktopTask> {
+        cancel.check()?;
+        let state = self.state.lock().unwrap();
+        state
+            .status
+            .clone()
+            .filter(|task| task.id == id)
+            .ok_or_else(|| CoreError::ToolFailed("unknown fake task".into()))
+    }
+
+    fn stop(&self, cancel: &CancelToken) -> CoreResult<()> {
+        cancel.check()?;
+        let mut state = self.state.lock().unwrap();
+        state.calls.push("stop".into());
+        if self.fail_stop {
+            return Err(CoreError::ToolFailed("fake stop failed".into()));
+        }
+        if let Some(task) = state.status.as_mut() {
+            task.state = "stopped".into();
+            task.outcome = Some("stopped".into());
+        }
+        Ok(())
+    }
+
+    fn is_synthetic(&self) -> bool {
+        true
+    }
+}
+
+fn transcription(id: u64, text: &str) -> VoiceInputEvent {
+    let mut transcription =
+        Transcription::new(id, text.into(), Language::English, "fake-voice".into());
+    transcription.is_final = true;
+    transcription.detected_language = Some(Language::English);
+    VoiceInputEvent::TranscriptionFinal {
+        contract_version: VOICE_CONTRACT_VERSION.into(),
+        transcription,
+    }
+}
+
+fn directive_text(directive: CoreDirective) -> String {
+    match directive {
+        CoreDirective::Speak(request) => request.text,
+        CoreDirective::None => String::new(),
+        CoreDirective::CancelSpeech { reason } => reason,
+    }
+}
+
+fn handle(adapter: &HostCoreAdapter, id: u64, text: &str) -> String {
+    directive_text(
+        adapter
+            .handle_event(&transcription(id, text), &CancellationToken::new())
+            .unwrap(),
+    )
+}
+
+fn start_confirmed_task(adapter: &HostCoreAdapter) {
+    let prompt = handle(adapter, 1, "Echo, open my inbox");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    let response = handle(adapter, 2, "confirm");
+    assert!(response.contains("accepted"), "{response}");
+}
+
+#[test]
+fn voice_command_requires_core_confirmation_before_starting() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    let prompt = handle(&adapter, 1, "Echo, open my inbox");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    assert!(prompt.contains("open my inbox"), "{prompt}");
+    assert_eq!(port.run_count(), 0);
+    assert!(adapter.pending_confirmation_id().unwrap().is_some());
+
+    let response = handle(&adapter, 2, "confirm");
+    assert!(response.contains("accepted"), "{response}");
+    assert!(response.contains("asynchronous"), "{response}");
+    assert_eq!(port.calls(), vec!["run:open my inbox"]);
+    assert!(adapter.pending_confirmation_id().unwrap().is_none());
+}
+
+#[test]
+fn voice_cancel_stops_the_active_task() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    let response = handle(&adapter, 3, "cancel");
+    assert!(response.contains("stopped"), "{response}");
+    assert!(port.calls().iter().any(|call| call == "stop"));
+    let status = adapter.poll_desktop_task().unwrap().unwrap();
+    assert_eq!(status.state, "stopped");
+}
+
+#[test]
+fn a_task_that_waits_for_continue_can_still_be_stopped_or_go_on() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    let set = |state: &str| {
+        port.state.lock().unwrap().status.as_mut().unwrap().state = state.into();
+        adapter.poll_desktop_task().unwrap().unwrap().state
+    };
+    assert_eq!(set("paused"), "paused");
+    // The person pressed Continue on Echo's pill.
+    assert_eq!(set("running"), "running");
+    assert_eq!(set("paused"), "paused");
+    assert!(handle(&adapter, 3, "cancel").contains("stopped"));
+    assert!(port.calls().iter().any(|call| call == "stop"));
+}
+
+#[test]
+fn voice_cancel_drops_a_pending_confirmation() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    for word in ["stop", "Cancel."] {
+        let prompt = handle(&adapter, 1, "Echo, open my inbox");
+        assert!(prompt.contains("Confirmation required"), "{prompt}");
+        let response = handle(&adapter, 2, word);
+        assert!(response.contains("denied"), "{response}");
+        assert!(adapter.pending_confirmation_id().unwrap().is_none());
+    }
+    let late = adapter.handle_event(&transcription(3, "confirm"), &CancellationToken::new());
+    assert!(late.is_err());
+    assert_eq!(port.run_count(), 0);
+}
+
+#[test]
+fn voice_cancellation_event_stops_the_active_task() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    let directive = adapter
+        .handle_event(
+            &VoiceInputEvent::Cancelled {
+                contract_version: VOICE_CONTRACT_VERSION.into(),
+                segment_id: Some(3),
+                reason: "fake barge-in".into(),
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(directive, CoreDirective::None);
+    assert!(port.calls().iter().any(|call| call == "stop"));
+}
+
+#[test]
+fn cancellation_immediately_after_acceptance_still_requests_stop() {
+    let port = Arc::new(FakePort {
+        cancel_on_run: true,
+        ..FakePort::default()
+    });
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    let prompt = handle(&adapter, 1, "Echo, open my inbox");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    let _ = adapter.handle_event(&transcription(2, "confirm"), &CancellationToken::new());
+    assert!(port.calls().iter().any(|call| call == "stop"));
+}
+
+#[test]
+fn stop_failure_is_returned_to_the_voice_caller() {
+    let port = Arc::new(FakePort {
+        fail_stop: true,
+        ..FakePort::default()
+    });
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    let error = adapter
+        .handle_event(&transcription(3, "cancel"), &CancellationToken::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("fake stop failed"), "{error}");
+}
+
+#[test]
+fn a_second_voice_task_is_refused_while_one_is_acting() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    let error = adapter
+        .handle_event(
+            &transcription(3, "Echo, open my calendar"),
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("already acting"), "{error}");
+    assert_eq!(port.run_count(), 1);
+}
+
+struct HoldInput;
+
+impl AudioInput for HoldInput {
+    fn name(&self) -> &str {
+        "fake-hold-input"
+    }
+
+    fn list_devices(&self) -> VoiceResult<Vec<AudioDeviceInfo>> {
+        Ok(Vec::new())
+    }
+
+    fn capture(
+        &self,
+        _device_id: Option<&str>,
+        _target_sample_rate: u32,
+        cancel: &CancellationToken,
+        _on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+    ) -> VoiceResult<()> {
+        while !cancel.is_cancelled() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        Err(VoiceError::Cancelled)
+    }
+}
+
+#[derive(Default)]
+struct TestRenderer {
+    frames: Vec<PillFrame>,
+}
+
+impl HostRenderer for TestRenderer {
+    fn show(&mut self, frame: &PillFrame) -> Result<(), String> {
+        self.frames.push(frame.clone());
+        Ok(())
+    }
+
+    fn hide(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn host_pill_shows_thinking_acting_then_done() {
+    let port = Arc::new(FakePort::default());
+    let core = Arc::new(HostCoreAdapter::with_desktop_agent(port.clone()).unwrap());
+    let config = PipelineConfig {
+        capture_mode: CaptureMode::PushToTalk,
+        language: Language::English,
+        barge_in: false,
+        ..PipelineConfig::default()
+    };
+    let host = VoiceHost::with_core(
+        config,
+        Arc::new(HoldInput),
+        Arc::new(MockAsrProvider::new("unused", Language::English)),
+        core,
+        Arc::new(MockTtsProvider::default()),
+        Arc::new(NullAudioOutput),
+        Box::new(DisabledWakeWord),
+    )
+    .unwrap();
+    let (sender, controls) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut renderer = TestRenderer::default();
+        let mut activity = FixedActivity::new(notifications_core::PolicyState::Normal);
+        let presence = FixedPresence(SystemPresence::Available);
+        let mut hotkey = NoopHotkey;
+        let result = run_host(
+            host,
+            &mut renderer,
+            &mut activity,
+            &presence,
+            &mut hotkey,
+            PillConfig {
+                reduced_motion: true,
+                ..PillConfig::default()
+            },
+            controls,
+            false,
+        );
+        (result, renderer)
+    });
+    sender.send(HostControl::SetPushToTalk(true)).unwrap();
+    thread::sleep(Duration::from_millis(60));
+    sender.send(HostControl::SetPushToTalk(false)).unwrap();
+    thread::sleep(Duration::from_millis(60));
+    sender
+        .send(HostControl::SubmitText("Echo, open my inbox".into()))
+        .unwrap();
+    thread::sleep(Duration::from_millis(150));
+    sender
+        .send(HostControl::SubmitText("confirm".into()))
+        .unwrap();
+    thread::sleep(Duration::from_millis(650));
+    assert_eq!(port.run_count(), 1);
+    port.finish();
+    thread::sleep(Duration::from_millis(400));
+    sender.send(HostControl::Quit).unwrap();
+    let (result, renderer) = worker.join().unwrap();
+    result.unwrap();
+
+    let states: Vec<PillState> = renderer.frames.iter().map(|frame| frame.state).collect();
+    let thinking = states
+        .iter()
+        .position(|state| *state == PillState::Thinking);
+    let acting = states.iter().position(|state| *state == PillState::Acting);
+    let done_after_acting = acting.and_then(|acting| {
+        states
+            .iter()
+            .enumerate()
+            .skip(acting + 1)
+            .find(|(_, state)| **state == PillState::Done)
+            .map(|(index, _)| index)
+    });
+    assert!(thinking.is_some(), "{states:?}");
+    assert!(acting.is_some(), "{states:?}");
+    assert!(done_after_acting.is_some(), "{states:?}");
+    assert!(thinking.unwrap() < acting.unwrap(), "{states:?}");
+}
