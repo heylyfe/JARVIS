@@ -27,7 +27,7 @@ impl WorkerSensor for FakeSensor {
 }
 
 fn fixture_record() -> BenchRecord {
-    let line = include_str!("../../resource-engine-bench/tests/fixtures/session.jsonl")
+    let line = include_str!("../../../../shared/apps/resource-engine-bench/tests/fixtures/session.jsonl")
         .lines()
         .next()
         .unwrap();
