@@ -36,8 +36,8 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetForegroundWindow, GetMessageExtraInfo, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW,
-    PeekMessageW, RegisterClassExW, SetCursor, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    GetForegroundWindow, GetMessageExtraInfo, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    LoadCursorW, PeekMessageW, RegisterClassExW, SetCursor, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_EXSTYLE, HTCLIENT,
     HTTRANSPARENT, HWND_TOPMOST, IDC_HAND,
     MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
@@ -61,6 +61,8 @@ fn wide(s: &str) -> Vec<u16> {
 thread_local! {
     /// The buttons' places in the pill's window, while there are any.
     static BUTTONS: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+    /// The clickable rectangles last applied to the main window.
+    static HIT: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
     /// The button the mouse went down on.
     static DOWN: Cell<Option<usize>> = const { Cell::new(None) };
     static PRESSED: Cell<Option<usize>> = const { Cell::new(None) };
@@ -84,14 +86,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_NCHITTEST => {
             // Click-through windows (the outline and buttonless pills) stay
-            // transparent. Otherwise the window region already excludes every
-            // transparent pixel, so the rest of the pill catches the click.
-            // SAFETY: reads the style of the window being handled.
+            // transparent. The interactive pill takes clicks only inside its
+            // visible region; this check repeats the region in case Windows
+            // asks about a point outside it (for example over the tray).
+            // SAFETY: reads the style and rect of the window being handled.
             let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
             if style & WS_EX_TRANSPARENT as isize != 0 {
                 HTTRANSPARENT as LRESULT
             } else {
-                HTCLIENT as LRESULT
+                let (x, y) = point(lparam);
+                let mut window = RECT::default();
+                let in_region = unsafe { GetWindowRect(hwnd, &mut window) } != 0
+                    && HIT.with_borrow(|rects| {
+                        let (x, y) = (x - window.left, y - window.top);
+                        rects.iter().any(|[left, top, right, bottom]| {
+                            (*left..*right).contains(&x) && (*top..*bottom).contains(&y)
+                        })
+                    });
+                if in_region {
+                    HTCLIENT as LRESULT
+                } else {
+                    HTTRANSPARENT as LRESULT
+                }
             }
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP => {
@@ -308,6 +324,7 @@ impl Overlay {
             // SAFETY: our own window; a null region removes the old shape.
             unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
             self.hit_region.clear();
+            HIT.replace(Vec::new());
             return;
         }
         // SAFETY: plain GDI calls on this thread with local handles.
@@ -319,6 +336,7 @@ impl Overlay {
             // SAFETY: our own window; a null region removes any old shape.
             unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
             self.hit_region.clear();
+            HIT.replace(Vec::new());
             return;
         };
         // SAFETY: our own window and a region we own. After success Windows
@@ -334,10 +352,12 @@ impl Overlay {
             // SAFETY: our own window; a null region removes any old shape.
             unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
             self.hit_region.clear();
+            HIT.replace(Vec::new());
             return;
         }
         self.set_click_through(false);
         self.hit_region = want.to_vec();
+        HIT.replace(want.to_vec());
     }
 
     fn hide_all(&mut self) {
