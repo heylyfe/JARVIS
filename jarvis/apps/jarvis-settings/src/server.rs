@@ -17,7 +17,7 @@ use crate::engine::{EngineManager, LaunchRequest, StartRequest};
 use crate::monitor::{MonitoredEngine, MonitorService};
 use crate::release::{self, GitHubSource, ReleaseSource};
 use crate::scanner;
-use crate::settings::{JarvisSettings, LoadStatus, MonitorConfig, Paths};
+use crate::settings::{JarvisSettings, LoadStatus, MonitorConfig, Paths, PetConfig};
 use crate::startup::{Autostart, SystemAutostart};
 use crate::storage::{self, human_bytes};
 use crate::update::{self, GitHubUpdateSource, UpdateSource};
@@ -37,6 +37,9 @@ pub struct AppState {
     pub autostart: Arc<dyn Autostart>,
     pub updates: Arc<dyn UpdateSource>,
     focus_handler: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Called after any saved settings change, so the native window can update
+    /// its tray icon when the pet changes.
+    settings_changed_handler: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Test-only hook: pauses llama.cpp start while the settings lock is held,
     /// so a test can prove a settings save cannot slip into the middle of it.
     #[cfg(test)]
@@ -101,6 +104,7 @@ impl AppState {
             autostart,
             updates,
             focus_handler: Mutex::new(None),
+            settings_changed_handler: Mutex::new(None),
             #[cfg(test)]
             start_pause: Mutex::new(None),
         }))
@@ -110,6 +114,24 @@ impl AppState {
     /// come to the front. The browser-only server leaves this unset.
     pub fn set_focus_handler(&self, handler: Option<Box<dyn Fn() + Send + Sync>>) {
         *self.focus_handler.lock().unwrap() = handler;
+    }
+
+    /// Registers what the native window does when settings are saved (the
+    /// tray icon follows the chosen pet).
+    pub fn set_settings_changed_handler(&self, handler: Option<Box<dyn Fn() + Send + Sync>>) {
+        *self.settings_changed_handler.lock().unwrap() = handler;
+    }
+
+    /// Current pixel pet settings for the tray icon and window.
+    pub fn pet_settings(&self) -> PetConfig {
+        self.settings.lock().unwrap().pet.clone()
+    }
+
+    fn notify_settings_changed(&self) {
+        let handler = self.settings_changed_handler.lock().unwrap();
+        if let Some(handler) = handler.as_ref() {
+            handler();
+        }
     }
 
     /// Stops every running managed engine. Used by Quit from the tray and by
@@ -341,6 +363,7 @@ fn route(state: &AppState, method: &str, path: &str, body: &[u8]) -> ApiResponse
         ("POST", ["api", "setup", "complete"]) => setup_complete(state),
         ("POST", ["api", "setup", "cancel"]) => setup_cancel(state),
         ("POST", ["api", "echo", "settings"]) => set_echo(state, body),
+        ("POST", ["api", "pet", "settings"]) => pet_settings(state, body),
         ("POST", ["api", "brain"]) => set_brain(state, body),
         ("POST", ["api", "models-dir"]) => set_models_dir(state, body),
         ("POST", ["api", "scan"]) => scan_folder(state, body),
@@ -356,7 +379,7 @@ fn route(state: &AppState, method: &str, path: &str, body: &[u8]) -> ApiResponse
             "llama.cpp" => engine_settings(state, body),
             other => engine_config(state, other, body),
         },
-        ("POST", ["api", "models", id, "download"]) => model_download(state, id),
+        ("POST", ["api", "models", id, "download"]) => model_download(state, id, body),
         ("GET", ["api", "monitor"]) => ok(monitor_snapshot(state)),
         ("POST", ["api", "monitor", "settings"]) => monitor_settings(state, body),
         ("POST", ["api", "monitor", "unload"]) => monitor_unload(state),
@@ -417,11 +440,14 @@ fn update_settings<F>(state: &AppState, change: F) -> Result<(), String>
 where
     F: FnOnce(&mut JarvisSettings) -> Result<(), String>,
 {
-    let mut guard = state.settings.lock().unwrap();
-    let mut next = guard.clone();
-    change(&mut next)?;
-    next.save(&state.paths)?;
-    *guard = next;
+    {
+        let mut guard = state.settings.lock().unwrap();
+        let mut next = guard.clone();
+        change(&mut next)?;
+        next.save(&state.paths)?;
+        *guard = next;
+    }
+    state.notify_settings_changed();
     Ok(())
 }
 
@@ -459,9 +485,9 @@ fn set_brain(state: &AppState, body: &[u8]) -> ApiResponse {
     }
 }
 
-/// First-run setup: pick the main brain and claim the wizard in one step.
-/// `setup.completed` turns true immediately, so a second window (or a reload)
-/// cannot open the wizard again while this one finishes the downloads.
+/// First-run setup: claim the wizard and save the engine, main brain and quant
+/// picks in one step. `setup.completed` turns true immediately, so a second
+/// window (or a reload) cannot open the wizard again while downloads finish.
 fn setup_start(state: &AppState, body: &[u8]) -> ApiResponse {
     let body = match body_json(body) {
         Ok(value) => value,
@@ -471,8 +497,34 @@ fn setup_start(state: &AppState, body: &[u8]) -> ApiResponse {
         Ok(id) => id,
         Err(error) => return fail(400, error),
     };
+    let engine_id = body
+        .get("engine")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(crate::settings::DEFAULT_ACTIVE_ENGINE)
+        .to_string();
+    let Some(engine_choice) = catalog::engine(&engine_id) else {
+        return fail(400, format!("Unknown engine: {engine_id}"));
+    };
+    if !matches!(engine_choice.id, "llama.cpp" | "strata" | "magnitude") {
+        return fail(400, format!("{} is not available in first-run setup.", engine_choice.name));
+    }
     let Some(choice) = catalog::model(&model_id) else {
         return fail(400, format!("Unknown model: {model_id}"));
+    };
+    let quant_id = body
+        .get("quant")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let quant = match &quant_id {
+        Some(name) => match choice.quant(name) {
+            Some(quant) => quant,
+            None => return fail(400, format!("{} has no {} quant.", choice.name, name)),
+        },
+        None => choice.default_quant(),
     };
     let mut guard = state.settings.lock().unwrap();
     if guard.setup.completed {
@@ -483,6 +535,8 @@ fn setup_start(state: &AppState, body: &[u8]) -> ApiResponse {
     }
     let mut next = guard.clone();
     next.main_brain = model_id.clone();
+    next.main_quant = quant.quant.to_string();
+    next.active_engine = engine_choice.id.to_string();
     next.setup.completed = true;
     if let Err(error) = next.save(&state.paths) {
         return fail(500, error);
@@ -490,19 +544,91 @@ fn setup_start(state: &AppState, body: &[u8]) -> ApiResponse {
     *guard = next;
     let settings = guard.clone();
     drop(guard);
+    state.notify_settings_changed();
     let report = scanner::scan_models_folder(&settings.models_dir, &settings.imported_models, &settings.models_dir);
     let findings = report.map(|report| report.findings).unwrap_or_default();
-    let model_ready = catalog::detect_model(&settings, choice, &findings).is_some();
-    let engine_installed = catalog::engine("llama.cpp").is_some_and(|llama| {
-        catalog::find_installed(llama, &settings.models_dir, settings.llama_server_path.as_deref()).is_some()
-    });
+    let model_ready = catalog::detect_quant(&settings, quant, &findings).is_some();
+    let extra = if engine_choice.id == "llama.cpp" {
+        settings.llama_server_path.as_deref()
+    } else {
+        None
+    };
+    let engine_installed = catalog::find_installed(engine_choice, &settings.models_dir, extra).is_some();
     ok(json!({
         "ok": true,
-        "model": { "id": choice.id, "name": choice.name, "size_text": human_bytes(choice.size_bytes), "ram_gb": choice.ram_gb, "vram_gb": choice.vram_gb },
+        "engine": { "id": engine_choice.id, "name": engine_choice.name, "needs": engine_choice.needs },
+        "model": {
+            "id": choice.id,
+            "name": choice.name,
+            "size_text": human_bytes(quant.size_bytes),
+            "ram_gb": quant.ram_gb,
+            "vram_gb": quant.vram_gb
+        },
+        "quant": {
+            "quant": quant.quant,
+            "file": quant.file,
+            "size_bytes": quant.size_bytes,
+            "size_text": human_bytes(quant.size_bytes),
+            "ram_gb": quant.ram_gb,
+            "vram_gb": quant.vram_gb,
+            "sha256": quant.sha256
+        },
         "model_ready": model_ready,
         "engine_installed": engine_installed,
-        "message": format!("Main brain set to {}. Setup is marked as started, so other windows will not open it again.", choice.name),
+        "message": format!("Setup started with {}, {} ({}). Setup is marked as started, so other windows will not open it again.", engine_choice.name, choice.name, quant.quant),
     }))
+}
+
+/// Saves the pixel pet settings read by the wake pill and the Windows tray.
+fn pet_settings(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return fail(400, "enabled must be true or false.");
+    };
+    let Some(pet) = body.get("pet").and_then(Value::as_str) else {
+        return fail(400, "pet must be a pet id.");
+    };
+    let pet = pet.trim().to_string();
+    let Some(size) = body.get("size").and_then(Value::as_u64) else {
+        return fail(400, "size must be 1 (small), 2 (medium) or 3 (large).");
+    };
+    if !(u64::from(crate::settings::PET_SIZE_MIN)..=u64::from(crate::settings::PET_SIZE_MAX)).contains(&size) {
+        return fail(400, "size must be 1 (small), 2 (medium) or 3 (large).");
+    }
+    let config = PetConfig {
+        enabled,
+        pet,
+        size: size as u8,
+    };
+    if let Err(error) = config.validate() {
+        return fail(400, error);
+    }
+    let name = design_tokens::pets::find(&config.pet)
+        .map(|pet| pet.name.clone())
+        .unwrap_or_else(|| "no pet".to_string());
+    let size_label = match config.size {
+        1 => "small",
+        2 => "medium",
+        _ => "large",
+    };
+    match update_settings(state, |settings| {
+        settings.pet = config.clone();
+        Ok(())
+    }) {
+        Ok(()) => ok(json!({
+            "ok": true,
+            "pet": state.settings_snapshot().pet,
+            "message": if config.enabled {
+                format!("Pet saved: {name}, {size_label} size. The tray updates now; restart Jarvis host to apply it to the wake pill.")
+            } else {
+                "Pet saved: off. The tray updates now; restart Jarvis host to apply it to the wake pill.".to_string()
+            },
+        })),
+        Err(error) => fail(500, error),
+    }
 }
 
 /// Marks first-run setup as done (Skip, or Done after the last step).
@@ -965,10 +1091,54 @@ fn snapshot(state: &AppState) -> Value {
     let models: Vec<Value> = catalog::MODELS
         .iter()
         .map(|choice| {
-            let detected = catalog::detect_model(&settings, choice, &folder_findings);
+            let default_quant = choice.default_quant();
+            let main_quant = if settings.main_brain == choice.id {
+                choice.quant(&settings.main_quant).unwrap_or(default_quant)
+            } else {
+                default_quant
+            };
+            let detected = catalog::detect_quant(&settings, main_quant, &folder_findings)
+                .or_else(|| catalog::detect_model(&settings, choice, &folder_findings));
+            let repo = choice.source_url.trim_start_matches("https://huggingface.co/");
+            let quants: Vec<Value> = choice
+                .quants
+                .iter()
+                .map(|quant| {
+                    let mut value = serde_json::to_value(quant).unwrap_or(Value::Null);
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("size_text".to_string(), json!(human_bytes(quant.size_bytes)));
+                        object.insert("repo".to_string(), json!(repo));
+                        object.insert("selected".to_string(), json!(quant.quant == main_quant.quant));
+                        object.insert(
+                            "downloaded".to_string(),
+                            json!(catalog::detect_quant(&settings, quant, &folder_findings).is_some()),
+                        );
+                    }
+                    value
+                })
+                .collect();
             let mut value = serde_json::to_value(choice).unwrap_or(Value::Null);
             if let Some(object) = value.as_object_mut() {
-                object.insert("size_text".to_string(), json!(human_bytes(choice.size_bytes)));
+                object.insert("quants".to_string(), json!(quants));
+                // Top-level defaults keep the Brain and Model checker cards
+                // simple; the quant step reads the full `quants` list above.
+                object.insert("quant".to_string(), json!(default_quant.quant));
+                object.insert("size_bytes".to_string(), json!(default_quant.size_bytes));
+                object.insert("size_text".to_string(), json!(human_bytes(default_quant.size_bytes)));
+                object.insert("ram_gb".to_string(), json!(default_quant.ram_gb));
+                object.insert("vram_gb".to_string(), json!(default_quant.vram_gb));
+                object.insert("default_quant".to_string(), json!(default_quant.quant));
+                object.insert("selected_quant".to_string(), json!(main_quant.quant));
+                object.insert(
+                    "download".to_string(),
+                    json!({
+                        "repo": repo,
+                        "file": default_quant.file,
+                        "url": default_quant.url,
+                        "size_bytes": default_quant.size_bytes,
+                        "sha256": default_quant.sha256,
+                    }),
+                );
                 object.insert(
                     "detected".to_string(),
                     match detected {
@@ -1097,7 +1267,14 @@ fn snapshot(state: &AppState) -> Value {
             "brain": catalog::model(&settings.main_brain).map(|choice| choice.name).unwrap_or(""),
             "engine_url": format!("http://127.0.0.1:{}", settings.engine.port),
         },
-        "brains": { "main": settings.main_brain, "bigger": settings.bigger_brain },
+        "brains": {
+            "main": settings.main_brain,
+            "bigger": settings.bigger_brain,
+            "main_quant": settings.main_quant
+        },
+        "active_engine": settings.active_engine,
+        "pet": settings.pet,
+        "pets": crate::pet::list(),
         "models": models,
         "engines": engines,
         "downloads": state.downloads.jobs(),
@@ -1119,6 +1296,9 @@ fn snapshot(state: &AppState) -> Value {
             "echo": settings.echo,
             "setup": settings.setup,
             "startup": settings.startup,
+            "pet": settings.pet,
+            "main_quant": settings.main_quant,
+            "active_engine": settings.active_engine,
             "llama_server_path": settings.llama_server_path,
             "imported_count": settings.imported_models.len(),
             "legacy_keys": legacy_keys,
@@ -1302,16 +1482,17 @@ fn engine_start_llama(state: &AppState) -> ApiResponse {
             );
         }
     } else {
-        let mode = catalog::model(&settings.main_brain).copied();
-        let found = mode.and_then(|choice| {
+        let resolved = catalog::resolve_quant(&settings.main_brain, &settings.main_quant);
+        let found = resolved.and_then(|(choice, quant)| {
             let report = scanner::scan_models_folder(&models_dir, &settings.imported_models, &models_dir);
             let findings = report.map(|report| report.findings).unwrap_or_default();
-            catalog::detect_model(&settings, &choice, &findings)
+            catalog::detect_quant(&settings, quant, &findings)
+                .or_else(|| catalog::detect_model(&settings, choice, &findings))
         });
         match found {
             Some((path, _, _)) => path,
             None => {
-                let name = mode.map(|choice| choice.name).unwrap_or("main brain");
+                let name = resolved.map(|(choice, _)| choice.name).unwrap_or("main brain");
                 return fail(
                     400,
                     format!(
@@ -1323,7 +1504,7 @@ fn engine_start_llama(state: &AppState) -> ApiResponse {
             }
         }
     };
-    let request = StartRequest::new(
+    let mut request = StartRequest::new(
         binary,
         model,
         state.paths.api_key_file.clone(),
@@ -1332,6 +1513,8 @@ fn engine_start_llama(state: &AppState) -> ApiResponse {
         settings.engine.threads,
         settings.engine.gpu_device.clone(),
     );
+    request.kv_cache_type = settings.engine.kv_cache_type.clone();
+    request.gpu_layers = settings.engine.gpu_layers;
     #[cfg(test)]
     {
         let mut pause = state.start_pause.lock().unwrap().take();
@@ -1530,11 +1713,39 @@ fn engine_settings(state: &AppState, body: &[u8]) -> ApiResponse {
         }
         _ => return fail(400, "gpu_device must be empty or text."),
     };
+    // New engine options are optional in the request so older settings saves
+    // keep working; when present they must be valid and are saved.
+    let kv_cache_type = match body.get("kv_cache_type") {
+        None => None,
+        Some(Value::String(text)) => {
+            let value = text.trim().to_ascii_lowercase();
+            if !crate::settings::valid_kv_cache_type(&value) {
+                return fail(400, "kv_cache_type must be f16, q8_0 or q4_0.");
+            }
+            Some(value)
+        }
+        Some(_) => return fail(400, "kv_cache_type must be f16, q8_0 or q4_0."),
+    };
+    let gpu_layers: Option<Option<u32>> = match body.get("gpu_layers") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if text.trim().is_empty() => Some(None),
+        Some(value) => match value.as_u64() {
+            Some(layers) if layers <= 999 => Some(Some(layers as u32)),
+            _ => return fail(400, "gpu_layers must be empty (Auto) or a number between 0 (CPU) and 999."),
+        },
+    };
     let result = update_settings(state, |settings| {
         settings.engine.port = port as u16;
         settings.engine.context_tokens = context as u32;
         settings.engine.threads = threads;
         settings.engine.gpu_device = gpu_device.clone();
+        if let Some(kv) = &kv_cache_type {
+            settings.engine.kv_cache_type = kv.clone();
+        }
+        if let Some(layers) = gpu_layers {
+            settings.engine.gpu_layers = layers;
+        }
         Ok(())
     });
     match result {
@@ -1794,8 +2005,18 @@ fn engine_config(state: &AppState, engine_id: &str, body: &[u8]) -> ApiResponse 
     }
 }
 
-fn model_download(state: &AppState, model_id: &str) -> ApiResponse {
-    let request = match DownloadRequest::for_model(model_id) {
+fn model_download(state: &AppState, model_id: &str, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let quant = match body.get("quant") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.trim().is_empty() => None,
+        Some(Value::String(text)) => Some(text.trim().to_string()),
+        _ => return fail(400, "quant must be text such as Q8_0."),
+    };
+    let request = match DownloadRequest::for_model_quant(model_id, quant.as_deref()) {
         Ok(request) => request,
         Err(error) => {
             let status = if catalog::model(model_id).is_some() { 400 } else { 404 };
@@ -2537,6 +2758,20 @@ mod tests {
             "id=\"model-downloads\"",
             "id=\"strata-form\"",
             "id=\"magnitude-form\"",
+            "id=\"pet\"",
+            "id=\"pet-enabled\"",
+            "id=\"pet-choices\"",
+            "id=\"pet-size\"",
+            "id=\"eng-kv-cache\"",
+            "id=\"eng-gpu-layers\"",
+            "id=\"setup-engines\"",
+            "id=\"setup-engine-step\"",
+            "id=\"setup-model-step\"",
+            "id=\"setup-quant-step\"",
+            "id=\"setup-back\"",
+            "not supported by this engine",
+            "--cache-type-k",
+            "--n-gpu-layers",
             "id=\"startup\"",
             "id=\"startup-enabled\"",
             "id=\"startup-entry\"",
@@ -2577,6 +2812,9 @@ mod tests {
         assert!(js.contains("/api/startup"));
         assert!(js.contains("/api/updates/check"));
         assert!(js.contains("/api/engines/"));
+        assert!(js.contains("/api/pet/settings"));
+        assert!(js.contains("setup-quant"));
+        assert!(js.contains("{ engine: setup.selectedEngine, model: setup.selected, quant: quantId }"));
         assert!(js.contains("/download"));
         let css = ureq::get(&format!("{}/", server.base)).call().unwrap().into_string().unwrap();
         assert!(css.contains(".monitor-grid"));
@@ -3368,5 +3606,297 @@ os._exit(0)
         assert_eq!(state["engine"]["state"], "stopped");
         // Nothing is left to stop on a second quit.
         assert!(server.state.stop_running_engines().unwrap().is_empty());
+    }
+
+    #[test]
+    fn setup_start_saves_engine_model_and_quant() {
+        let server = start_test_server(None);
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/setup/start",
+            Some(json!({"engine": "strata", "model": "lfm3-1.7b", "quant": "Q4_K_M"})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["engine"]["id"], "strata");
+        assert_eq!(value["model"]["id"], "lfm3-1.7b");
+        assert_eq!(value["quant"]["quant"], "Q4_K_M");
+        assert_eq!(value["quant"]["size_bytes"], 1_099_627_808);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["brains"]["main"], "lfm3-1.7b");
+        assert_eq!(state["brains"]["main_quant"], "Q4_K_M");
+        assert_eq!(state["active_engine"], "strata");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
+        assert_eq!(saved["active_engine"], "strata");
+        assert_eq!(saved["main_quant"], "Q4_K_M");
+        let lfm = state["models"].as_array().unwrap().iter().find(|m| m["id"] == "lfm3-1.7b").unwrap();
+        assert_eq!(lfm["selected_quant"], "Q4_K_M", "snapshot keeps the chosen quant");
+
+        // Invalid engine, quant or engine choice are refused without claiming setup.
+        for (body, needle) in [
+            (json!({"engine": "unsloth-studio", "model": "lfm3-1.7b"}), "not available in first-run setup"),
+            (json!({"engine": "llama.cpp", "model": "lfm3-1.7b", "quant": "Q2_K"}), "has no Q2_K quant"),
+            (json!({"engine": "nope", "model": "lfm3-1.7b"}), "Unknown engine"),
+        ] {
+            let fresh = start_test_server(None);
+            let (status, error) = call(&fresh.base, "POST", "/api/setup/start", Some(body));
+            assert_eq!(status, 400, "{error}");
+            assert!(error["error"].as_str().unwrap().contains(needle), "{error}");
+            let (_, fresh_state) = call(&fresh.base, "GET", "/api/state", None);
+            assert_eq!(fresh_state["setup"]["needed"], true, "failed start must not claim setup");
+        }
+    }
+
+    #[test]
+    fn snapshot_lists_real_quants_and_engine_options_are_saved() {
+        let server = start_test_server(None);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        let models = state["models"].as_array().unwrap();
+        let lfm = models.iter().find(|m| m["id"] == "lfm3-1.7b").unwrap();
+        let quants = lfm["quants"].as_array().unwrap();
+        assert_eq!(quants.len(), 5);
+        let default = quants.iter().find(|q| q["quant"] == "Q8_0").unwrap();
+        assert_eq!(default["recommended"], true);
+        assert_eq!(default["file"], "LFM3-1.7B-Q8_0.gguf");
+        assert_eq!(default["size_bytes"], 1_846_238_496);
+        assert_eq!(default["sha256"], "8f6b24182258205e9e01e21f1f24a1f208c1e8115578825d202ce39976af20b6");
+        assert_eq!(lfm["quant"], "Q8_0");
+        assert_eq!(lfm["size_bytes"], 1_846_238_496);
+        let gemma = models.iter().find(|m| m["id"] == "gemma4-12b").unwrap();
+        let gemma_quants = gemma["quants"].as_array().unwrap();
+        assert_eq!(gemma_quants.len(), 1, "the 23.8 GB bf16 file is skipped");
+        assert_eq!(gemma_quants[0]["quant"], "Q4_K");
+        assert_eq!(gemma_quants[0]["size_bytes"], 7_381_382_240u64);
+        assert_eq!(gemma_quants[0]["sha256"], "8cfe39c96b966b2bc99d908315404914e9128fb35e134ca36f1a199507d6da6b");
+        let note = gemma_quants[0]["note"].as_str().unwrap();
+        assert!(note.contains("16 GB") && note.contains("8 GB"), "{note}");
+
+        // Engine options save and validate.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 9950, "context_tokens": 16384, "threads": 6, "gpu_device": "Vulkan0", "kv_cache_type": "q8_0", "gpu_layers": 12})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["settings"]["engine"]["context_tokens"], 16384);
+        assert_eq!(state["settings"]["engine"]["kv_cache_type"], "q8_0");
+        assert_eq!(state["settings"]["engine"]["gpu_layers"], 12);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
+        assert_eq!(saved["engine"]["kv_cache_type"], "q8_0");
+        assert_eq!(saved["engine"]["gpu_layers"], 12);
+
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 9950, "context_tokens": 16384, "threads": 6, "gpu_device": null, "kv_cache_type": "int4", "gpu_layers": 12})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("kv_cache_type"), "{error}");
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 9950, "context_tokens": 16384, "threads": 6, "gpu_device": null, "kv_cache_type": "f16", "gpu_layers": 1000})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("gpu_layers"), "{error}");
+        // Empty gpu_layers saves Auto; zero is CPU.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 9950, "context_tokens": 16384, "threads": 6, "gpu_device": null, "kv_cache_type": "q4_0", "gpu_layers": null})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["settings"]["engine"]["gpu_layers"], Value::Null);
+        assert_eq!(state["settings"]["engine"]["kv_cache_type"], "q4_0");
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 9950, "context_tokens": 16384, "threads": 6, "gpu_device": null, "kv_cache_type": "f16", "gpu_layers": 0})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["settings"]["engine"]["gpu_layers"], 0);
+    }
+
+    #[test]
+    fn pet_settings_are_saved_listed_and_notify_the_window() {
+        let server = start_test_server(None);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        server.state.set_settings_changed_handler(Some(Box::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })));
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["pet"]["enabled"], true);
+        assert_eq!(state["pet"]["pet"], "sunset");
+        assert_eq!(state["pet"]["size"], 2);
+        let pets = state["pets"].as_array().unwrap();
+        assert_eq!(pets.len(), 15);
+        for id in ["owl", "panda", "bunny", "turtle", "cat", "sunset"] {
+            assert!(pets.iter().any(|pet| pet["id"] == id), "{id} missing from the pet picker");
+        }
+        let owl = pets.iter().find(|pet| pet["id"] == "owl").unwrap();
+        assert_eq!(owl["idle"].as_array().unwrap().len(), 256);
+        assert_eq!(owl["name"], "Hoot the owl");
+
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/pet/settings",
+            Some(json!({"enabled": true, "pet": "owl", "size": 3})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["pet"]["pet"], "owl");
+        assert_eq!(value["pet"]["size"], 3);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
+        assert_eq!(saved["pet"]["enabled"], true);
+        assert_eq!(saved["pet"]["pet"], "owl");
+        assert_eq!(saved["pet"]["size"], 3);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["pet"]["pet"], "owl");
+        assert_eq!(state["settings"]["pet"]["size"], 3);
+
+        // Turning it off saves an explicit off state with the chosen pet kept.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/pet/settings",
+            Some(json!({"enabled": false, "pet": "panda", "size": 1})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["pet"]["enabled"], false);
+        assert_eq!(server.state.pet_settings().companion(), "none");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        for body in [
+            json!({"enabled": true, "pet": "dinosaur", "size": 2}),
+            json!({"enabled": true, "pet": "owl", "size": 4}),
+            json!({"enabled": "yes", "pet": "owl", "size": 2}),
+            json!({"enabled": true, "pet": "owl"}),
+        ] {
+            let (status, error) = call(&server.base, "POST", "/api/pet/settings", Some(body));
+            assert_eq!(status, 400, "{error}");
+        }
+        assert_eq!(server.state.pet_settings().pet, "panda", "bad requests change nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_start_applies_saved_context_kv_cache_and_gpu_layers_flags() {
+        let server = start_test_server(None);
+        install_fake_llama(&server, "#!/bin/sh\necho \"args=$*\"\nexec sleep 30\n");
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 9931, "context_tokens": 4096, "threads": 2, "gpu_device": "Vulkan0", "kv_cache_type": "q8_0", "gpu_layers": 12})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let (status, value) = call(&server.base, "POST", "/api/engine/start", None);
+        assert_eq!(status, 200, "{value}");
+        wait_engine_running(&server.base);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let line = loop {
+            let (_, state) = call(&server.base, "GET", "/api/state", None);
+            let found = state["engine"]["log_tail"]
+                .as_array()
+                .and_then(|log| {
+                    log.iter()
+                        .filter_map(|entry| entry.as_str())
+                        .find(|line| line.contains("args="))
+                        .map(str::to_string)
+                });
+            if let Some(line) = found {
+                break line;
+            }
+            assert!(std::time::Instant::now() < deadline, "fake engine never printed its args: {state}");
+            thread::sleep(Duration::from_millis(20));
+        };
+        for needle in [
+            "--ctx-size 4096",
+            "--cache-type-k q8_0",
+            "--cache-type-v q8_0",
+            "--device Vulkan0 --n-gpu-layers 12",
+        ] {
+            assert!(line.contains(needle), "missing {needle} in {line}");
+        }
+        let (status, value) = call(&server.base, "POST", "/api/engine/stop", None);
+        assert_eq!(status, 200, "{value}");
+
+        // GPU layers 0 is CPU: no device name, no offload.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 9931, "context_tokens": 4096, "threads": 2, "gpu_device": "Vulkan0", "kv_cache_type": "q4_0", "gpu_layers": 0})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let (status, value) = call(&server.base, "POST", "/api/engine/start", None);
+        assert_eq!(status, 200, "{value}");
+        wait_engine_running(&server.base);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let line = loop {
+            let (_, state) = call(&server.base, "GET", "/api/state", None);
+            let found = state["engine"]["log_tail"]
+                .as_array()
+                .and_then(|log| {
+                    let tail: Vec<&str> = log.iter().filter_map(|entry| entry.as_str()).collect();
+                    // The second start has its own args line; take the newest.
+                    tail.iter().rev().find(|line| line.contains("args=")).map(|line| line.to_string())
+                });
+            if let Some(line) = found {
+                break line;
+            }
+            assert!(std::time::Instant::now() < deadline, "fake engine never printed its args: {state}");
+            thread::sleep(Duration::from_millis(20));
+        };
+        for needle in [
+            "--ctx-size 4096",
+            "--cache-type-k q4_0",
+            "--device none --n-gpu-layers 0 --no-op-offload",
+        ] {
+            assert!(line.contains(needle), "missing {needle} in {line}");
+        }
+        let (status, value) = call(&server.base, "POST", "/api/engine/stop", None);
+        assert_eq!(status, 200, "{value}");
+    }
+
+    #[test]
+    fn model_download_accepts_a_chosen_quant_and_rejects_unknown_quants() {
+        let server = start_test_server(None);
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/models/lfm3-1.7b/download",
+            Some(json!({"quant": "Q2_K"})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("has no Q2_K quant"), "{error}");
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/models/gemma4-12b/download",
+            Some(json!({"quant": "F16"})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("has no F16 quant"), "{error}");
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/models/lfm3-1.7b/download",
+            Some(json!({"quant": "Q4_K_M"})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let job = wait_job_done(&server.base, "lfm3-1.7b");
+        assert_eq!(job.asset_name, "LFM3-1.7B-Q4_K_M.gguf");
+        assert!(job.message.contains("simulated network failure"), "{}", job.message);
     }
 }

@@ -298,7 +298,21 @@ input:focus-visible, select:focus-visible { outline: var(--focus-w) solid var(--
 .facts dd { margin: 0; word-break: break-word; }
 .engine-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; align-items: end; }
 .engine-form label { display: flex; flex-direction: column; gap: 4px; font-size: var(--font-small); font-weight: 700; color: var(--muted); }
-.engine-form input { width: 100%; }
+.engine-form input, .engine-form select { width: 100%; }
+.engine-options {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin: 2px 0 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.engine-options legend { padding: 0 6px; font-size: var(--font-small); font-weight: 700; }
+.engine-options .hint { grid-column: 1 / -1; margin: 0; font-weight: 400; }
+.engine-options-note strong { color: var(--text); }
 .form-actions { grid-column: 1 / -1; }
 .log {
   margin: 10px 0 0;
@@ -376,6 +390,24 @@ input:focus-visible, select:focus-visible { outline: var(--focus-w) solid var(--
 .switch-row { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; margin-bottom: 6px; }
 .switch-row input[type="checkbox"] { width: 20px; height: 20px; min-width: 20px; margin: 0; accent-color: var(--accent-fill); }
 .switch-label { font-weight: 700; }
+
+/* Pixel pet */
+.pet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.pet-card {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); cursor: pointer;
+}
+.pet-card.selected { border-color: var(--accent); }
+.pet-card input[type="radio"] { width: 16px; height: 16px; min-width: 16px; margin: 0; accent-color: var(--accent-fill); }
+.pet-preview {
+  width: 48px; height: 48px; flex: 0 0 48px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--raised);
+  image-rendering: pixelated;
+}
+.pet-name { font-weight: 700; }
 
 /* First-run setup */
 .setup-dialog { width: min(680px, calc(100vw - 32px)); }

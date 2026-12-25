@@ -33,6 +33,7 @@
     <nav aria-label="Settings sections">
       <a href="#brain" class="nav-link active" data-nav="brain">Brain</a>
       <a href="#echo" class="nav-link" data-nav="echo">Echo</a>
+      <a href="#pet" class="nav-link" data-nav="pet">Pixel pet</a>
       <a href="#monitor" class="nav-link" data-nav="monitor">Monitor</a>
       <a href="#engines" class="nav-link" data-nav="engines">Engines</a>
       <a href="#models-folder" class="nav-link" data-nav="models-folder">Models folder</a>
@@ -162,6 +163,47 @@
       </div>
     </section>
 
+    <!-- Pixel pet -->
+    <section id="pet" class="section">
+      <div class="section-head">
+        <h2>Pixel pet</h2>
+        <p>The pixel pet sits at the left of the wake pill. All built-in pets are here in the same 16 by 16 pixel style. On Windows it also becomes the tray icon; on Linux the setting is saved for the host, but the floating pill overlay and tray icon are Windows-only (the Linux host prints pill states in the terminal).</p>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <div class="grow">
+            <label class="switch-row" for="pet-enabled">
+              <input id="pet-enabled" type="checkbox" role="switch">
+              <span class="switch-label">Show the pixel pet</span>
+            </label>
+            <p class="hint" id="pet-note"></p>
+          </div>
+          <div class="btn-row"><span id="pet-pill" class="pill">On</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Choose a pet</h3>
+        <div id="pet-choices" class="pet-grid"></div>
+      </div>
+      <div class="card">
+        <h3>Pet size</h3>
+        <div class="engine-form">
+          <label>Size
+            <select id="pet-size">
+              <option value="1">Small (16 px)</option>
+              <option value="2">Medium (32 px)</option>
+              <option value="3">Large (48 px)</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">Saved as <code>pet.enabled</code>, <code>pet.pet</code> and <code>pet.size</code> in Jarvis's settings file. The tray icon updates at once; restart <code>jarvis-host</code> to apply a change to the wake pill. Linux has no tray icon here and the floating pill overlay is Windows-only.</p>
+        <div class="btn-row">
+          <button id="pet-save" class="btn primary" type="button">Save pet settings</button>
+        </div>
+        <p id="pet-message" class="hint" role="status"></p>
+      </div>
+    </section>
+
     <!-- Engines -->
     <section id="engines" class="section">
       <div class="section-head">
@@ -179,6 +221,7 @@
           <label>Strata run config (optional)
             <input id="strata-profile" type="text" placeholder="Empty = newest strata-*.json in Strata's install folder" spellcheck="false" autocomplete="off">
           </label>
+          <p class="hint engine-options-note">Context size, KV cache type and GPU layers: <strong>not supported by this engine</strong>. <code>strata serve</code> reads those from the Strata run config (written by <code>strata launch</code>), and its CLI accepts only server options such as host, port and parallel.</p>
           <div class="form-actions">
             <button class="btn primary" type="submit">Save Strata settings</button>
           </div>
@@ -187,6 +230,7 @@
           <label>Magnitude port
             <input id="magnitude-port" type="number" min="1" max="65535" required>
           </label>
+          <p class="hint engine-options-note">Context size, KV cache type and GPU layers: <strong>not supported by this engine</strong>. <code>magnitude serve</code> takes no model, context or KV flags; use Magnitude's own CLI (<code>magnitude models context</code>) for per-model context.</p>
           <div class="form-actions">
             <button class="btn primary" type="submit">Save Magnitude settings</button>
           </div>
@@ -249,8 +293,8 @@
         <div id="scan-results" class="card-list scan-results"></div>
       </div>
       <div class="card" id="model-downloads-card">
-        <h3>Download recommended models</h3>
-        <p class="hint">Every recommended model has a stable direct GGUF link on Hugging Face. Jarvis checks the exact file size and the published SHA-256, keeps 256 MB free on disk, and removes a broken file so you can retry. Files are saved into your models folder.</p>
+        <h3>Download models</h3>
+        <p class="hint">Every model lists its real GGUF quants from Hugging Face with file size, RAM/VRAM estimate, file name and SHA-256. Jarvis checks the exact file size and the published SHA-256, keeps 256 MB free on disk, and removes a broken file so you can retry. Files are saved into your models folder.</p>
         <div id="model-downloads" class="card-list"></div>
       </div>
     </section>
@@ -297,20 +341,34 @@
           <label>Port
             <input id="eng-port" type="number" min="1" max="65535" required>
           </label>
-          <label>Context tokens
-            <input id="eng-context" type="number" min="256" max="32768" step="256" required>
-          </label>
           <label>Threads (optional)
             <input id="eng-threads" type="number" min="1" max="256" placeholder="Automatic">
           </label>
-          <label>GPU device (optional)
-            <input id="eng-gpu" type="text" placeholder="Empty = CPU · e.g. Vulkan0" spellcheck="false" autocomplete="off">
-          </label>
+          <fieldset class="engine-options">
+            <legend>Engine options</legend>
+            <label>Context size (tokens)
+              <input id="eng-context" type="number" min="256" max="32768" step="256" required>
+            </label>
+            <label>KV cache type
+              <select id="eng-kv-cache">
+                <option value="f16">f16</option>
+                <option value="q8_0">q8_0</option>
+                <option value="q4_0">q4_0</option>
+              </select>
+            </label>
+            <label>GPU layers (empty = Auto, 0 = CPU)
+              <input id="eng-gpu-layers" type="number" min="0" max="999" placeholder="Auto (all layers)">
+            </label>
+            <label>GPU device (optional)
+              <input id="eng-gpu" type="text" placeholder="Empty = automatic · e.g. Vulkan0" spellcheck="false" autocomplete="off">
+            </label>
+            <p class="hint">Saved in Jarvis's settings file and applied when llama.cpp starts: <code>--ctx-size</code>, <code>--cache-type-k</code> / <code>--cache-type-v</code>, and <code>--n-gpu-layers</code>. Auto offloads all layers (<code>99</code>); <code>0</code> runs on the CPU with <code>--device none --n-gpu-layers 0 --no-op-offload</code>. Strata and Magnitude do not support these options from Jarvis.</p>
+          </fieldset>
           <div class="form-actions">
             <button class="btn primary" type="submit">Save engine settings</button>
           </div>
         </form>
-        <p class="hint">The headless engine starts with the <strong>main brain</strong> model file found in your models folder or imports. GPU device names come from <code>llama-server --list-devices</code>; leave it empty to run on the processor.</p>
+        <p class="hint">The headless engine starts with the <strong>main brain</strong> model file and quant found in your models folder or imports. GPU device names come from <code>llama-server --list-devices</code>.</p>
       </div>
       <div class="card">
         <div class="row-between">
@@ -394,22 +452,36 @@
       </div>
     </div>
 
-    <div id="setup-picker">
-      <h4 class="setup-step-title">Pick your main brain</h4>
-      <div id="setup-models" class="card-list"></div>
-      <p class="hint" id="setup-picker-note">LFM 3 1.7B is the small default for most PCs. Gemma 4 12B is the bigger brain and needs much more memory. You can change this later in Brain.</p>
+    <div id="setup-engine-step" class="setup-picker">
+      <h4 class="setup-step-title">1. Pick an engine</h4>
+      <div id="setup-engines" class="card-list"></div>
+      <p class="hint">Each engine shows the real download size for this PC from its latest GitHub release. You can change it later in Engines.</p>
       <div id="setup-error" class="alert" hidden></div>
+    </div>
+
+    <div id="setup-model-step" class="setup-picker" hidden>
+      <h4 class="setup-step-title">2. Pick a model</h4>
+      <div id="setup-models" class="card-list"></div>
+      <p class="hint">LFM 3 1.7B is the small default for most PCs. Gemma 4 12B is the bigger brain and needs much more memory. You can change this later in Brain.</p>
+      <div id="setup-model-error" class="alert" hidden></div>
+    </div>
+
+    <div id="setup-quant-step" class="setup-picker" hidden>
+      <h4 class="setup-step-title">3. Pick a quant for <span id="setup-quant-model"></span></h4>
+      <div id="setup-quants" class="card-list"></div>
+      <p class="hint">The quant is the exact GGUF file Jarvis downloads. Size is the real file size; RAM and VRAM are rough minimums for that file with a small context.</p>
+      <div id="setup-quant-error" class="alert" hidden></div>
     </div>
 
     <div id="setup-progress" hidden>
       <p id="setup-progress-note" class="hint"></p>
       <div class="setup-step">
-        <div class="row-between"><strong>1. Engine (llama.cpp)</strong><span class="pill" id="setup-engine-pill">Waiting</span></div>
+        <div class="row-between"><strong id="setup-engine-title">1. Engine</strong><span class="pill" id="setup-engine-pill">Waiting</span></div>
         <p class="hint" id="setup-engine-note"></p>
         <div class="progress"><div class="bar" id="setup-engine-bar"></div></div>
       </div>
       <div class="setup-step">
-        <div class="row-between"><strong>2. Brain model</strong><span class="pill" id="setup-model-pill">Waiting</span></div>
+        <div class="row-between"><strong id="setup-model-title">2. Model and quant</strong><span class="pill" id="setup-model-pill">Waiting</span></div>
         <p class="hint" id="setup-model-note"></p>
         <div class="progress"><div class="bar" id="setup-model-bar"></div></div>
       </div>
@@ -425,6 +497,7 @@
   </div>
   <div class="dialog-actions" id="setup-actions">
     <button id="setup-skip" class="btn ghost" type="button">Skip setup</button>
+    <button id="setup-back" class="btn ghost" type="button" hidden>Back</button>
     <button id="setup-cancel" class="btn ghost" type="button" hidden>Cancel setup</button>
     <button id="setup-next" class="btn primary" type="button">Continue</button>
     <button id="setup-close" class="btn ghost" type="button" hidden>Close</button>

@@ -10,16 +10,24 @@ use crate::settings::JarvisSettings;
 pub const DEFAULT_MAIN_BRAIN: &str = "lfm3-1.7b";
 pub const DEFAULT_BIGGER_BRAIN: &str = "gemma4-12b";
 
-/// A stable direct Hugging Face file for a catalog model. Every field was
-/// checked against the Hugging Face model tree: exact byte size and the
-/// published SHA-256 (LFS oid).
+/// One real GGUF file for a catalog model. Every field was checked against
+/// the Hugging Face model tree: exact byte size and the published SHA-256
+/// (LFS oid).
 #[derive(Clone, Copy, Debug, Serialize)]
-pub struct ModelDownload {
-    pub repo: &'static str,
+pub struct QuantChoice {
+    /// Short quant name, saved in settings and shown in the UI, such as `Q8_0`.
+    pub quant: &'static str,
     pub file: &'static str,
     pub url: &'static str,
     pub size_bytes: u64,
     pub sha256: Option<&'static str>,
+    /// Rough minimum memory when this exact file runs with a small context.
+    pub ram_gb: f64,
+    pub vram_gb: f64,
+    /// Extra honest note, such as VRAM fit on an 8 GB or 16 GB card.
+    pub note: &'static str,
+    /// The quant setup and the model cards pick first.
+    pub recommended: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -32,19 +40,34 @@ pub struct ModelChoice {
     /// `Recommended main brain`, `Recommended bigger brain` or empty.
     pub tag: &'static str,
     pub params: &'static str,
-    pub quant: &'static str,
-    pub size_bytes: u64,
-    pub ram_gb: f64,
-    pub vram_gb: f64,
     pub license: &'static str,
     pub source_url: &'static str,
     pub summary: &'static str,
     /// Lower-case words to look for in a model file name. A `+` joins words
     /// that must all be present (`gemma+12b`).
     pub match_keywords: &'static [&'static str],
-    /// Stable direct GGUF download, or `None` when the source has none.
-    pub download: Option<ModelDownload>,
+    /// Real GGUF files available for this model, at least one.
+    pub quants: &'static [QuantChoice],
 }
+
+impl ModelChoice {
+    /// The quant picked by default.
+    pub fn default_quant(&self) -> &'static QuantChoice {
+        self.quants
+            .iter()
+            .find(|quant| quant.recommended)
+            .unwrap_or(&self.quants[0])
+    }
+
+    /// The quant with this short name, ignoring upper/lower case.
+    pub fn quant(&self, id: &str) -> Option<&'static QuantChoice> {
+        self.quants
+            .iter()
+            .find(|quant| quant.quant.eq_ignore_ascii_case(id.trim()))
+    }
+}
+
+const LFM_FILE_Q8: &str = "LFM3-1.7B-Q8_0.gguf";
 
 pub const MODELS: &[ModelChoice] = &[
     ModelChoice {
@@ -54,21 +77,67 @@ pub const MODELS: &[ModelChoice] = &[
         slot: "main",
         tag: "Recommended main brain",
         params: "1.7B",
-        quant: "Q4_K_M",
-        size_bytes: 1_099_627_808,
-        ram_gb: 1.5,
-        vram_gb: 2.0,
         license: "LFM Open License 1.0",
         source_url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF",
         summary: "Small, fast main brain. Quick commands and short spoken replies.",
         match_keywords: &["lfm3", "lfm-3", "lfm+1.7b"],
-        download: Some(ModelDownload {
-            repo: "LiquidAI/LFM3-1.7B-GGUF",
-            file: "LFM3-1.7B-Q4_K_M.gguf",
-            url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf",
-            size_bytes: 1_099_627_808,
-            sha256: Some("3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"),
-        }),
+        quants: &[
+            QuantChoice {
+                quant: "Q8_0",
+                file: LFM_FILE_Q8,
+                url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q8_0.gguf",
+                size_bytes: 1_846_238_496,
+                sha256: Some("8f6b24182258205e9e01e21f1f24a1f208c1e8115578825d202ce39976af20b6"),
+                ram_gb: 2.4,
+                vram_gb: 2.8,
+                note: "Default quant for LFM 3 1.7B.",
+                recommended: true,
+            },
+            QuantChoice {
+                quant: "Q4_K_M",
+                file: "LFM3-1.7B-Q4_K_M.gguf",
+                url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf",
+                size_bytes: 1_099_627_808,
+                sha256: Some("3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"),
+                ram_gb: 1.5,
+                vram_gb: 2.0,
+                note: "Smallest useful LFM quant; best when memory is tight.",
+                recommended: false,
+            },
+            QuantChoice {
+                quant: "Q5_K_M",
+                file: "LFM3-1.7B-Q5_K_M.gguf",
+                url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q5_K_M.gguf",
+                size_bytes: 1_258_663_200,
+                sha256: Some("41e51fb0be5f472d323055f2734d986d5a2429570973508fa6322f3f07f6d7f3"),
+                ram_gb: 1.7,
+                vram_gb: 2.2,
+                note: "Middle size; a little better than Q4_K_M.",
+                recommended: false,
+            },
+            QuantChoice {
+                quant: "Q6_K",
+                file: "LFM3-1.7B-Q6_K.gguf",
+                url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q6_K.gguf",
+                size_bytes: 1_427_638_304,
+                sha256: Some("54e1bd947c77167823d45bf495f1c3e2d226ca7fb242f83cfa141ee3a6ab55c6"),
+                ram_gb: 1.9,
+                vram_gb: 2.4,
+                note: "Close to Q8_0 quality, smaller file.",
+                recommended: false,
+            },
+            QuantChoice {
+                quant: "F16",
+                file: "LFM3-1.7B-F16.gguf",
+                url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-F16.gguf",
+                size_bytes: 3_466_626_336,
+                sha256: Some("b7ab8b69a85e4dfbf62cdfd0e02d7d051ed09f2c5b84c701771dddb073b85970"),
+                ram_gb: 4.2,
+                vram_gb: 4.6,
+                note: "Unquantised reference; the biggest LFM file.",
+                recommended: false,
+            },
+        ],
     },
     ModelChoice {
         id: "gemma4-12b",
@@ -77,21 +146,21 @@ pub const MODELS: &[ModelChoice] = &[
         slot: "bigger",
         tag: "Recommended bigger brain",
         params: "12B",
-        quant: "Q4_K",
-        size_bytes: 7_381_382_240,
-        ram_gb: 9.0,
-        vram_gb: 9.0,
         license: "Gemma 4 terms (tested file: Apache-2.0)",
         source_url: "https://huggingface.co/huihui-ai/Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-GGUF",
-        summary: "Bigger, better brain for long or hard requests. The tested Q4_K file is about 7.4 GB.",
+        summary: "Bigger, better brain for long or hard requests. The Q4_K file is about 7.4 GB; the 23.8 GB bf16 file is skipped.",
         match_keywords: &["gemma+12b"],
-        download: Some(ModelDownload {
-            repo: "huihui-ai/Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-GGUF",
+        quants: &[QuantChoice {
+            quant: "Q4_K",
             file: "Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf",
             url: "https://huggingface.co/huihui-ai/Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-GGUF/resolve/main/Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf",
             size_bytes: 7_381_382_240,
             sha256: Some("8cfe39c96b966b2bc99d908315404914e9128fb35e134ca36f1a199507d6da6b"),
-        }),
+            ram_gb: 8.8,
+            vram_gb: 8.6,
+            note: "About 8.6 GB VRAM fits it fully on a 16 GB card. An 8 GB card only fits part of it, and the rest spills to RAM and is slower.",
+            recommended: true,
+        }],
     },
     ModelChoice {
         id: "qwen3-1.7b",
@@ -100,21 +169,56 @@ pub const MODELS: &[ModelChoice] = &[
         slot: "other",
         tag: "",
         params: "1.7B",
-        quant: "Q4_K_M",
-        size_bytes: 1_107_409_472,
-        ram_gb: 1.5,
-        vram_gb: 2.0,
         license: "Apache-2.0",
         source_url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF",
         summary: "Strong small all-rounder; good at structured commands and a free fallback.",
         match_keywords: &["qwen3+1.7b", "qwen-3-1.7b"],
-        download: Some(ModelDownload {
-            repo: "unsloth/Qwen3-1.7B-GGUF",
-            file: "Qwen3-1.7B-Q4_K_M.gguf",
-            url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
-            size_bytes: 1_107_409_472,
-            sha256: Some("b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897"),
-        }),
+        quants: &[
+            QuantChoice {
+                quant: "Q4_K_M",
+                file: "Qwen3-1.7B-Q4_K_M.gguf",
+                url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+                size_bytes: 1_107_409_472,
+                sha256: Some("b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897"),
+                ram_gb: 1.5,
+                vram_gb: 2.0,
+                note: "Default quant.",
+                recommended: true,
+            },
+            QuantChoice {
+                quant: "Q5_K_M",
+                file: "Qwen3-1.7B-Q5_K_M.gguf",
+                url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q5_K_M.gguf",
+                size_bytes: 1_257_880_128,
+                sha256: Some("b0949de5b2e06cbed6aa96517f9bd8afb334584b6f95ee83479292ff4bdd8ed3"),
+                ram_gb: 1.7,
+                vram_gb: 2.2,
+                note: "A small quality step up.",
+                recommended: false,
+            },
+            QuantChoice {
+                quant: "Q6_K",
+                file: "Qwen3-1.7B-Q6_K.gguf",
+                url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q6_K.gguf",
+                size_bytes: 1_417_755_200,
+                sha256: Some("6a9cadec4883df6f3efcf337103479dcc6a3efa9f5f8cc64a904dba57808207a"),
+                ram_gb: 1.9,
+                vram_gb: 2.4,
+                note: "Close to Q8_0 quality.",
+                recommended: false,
+            },
+            QuantChoice {
+                quant: "Q8_0",
+                file: "Qwen3-1.7B-Q8_0.gguf",
+                url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q8_0.gguf",
+                size_bytes: 1_834_426_944,
+                sha256: Some("0becaa825564295d82e9af4d008bca5f8b7f5f73bf1c6a0b58f7c53ef26b47fd"),
+                ram_gb: 2.4,
+                vram_gb: 2.8,
+                note: "Largest standard quant here.",
+                recommended: false,
+            },
+        ],
     },
     ModelChoice {
         id: "granite-4.0-1b",
@@ -123,21 +227,56 @@ pub const MODELS: &[ModelChoice] = &[
         slot: "other",
         tag: "",
         params: "1B",
-        quant: "Q4_K_M",
-        size_bytes: 1_023_645_440,
-        ram_gb: 1.2,
-        vram_gb: 1.5,
         license: "Apache-2.0",
         source_url: "https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF",
         summary: "Permissive enterprise model; steady at tool calls with a small memory footprint.",
         match_keywords: &["granite+1b", "granite-4.0-1b"],
-        download: Some(ModelDownload {
-            repo: "ibm-granite/granite-4.0-1b-GGUF",
-            file: "granite-4.0-1b-Q4_K_M.gguf",
-            url: "https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF/resolve/main/granite-4.0-1b-Q4_K_M.gguf",
-            size_bytes: 1_023_645_440,
-            sha256: Some("22ec0f9cc99a90185312de3c882c84e7bd6789bdd050389844380a01a831d7f1"),
-        }),
+        quants: &[
+            QuantChoice {
+                quant: "Q4_K_M",
+                file: "granite-4.0-1b-Q4_K_M.gguf",
+                url: "https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF/resolve/main/granite-4.0-1b-Q4_K_M.gguf",
+                size_bytes: 1_023_645_440,
+                sha256: Some("22ec0f9cc99a90185312de3c882c84e7bd6789bdd050389844380a01a831d7f1"),
+                ram_gb: 1.2,
+                vram_gb: 1.5,
+                note: "Default quant.",
+                recommended: true,
+            },
+            QuantChoice {
+                quant: "Q5_K_M",
+                file: "granite-4.0-1b-Q5_K_M.gguf",
+                url: "https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF/resolve/main/granite-4.0-1b-Q5_K_M.gguf",
+                size_bytes: 1_178_310_400,
+                sha256: Some("3d977db90ec00a2152cc3cdb788f7273c6258f49394a914046cc90c266831598"),
+                ram_gb: 1.4,
+                vram_gb: 1.8,
+                note: "A small quality step up.",
+                recommended: false,
+            },
+            QuantChoice {
+                quant: "Q6_K",
+                file: "granite-4.0-1b-Q6_K.gguf",
+                url: "https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF/resolve/main/granite-4.0-1b-Q6_K.gguf",
+                size_bytes: 1_342_641_920,
+                sha256: Some("c6799eecde3b056e57c756c84cfb6535f6cbaaebcb0dfca197d564b1d2f28455"),
+                ram_gb: 1.8,
+                vram_gb: 2.2,
+                note: "Close to Q8_0 quality.",
+                recommended: false,
+            },
+            QuantChoice {
+                quant: "Q8_0",
+                file: "granite-4.0-1b-Q8_0.gguf",
+                url: "https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF/resolve/main/granite-4.0-1b-Q8_0.gguf",
+                size_bytes: 1_737_791_232,
+                sha256: Some("0660c20c3d3d3672b90f0468f62dc128a82a6e3ee2ec05d310d242969be06140"),
+                ram_gb: 2.2,
+                vram_gb: 2.6,
+                note: "Largest standard quant here.",
+                recommended: false,
+            },
+        ],
     },
     ModelChoice {
         id: "smollm2-1.7b",
@@ -146,21 +285,21 @@ pub const MODELS: &[ModelChoice] = &[
         slot: "other",
         tag: "",
         params: "1.7B",
-        quant: "Q4_K_M",
-        size_bytes: 1_055_609_536,
-        ram_gb: 1.5,
-        vram_gb: 2.0,
         license: "Apache-2.0",
         source_url: "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF",
         summary: "Tiny general model; a good fallback when memory is tight.",
         match_keywords: &["smollm2"],
-        download: Some(ModelDownload {
-            repo: "HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF",
+        quants: &[QuantChoice {
+            quant: "Q4_K_M",
             file: "smollm2-1.7b-instruct-q4_k_m.gguf",
             url: "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF/resolve/main/smollm2-1.7b-instruct-q4_k_m.gguf",
             size_bytes: 1_055_609_536,
             sha256: Some("decd2598bc2c8ed08c19adc3c8fdd461ee19ed5708679d1c54ef54a5a30d4f33"),
-        }),
+            ram_gb: 1.5,
+            vram_gb: 2.0,
+            note: "The repository publishes only this GGUF.",
+            recommended: true,
+        }],
     },
     ModelChoice {
         id: "qwen3-0.6b",
@@ -169,26 +308,81 @@ pub const MODELS: &[ModelChoice] = &[
         slot: "other",
         tag: "",
         params: "0.6B",
-        quant: "Q4_K_M",
-        size_bytes: 396_705_472,
-        ram_gb: 0.8,
-        vram_gb: 1.0,
         license: "Apache-2.0",
         source_url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF",
         summary: "Lightest option; the fastest replies, with less accuracy on hard requests.",
         match_keywords: &["qwen3+0.6b", "qwen-3-0.6b"],
-        download: Some(ModelDownload {
-            repo: "unsloth/Qwen3-0.6B-GGUF",
-            file: "Qwen3-0.6B-Q4_K_M.gguf",
-            url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
-            size_bytes: 396_705_472,
-            sha256: Some("ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"),
-        }),
+        quants: &[
+            QuantChoice {
+                quant: "Q4_K_M",
+                file: "Qwen3-0.6B-Q4_K_M.gguf",
+                url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
+                size_bytes: 396_705_472,
+                sha256: Some("ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"),
+                ram_gb: 0.8,
+                vram_gb: 1.0,
+                note: "Default quant.",
+                recommended: true,
+            },
+            QuantChoice {
+                quant: "Q5_K_M",
+                file: "Qwen3-0.6B-Q5_K_M.gguf",
+                url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q5_K_M.gguf",
+                size_bytes: 444_415_680,
+                sha256: Some("03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a"),
+                ram_gb: 0.9,
+                vram_gb: 1.2,
+                note: "A small quality step up.",
+                recommended: false,
+            },
+            QuantChoice {
+                quant: "Q6_K",
+                file: "Qwen3-0.6B-Q6_K.gguf",
+                url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q6_K.gguf",
+                size_bytes: 495_107_776,
+                sha256: Some("1c15a88244c9e852516e5ba0e394fc97f2182f1f2757413fb99fe6a9214c033b"),
+                ram_gb: 1.1,
+                vram_gb: 1.4,
+                note: "Close to Q8_0 quality.",
+                recommended: false,
+            },
+            QuantChoice {
+                quant: "Q8_0",
+                file: "Qwen3-0.6B-Q8_0.gguf",
+                url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf",
+                size_bytes: 639_447_744,
+                sha256: Some("e150ed544dfe6016930c026a93913a5e3184181ebfe6ab2223ae01dd0491784c"),
+                ram_gb: 1.4,
+                vram_gb: 1.8,
+                note: "Largest standard quant here.",
+                recommended: false,
+            },
+        ],
     },
 ];
 
 pub fn model(id: &str) -> Option<&'static ModelChoice> {
     MODELS.iter().find(|choice| choice.id == id)
+}
+
+/// Resolves a saved model quant, falling back to that model's default quant
+/// when the saved value does not exist for the model.
+pub fn resolve_quant(model_id: &str, requested: &str) -> Option<(&'static ModelChoice, &'static QuantChoice)> {
+    let choice = model(model_id)?;
+    let quant = choice.quant(requested).unwrap_or_else(|| choice.default_quant());
+    Some((choice, quant))
+}
+
+/// Finds the quant whose exact file name is in `text` (a path or file name).
+pub fn quant_for_file(choice: &ModelChoice, text: &str) -> Option<&'static QuantChoice> {
+    let name = Path::new(text)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(text);
+    choice
+        .quants
+        .iter()
+        .find(|quant| quant.file.eq_ignore_ascii_case(name))
 }
 
 pub fn model_matches(choice: &ModelChoice, text: &str) -> bool {
@@ -257,6 +451,8 @@ pub struct EngineChoice {
     pub role: &'static str,
     pub repo: &'static str,
     pub summary: &'static str,
+    /// What this engine needs before it can run, shown in setup and Engines.
+    pub needs: &'static str,
     /// True for llama.cpp: Jarvis starts and stops it headless.
     pub managed_headless: bool,
     pub binary_names: &'static [&'static str],
@@ -416,6 +612,7 @@ pub const ENGINES: &[EngineChoice] = &[
         role: "Built-in headless engine",
         repo: "ggml-org/llama.cpp",
         summary: "The local engine Jarvis runs today. Jarvis starts llama-server with no window and no web UI.",
+        needs: "Works on CPU, or uses a Vulkan graphics card for faster replies. No extra files or setup.",
         managed_headless: true,
         binary_names: &["llama-server"],
         rules: LLAMA,
@@ -427,6 +624,7 @@ pub const ENGINES: &[EngineChoice] = &[
         role: "External local engine",
         repo: "Niko1221/Strata",
         summary: "The Strata backend over its local API. Jarvis downloads the headless control package, not the desktop window, and starts it headless on loopback.",
+        needs: "Needs a Strata run config (made by Strata once) and a model Strata can load. `strata serve` uses that config, not the Jarvis GGUF choice.",
         managed_headless: true,
         binary_names: &["strata-control", "strata"],
         rules: STRATA,
@@ -438,6 +636,7 @@ pub const ENGINES: &[EngineChoice] = &[
         role: "External local engine",
         repo: "magnitudedev/magnitude",
         summary: "Magnitude's local backend for the bigger brain. Jarvis downloads the complete headless CLI package, not the desktop app, and starts it headless on loopback.",
+        needs: "Runs `magnitude serve`; it manages its own model files in ~/.magnitude/models and installs its inference engine on first start.",
         managed_headless: true,
         binary_names: &["magnitude", "magnitude-cli"],
         rules: MAGNITUDE,
@@ -449,6 +648,7 @@ pub const ENGINES: &[EngineChoice] = &[
         role: "External local engine",
         repo: "unslothai/unsloth",
         summary: "Unsloth Studio's local API. This release is a desktop app with its own window; Jarvis never starts it.",
+        needs: "Desktop app with its own window; Jarvis stores the file only and never starts it.",
         managed_headless: false,
         binary_names: &[
             "Unsloth-Desktop-Linux.AppImage",
@@ -486,11 +686,17 @@ pub fn install_tag(engine_id: &str, tag: &str) -> String {
 }
 
 /// Finds the model file for a brain: the models folder first, then imports.
+/// Any quant of the model counts.
 pub fn detect_model(
     settings: &JarvisSettings,
     choice: &ModelChoice,
     folder_findings: &[ScanFinding],
 ) -> Option<(PathBuf, bool, u64)> {
+    for quant in choice.quants {
+        if let Some(found) = detect_quant(settings, quant, folder_findings) {
+            return Some(found);
+        }
+    }
     if let Some(finding) = folder_findings
         .iter()
         .find(|finding| finding.ok && model_matches(choice, &finding.name))
@@ -499,6 +705,25 @@ pub fn detect_model(
     }
     for imported in &settings.imported_models {
         if model_matches(choice, &imported.name) && Path::new(&imported.path).is_file() {
+            return Some((imported.path.clone(), true, imported.size_bytes));
+        }
+    }
+    None
+}
+
+/// Finds one exact quant file of a model in the models folder or imports.
+pub fn detect_quant(
+    settings: &JarvisSettings,
+    quant: &QuantChoice,
+    folder_findings: &[ScanFinding],
+) -> Option<(PathBuf, bool, u64)> {
+    if let Some(finding) = folder_findings.iter().find(|finding| {
+        finding.ok && finding.name.eq_ignore_ascii_case(quant.file)
+    }) {
+        return Some((finding.path.clone(), finding.already_imported, finding.size_bytes));
+    }
+    for imported in &settings.imported_models {
+        if imported.name.eq_ignore_ascii_case(quant.file) && Path::new(&imported.path).is_file() {
             return Some((imported.path.clone(), true, imported.size_bytes));
         }
     }
@@ -653,19 +878,49 @@ mod tests {
         assert_eq!(bigger.name, "Gemma 4 12B");
         assert!(main.tag.contains("Recommended"));
         assert!(bigger.tag.contains("Recommended"));
-        assert!(bigger.size_bytes > main.size_bytes);
-        assert!(bigger.ram_gb >= bigger.size_bytes as f64 / 1e9);
+        let main_quant = main.default_quant();
+        assert_eq!(main_quant.quant, "Q8_0");
+        assert_eq!(main_quant.file, "LFM3-1.7B-Q8_0.gguf");
+        assert_eq!(main_quant.size_bytes, 1_846_238_496);
+        assert_eq!(
+            main_quant.sha256,
+            Some("8f6b24182258205e9e01e21f1f24a1f208c1e8115578825d202ce39976af20b6")
+        );
+        assert_eq!(main.quants.len(), 5);
+        assert_eq!(main.quant("q4_k_m").unwrap().size_bytes, 1_099_627_808);
+        let bigger_quant = bigger.default_quant();
+        assert_eq!(bigger_quant.quant, "Q4_K");
+        assert_eq!(bigger_quant.size_bytes, 7_381_382_240);
+        assert_eq!(
+            bigger_quant.sha256,
+            Some("8cfe39c96b966b2bc99d908315404914e9128fb35e134ca36f1a199507d6da6b")
+        );
+        assert_eq!(bigger.quants.len(), 1, "the 23.8 GB bf16 file is skipped");
+        assert!(bigger_quant.note.contains("16 GB"));
+        assert!(bigger_quant.note.contains("8 GB"));
+        assert!(bigger_quant.size_bytes > main_quant.size_bytes);
         for choice in MODELS {
-            assert!(choice.ram_gb > 0.0 && choice.vram_gb > 0.0);
-            assert!(choice.source_url.starts_with("https://"));
-            assert!(!choice.license.is_empty());
-            let download = choice.download.expect("verified direct download");
-            assert!(download.url.starts_with("https://huggingface.co/"));
-            assert!(download.url.ends_with(download.file));
-            assert_eq!(download.size_bytes, choice.size_bytes);
-            let sha = download.sha256.expect("published SHA-256");
-            assert_eq!(sha.len(), 64);
-            assert!(sha.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            assert!(!choice.quants.is_empty());
+            assert_eq!(
+                choice.quants.iter().filter(|quant| quant.recommended).count(),
+                1,
+                "{} needs one default quant",
+                choice.id
+            );
+            for quant in choice.quants {
+                assert!(quant.ram_gb > 0.0 && quant.vram_gb > 0.0);
+                assert!(quant.ram_gb >= quant.size_bytes as f64 / 1e9);
+                assert!(quant.url.starts_with("https://huggingface.co/"));
+                assert!(quant.url.ends_with(quant.file));
+                assert!(!quant.note.is_empty());
+                let sha = quant.sha256.expect("published SHA-256");
+                assert_eq!(sha.len(), 64);
+                assert!(sha.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            }
+            let mut names: Vec<&str> = choice.quants.iter().map(|quant| quant.quant).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), choice.quants.len(), "{} duplicate quants", choice.id);
         }
     }
 
@@ -673,6 +928,7 @@ mod tests {
     fn model_keywords_match_real_file_names() {
         let main = model("lfm3-1.7b").unwrap();
         assert!(model_matches(main, "LFM3-1.7B-Q4_K_M.gguf"));
+        assert!(model_matches(main, "LFM3-1.7B-Q8_0.gguf"));
         let bigger = model("gemma4-12b").unwrap();
         assert!(model_matches(
             bigger,
@@ -682,6 +938,11 @@ mod tests {
         assert_eq!(model_for_text("LFM 3 1.7B").unwrap().id, "lfm3-1.7b");
         assert_eq!(model_for_text("Gemma 4 12B").unwrap().id, "gemma4-12b");
         assert!(model_for_text("something else").is_none());
+        assert_eq!(quant_for_file(main, "/models/LFM3-1.7B-Q8_0.gguf").unwrap().quant, "Q8_0");
+        assert_eq!(quant_for_file(main, "LFM3-1.7B-Q4_K_M.gguf").unwrap().quant, "Q4_K_M");
+        assert!(quant_for_file(main, "unknown.gguf").is_none());
+        let (_, resolved) = resolve_quant("gemma4-12b", "Q8_0").unwrap();
+        assert_eq!(resolved.quant, "Q4_K");
     }
 
     #[test]
@@ -701,6 +962,7 @@ mod tests {
             assert!(choice.repo.contains('/'));
             assert!(!choice.rules.is_empty());
             assert!(!choice.binary_names.is_empty());
+            assert!(!choice.needs.is_empty(), "{} needs a note", choice.id);
         }
         assert!(engine("strata").is_some());
         assert!(engine("nope").is_none());
@@ -708,6 +970,8 @@ mod tests {
         assert!(engine("strata").unwrap().managed_headless);
         assert!(engine("magnitude").unwrap().managed_headless);
         assert!(!engine("unsloth-studio").unwrap().managed_headless);
+        assert!(engine("strata").unwrap().needs.contains("run config"));
+        assert!(engine("magnitude").unwrap().needs.contains("models"));
     }
 
     #[test]

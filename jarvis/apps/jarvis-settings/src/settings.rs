@@ -36,6 +36,19 @@ const LEGACY_KEYS: &[&str] = &[
 
 pub const DEFAULT_VRAM_WARN_PERCENT: u8 = 90;
 pub const DEFAULT_CONTEXT_WARN_PERCENT: u8 = 85;
+pub const DEFAULT_KV_CACHE_TYPE: &str = "f16";
+pub const KV_CACHE_TYPES: &[&str] = &["f16", "q8_0", "q4_0"];
+pub const DEFAULT_MAIN_QUANT: &str = "Q8_0";
+pub const DEFAULT_ACTIVE_ENGINE: &str = "llama.cpp";
+pub const PET_SIZE_MIN: u8 = 1;
+pub const PET_SIZE_MAX: u8 = 3;
+pub const PET_SIZE_DEFAULT: u8 = 2;
+
+/// Validates a llama.cpp KV cache type. Strata and Magnitude do not take
+/// their KV cache mode from Jarvis's engine options.
+pub fn valid_kv_cache_type(value: &str) -> bool {
+    KV_CACHE_TYPES.contains(&value)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -43,10 +56,15 @@ pub struct HeadlessConfig {
     pub port: u16,
     pub context_tokens: u32,
     pub threads: Option<usize>,
-    /// A name from `llama-server --list-devices`, such as `Vulkan0`. `None` runs on the CPU.
+    /// A name from `llama-server --list-devices`, such as `Vulkan0`. `None` lets
+    /// llama.cpp choose the device itself.
     pub gpu_device: Option<String>,
     /// Explicit model override for the headless engine. `None` uses the main brain's file.
     pub model_path: Option<PathBuf>,
+    /// KV cache type passed as `--cache-type-k` and `--cache-type-v`.
+    pub kv_cache_type: String,
+    /// `None` is Auto (offload all layers), `Some(0)` is CPU only, `Some(n)` offloads n layers.
+    pub gpu_layers: Option<u32>,
 }
 
 impl Default for HeadlessConfig {
@@ -57,6 +75,53 @@ impl Default for HeadlessConfig {
             threads: None,
             gpu_device: None,
             model_path: None,
+            kv_cache_type: DEFAULT_KV_CACHE_TYPE.to_string(),
+            gpu_layers: None,
+        }
+    }
+}
+
+/// The pixel pet that sits with the wake pill and, on Windows, in the tray.
+/// `enabled = false` hides it without turning the pill off.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PetConfig {
+    pub enabled: bool,
+    /// A built-in pet id such as `sunset`, or `none`.
+    pub pet: String,
+    /// Pet pixel size: 1 = small (16 DIP), 2 = medium (32 DIP), 3 = large (48 DIP).
+    pub size: u8,
+}
+
+impl Default for PetConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pet: design_tokens::pets::DEFAULT.to_string(),
+            size: PET_SIZE_DEFAULT,
+        }
+    }
+}
+
+impl PetConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(PET_SIZE_MIN..=PET_SIZE_MAX).contains(&self.size) {
+            return Err(format!(
+                "Pet size must be {PET_SIZE_MIN} (small), {PET_SIZE_DEFAULT} (medium) or {PET_SIZE_MAX} (large)."
+            ));
+        }
+        if self.pet != design_tokens::pets::NONE && design_tokens::pets::find(&self.pet).is_none() {
+            return Err(format!("Unknown pet: {}", self.pet));
+        }
+        Ok(())
+    }
+
+    /// The pet id that the pill reads: `none` when the pet is off.
+    pub fn companion(&self) -> String {
+        if !self.enabled {
+            design_tokens::pets::NONE.to_string()
+        } else {
+            self.pet.clone()
         }
     }
 }
@@ -186,6 +251,14 @@ fn default_bigger_brain() -> String {
     crate::catalog::DEFAULT_BIGGER_BRAIN.to_string()
 }
 
+fn default_main_quant() -> String {
+    DEFAULT_MAIN_QUANT.to_string()
+}
+
+fn default_active_engine() -> String {
+    DEFAULT_ACTIVE_ENGINE.to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JarvisSettings {
     #[serde(default = "default_version")]
@@ -194,6 +267,12 @@ pub struct JarvisSettings {
     pub main_brain: String,
     #[serde(default = "default_bigger_brain")]
     pub bigger_brain: String,
+    /// Quant of the main brain picked in setup or Brain, such as `Q8_0`.
+    #[serde(default = "default_main_quant")]
+    pub main_quant: String,
+    /// Engine picked in setup: `llama.cpp`, `strata` or `magnitude`.
+    #[serde(default = "default_active_engine")]
+    pub active_engine: String,
     #[serde(default)]
     pub models_dir: PathBuf,
     #[serde(default)]
@@ -210,6 +289,8 @@ pub struct JarvisSettings {
     pub setup: SetupConfig,
     #[serde(default)]
     pub startup: StartupConfig,
+    #[serde(default)]
+    pub pet: PetConfig,
     #[serde(default)]
     pub imported_models: Vec<crate::scanner::ImportedModel>,
     /// Explicit `llama-server` path. `None` finds the engine in the models folder or PATH.
@@ -314,6 +395,8 @@ impl JarvisSettings {
             version: SETTINGS_VERSION,
             main_brain: crate::catalog::DEFAULT_MAIN_BRAIN.to_string(),
             bigger_brain: crate::catalog::DEFAULT_BIGGER_BRAIN.to_string(),
+            main_quant: DEFAULT_MAIN_QUANT.to_string(),
+            active_engine: DEFAULT_ACTIVE_ENGINE.to_string(),
             models_dir,
             engine: HeadlessConfig::default(),
             strata: StrataConfig::default(),
@@ -322,6 +405,7 @@ impl JarvisSettings {
             echo: EchoConfig::default(),
             setup: SetupConfig::default(),
             startup: StartupConfig::default(),
+            pet: PetConfig::default(),
             imported_models: Vec::new(),
             llama_server_path: None,
             legacy_lyfeos: BTreeMap::new(),
@@ -494,6 +578,15 @@ fn plain_value(value: &SettingValue) -> Value {
 }
 
 fn import_legacy_values(settings: &mut JarvisSettings, values: BTreeMap<String, Value>) {
+    // Keep an old LyfeOS pet choice when it names a built-in pet or none.
+    if let Some(companion) = values.get("jarvis.pill.companion").and_then(Value::as_str) {
+        if companion == design_tokens::pets::NONE {
+            settings.pet.enabled = false;
+        } else if design_tokens::pets::find(companion).is_some() {
+            settings.pet.pet = companion.to_string();
+            settings.pet.enabled = true;
+        }
+    }
     // Use the old model names to keep the owner's brain choices when they match
     // a catalogue entry.
     for (key, slot) in [("echo.model", 0), ("echo.big_model", 1)] {

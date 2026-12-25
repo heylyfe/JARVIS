@@ -31,6 +31,10 @@ pub struct StartRequest {
     pub threads: Option<usize>,
     /// A name from `llama-server --list-devices`, such as `Vulkan0`.
     pub gpu_device: Option<String>,
+    /// KV cache type for `--cache-type-k` and `--cache-type-v`.
+    pub kv_cache_type: String,
+    /// `None` is Auto (all layers), `Some(0)` is CPU only, `Some(n)` is n layers.
+    pub gpu_layers: Option<u32>,
 }
 
 impl StartRequest {
@@ -52,6 +56,8 @@ impl StartRequest {
             context_tokens,
             threads,
             gpu_device,
+            kv_cache_type: crate::settings::DEFAULT_KV_CACHE_TYPE.to_string(),
+            gpu_layers: None,
         }
     }
 }
@@ -68,6 +74,10 @@ pub fn llama_server_args(req: &StartRequest) -> Vec<String> {
         req.port.to_string(),
         "--ctx-size".to_string(),
         req.context_tokens.to_string(),
+        "--cache-type-k".to_string(),
+        req.kv_cache_type.clone(),
+        "--cache-type-v".to_string(),
+        req.kv_cache_type.clone(),
         "--parallel".to_string(),
         "1".to_string(),
         "--threads-http".to_string(),
@@ -83,17 +93,22 @@ pub fn llama_server_args(req: &StartRequest) -> Vec<String> {
         "--timeout".to_string(),
         "120".to_string(),
     ];
-    match &req.gpu_device {
-        None => args.extend(
-            ["--device", "none", "--gpu-layers", "0", "--no-op-offload"]
+    // Auto (None) asks llama.cpp to choose the device and offload all layers.
+    // 0 layers is CPU only. A chosen GPU device pins the card.
+    let layers = req.gpu_layers.unwrap_or(99);
+    if layers == 0 {
+        args.extend(
+            ["--device", "none", "--n-gpu-layers", "0", "--no-op-offload"]
                 .iter()
                 .map(|part| part.to_string()),
-        ),
-        Some(device) => args.extend(
-            ["--device", device.as_str(), "--gpu-layers", "99"]
-                .iter()
-                .map(|part| part.to_string()),
-        ),
+        );
+    } else {
+        if let Some(device) = &req.gpu_device {
+            args.push("--device".to_string());
+            args.push(device.clone());
+        }
+        args.push("--n-gpu-layers".to_string());
+        args.push(layers.to_string());
     }
     args.extend(
         ["--cache-prompt", "--cache-ram", "64"]
@@ -314,6 +329,16 @@ impl HeadlessEngine {
             self.fail(&message);
             return Err(message);
         }
+        if !crate::settings::valid_kv_cache_type(&req.kv_cache_type) {
+            let message = "KV cache type must be f16, q8_0 or q4_0.".to_string();
+            self.fail(&message);
+            return Err(message);
+        }
+        if req.gpu_layers.is_some_and(|layers| layers > 999) {
+            let message = "GPU layers must be empty (Auto) or between 0 (CPU) and 999.".to_string();
+            self.fail(&message);
+            return Err(message);
+        }
         if let Some(device) = &req.gpu_device {
             if device.is_empty() || !device.chars().all(|ch| ch.is_ascii_alphanumeric()) {
                 let message =
@@ -388,11 +413,22 @@ impl HeadlessEngine {
         if let Some(threads) = req.threads {
             extra.push(format!("[jarvis-settings] Threads: {threads}"));
         }
-        match &req.gpu_device {
-            Some(device) => extra.push(format!(
-                "[jarvis-settings] Graphics card: {device} (--gpu-layers 99)"
-            )),
-            None => extra.push("[jarvis-settings] Running on the processor (--device none).".to_string()),
+        let layers = req.gpu_layers.unwrap_or(99);
+        extra.push(format!(
+            "[jarvis-settings] KV cache type: {} (--cache-type-k/--cache-type-v).",
+            req.kv_cache_type
+        ));
+        if layers == 0 {
+            extra.push("[jarvis-settings] Running on the processor (--n-gpu-layers 0).".to_string());
+        } else {
+            match &req.gpu_device {
+                Some(device) => extra.push(format!(
+                    "[jarvis-settings] Graphics card: {device} (--n-gpu-layers {layers})"
+                )),
+                None => extra.push(format!(
+                    "[jarvis-settings] Graphics card: automatic (--n-gpu-layers {layers})"
+                )),
+            }
         }
         self.launch(launch, extra, req.context_tokens, req.gpu_device, Some(req.api_key_file))
     }
@@ -769,10 +805,13 @@ mod tests {
         assert!(joined.contains("--host 127.0.0.1"));
         assert!(joined.contains("--port 9931"));
         assert!(joined.contains("--ctx-size 8192"));
+        assert!(joined.contains("--cache-type-k f16 --cache-type-v f16"));
         assert!(joined.contains("--no-webui"));
         assert!(joined.contains("--no-agent"));
         assert!(joined.contains("--metrics"));
-        assert!(joined.contains("--device none --gpu-layers 0 --no-op-offload"));
+        // Auto: no pinned device, offload all layers.
+        assert!(joined.contains("--n-gpu-layers 99"));
+        assert!(!joined.contains("--device"));
         assert!(joined.contains("--threads 4"));
         assert!(joined.contains("--cache-prompt --cache-ram 64"));
         assert!(!joined.contains("--mlock"));
@@ -788,8 +827,29 @@ mod tests {
         );
         let gpu_args = llama_server_args(&gpu);
         let joined = gpu_args.join(" ");
-        assert!(joined.contains("--device Vulkan0 --gpu-layers 99"));
+        assert!(joined.contains("--device Vulkan0 --n-gpu-layers 99"));
         assert!(!gpu_args.iter().any(|arg| arg == "--threads"));
+
+        let cpu = StartRequest {
+            gpu_layers: Some(0),
+            kv_cache_type: "q8_0".to_string(),
+            ..gpu.clone()
+        };
+        let cpu_args = llama_server_args(&cpu);
+        let joined = cpu_args.join(" ");
+        assert!(joined.contains("--device none --n-gpu-layers 0 --no-op-offload"));
+        assert!(joined.contains("--cache-type-k q8_0 --cache-type-v q8_0"));
+        assert!(!joined.contains("--gpu-layers"));
+
+        let custom = StartRequest {
+            gpu_layers: Some(12),
+            kv_cache_type: "q4_0".to_string(),
+            ..gpu.clone()
+        };
+        let custom_args = llama_server_args(&custom);
+        let joined = custom_args.join(" ");
+        assert!(joined.contains("--device Vulkan0 --n-gpu-layers 12"));
+        assert!(joined.contains("--cache-type-k q4_0 --cache-type-v q4_0"));
     }
 
     #[test]
@@ -871,6 +931,34 @@ mod tests {
             None,
         );
         assert!(engine.start(req).unwrap_err().contains("context size"));
+        let bad_kv = StartRequest {
+            kv_cache_type: "int4".to_string(),
+            model: temp_gguf(dir.path()),
+            ..StartRequest::new(
+                dir.path().join("does-not-exist"),
+                dir.path().join("m.gguf"),
+                dir.path().join("key.txt"),
+                9931,
+                8192,
+                None,
+                None,
+            )
+        };
+        assert!(engine.start(bad_kv).unwrap_err().contains("KV cache type"));
+        let bad_layers = StartRequest {
+            gpu_layers: Some(1000),
+            model: temp_gguf(dir.path()),
+            ..StartRequest::new(
+                dir.path().join("does-not-exist"),
+                dir.path().join("m.gguf"),
+                dir.path().join("key.txt"),
+                9931,
+                8192,
+                None,
+                None,
+            )
+        };
+        assert!(engine.start(bad_layers).unwrap_err().contains("GPU layers"));
     }
 
     #[cfg(unix)]

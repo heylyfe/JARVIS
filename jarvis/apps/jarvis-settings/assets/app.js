@@ -17,6 +17,8 @@
   let otherSettingsPopulated = false;
   let monitorSettingsPopulated = false;
   let startupPopulated = false;
+  let petPopulated = false;
+  let petSaving = false;
   let updateCheckBusy = false;
   const openLogs = {};
   let toastTimer = null;
@@ -35,17 +37,23 @@
 
   const setup = {
     open: false,
-    step: 'picker', // picker | progress | done
-    selected: null,
+    step: 'engine', // engine | model | quant | progress | done
+    selectedEngine: 'llama.cpp',
+    selected: null, // model id
+    selectedQuant: null,
+    engineSizes: {}, // engine id -> { state, size, label, asset, tag, error }
+    engineJob: null, // engine id being downloaded
+    jobQuant: null, // quant being downloaded
     started: false,
     finished: false,
     failed: false,
+    engine: null,
     model: null,
-    engineInstalled: false,
-    modelReady: false,
+    quant: null,
     runId: 0,
     running: false
   };
+  const SETUP_ENGINES = ['llama.cpp', 'strata', 'magnitude'];
   let echoSaving = false;
 
   async function api(path, options) {
@@ -130,6 +138,7 @@
     renderFolder();
     renderStorage();
     renderEngine();
+    renderPet();
     renderStartup();
     renderAbout();
     renderModelDownloads();
@@ -270,7 +279,7 @@
       '<div class="slot">' +
         '<div class="label">' + esc(slot.label) + '</div>' +
         '<div class="name">' + esc(slot.model ? slot.model.name : 'None selected') + '</div>' +
-        '<div class="hint">' + esc(slot.model ? (slot.model.maker + ' · ' + slot.model.params + ' · ' + slot.model.quant) : '') + '</div>' +
+        '<div class="hint">' + esc(slot.model ? (slot.model.maker + ' · ' + slot.model.params + ' · ' + (slot.id === 'main' ? (S.brains.main_quant || slot.model.selected_quant || slot.model.quant) : slot.model.default_quant || slot.model.quant)) : '') + '</div>' +
         '<div class="slot-state">' + slotState(slot.model) + '</div>' +
       '</div>'
     )).join('');
@@ -290,7 +299,7 @@
         'RAM ~' + gb(model.ram_gb) + ' GB',
         'VRAM ~' + gb(model.vram_gb) + ' GB',
         model.params + ' parameters',
-        'Quant ' + model.quant,
+        'Quant ' + (model.selected === 'main' ? (S.brains.main_quant || model.selected_quant || model.quant) : (model.default_quant || model.quant)),
         'Licence: ' + model.license
       ].map((chip) => '<span class="chip">' + esc(chip) + '</span>').join('');
       return (
@@ -394,6 +403,7 @@
               '<div class="model-title"><h3>' + esc(engine.name) + '</h3><span class="pill ' + rolePill + '">' + esc(engine.role) + '</span>' +
               (engine.managed_headless ? '<span class="pill ok">Headless start/stop</span>' : '') + '</div>' +
               '<p class="engine-desc">' + esc(engine.summary) + '</p>' +
+              (engine.needs ? '<p class="hint engine-note">Needs: ' + esc(engine.needs) + '</p>' : '') +
               stateLine +
               progressHtml +
               processHtml +
@@ -511,11 +521,19 @@
       errorBox.hidden = true;
     }
 
+    const opts = (S.settings && S.settings.engine) || {};
+    const kv = opts.kv_cache_type || 'f16';
+    const layers = (opts.gpu_layers === null || opts.gpu_layers === undefined)
+      ? 'Auto (--n-gpu-layers 99)'
+      : (Number(opts.gpu_layers) === 0 ? '0 / CPU (--n-gpu-layers 0)' : opts.gpu_layers + ' (--n-gpu-layers ' + opts.gpu_layers + ')');
     const facts = [
       ['Engine', engine.binary || 'Not started yet. Start needs llama.cpp installed.'],
-      ['Model', engine.model || 'Uses the main brain model file when started.'],
+      ['Model', engine.model || ('Uses the main brain model file and ' + (S.brains.main_quant || 'default') + ' quant when started.')],
       ['Endpoint', engine.endpoint || ('http://127.0.0.1:' + (S.settings.engine.port || 9931) + '/v1 (when running)')],
-      ['GPU', engine.gpu_device ? engine.gpu_device + ' (--gpu-layers 99)' : 'Processor (--device none)'],
+      ['Context size', (opts.context_tokens || S.settings.engine.context_tokens || 8192) + ' tokens (--ctx-size)'],
+      ['KV cache type', kv + ' (--cache-type-k ' + kv + ' --cache-type-v ' + kv + ')'],
+      ['GPU layers', layers],
+      ['GPU device', engine.gpu_device ? engine.gpu_device : (Number(opts.gpu_layers) === 0 ? 'None (CPU)' : 'Automatic')],
       ['API key file', engine.api_key_file || S.paths.api_key_file],
       ['Settings file', S.paths.settings_file]
     ];
@@ -536,6 +554,8 @@
       $('eng-port').value = S.settings.engine.port;
       $('eng-context').value = S.settings.engine.context_tokens;
       $('eng-threads').value = S.settings.engine.threads === null ? '' : S.settings.engine.threads;
+      $('eng-kv-cache').value = S.settings.engine.kv_cache_type || 'f16';
+      $('eng-gpu-layers').value = (S.settings.engine.gpu_layers === null || S.settings.engine.gpu_layers === undefined) ? '' : S.settings.engine.gpu_layers;
       $('eng-gpu').value = S.settings.engine.gpu_device || '';
     }
   }
@@ -727,9 +747,10 @@
     if (!S) return;
     const free = Number(S.storage && S.storage.available_bytes) || 0;
     const reserve = Number(S.reserve_bytes) || 0;
+    const jobActive = (job) => !!(job && (job.phase === 'downloading' || job.phase === 'verifying' || job.phase === 'extracting' || job.phase === 'cancelling'));
     const html = (S.models || []).map((model) => {
-      const dl = model.download;
-      if (!dl) {
+      const quants = model.quants || [];
+      if (!quants.length) {
         return (
           '<div class="model-row download-row"><div class="grow">' +
             '<div class="name">' + esc(model.name) + '</div>' +
@@ -738,69 +759,75 @@
         );
       }
       const job = model.download_job;
-      const needed = Number(dl.size_bytes) + reserve;
-      const enough = free >= needed;
-      const found = model.detected;
-      const importedOutside = !!(found && found.in_models_folder === false);
-      const active = job && (job.phase === 'downloading' || job.phase === 'verifying' || job.phase === 'extracting' || job.phase === 'cancelling');
-      const selected = model.selected === 'main' ? 'Main brain' : (model.selected === 'bigger' ? 'Bigger brain' : '');
-      const selectedPill = selected
-        ? ' <span class="pill ' + (model.selected === 'bigger' ? 'lilac' : 'accent') + '">' + esc(selected) + '</span>'
-        : '';
-      const foundPill = found
-        ? ' <span class="pill ok">Found: ' + esc(found.name) + '</span>'
-        : '';
-      const diskLine = enough
-        ? '<span class="disk-ok">Disk OK</span> ' + humanBytes(free) + ' free — needs ' + esc(model.size_text) + ' plus ' + humanBytes(reserve) + ' kept free.'
-        : '<span class="disk-bad">Not enough disk space</span> ' + humanBytes(free) + ' free — needs ' + esc(model.size_text) + ' plus ' + humanBytes(reserve) + ' kept free. Free up space first.';
-      let progressHtml = '';
-      if (job) {
-        let line = '';
-        if (job.phase === 'downloading') line = 'Downloading ' + job.asset_name + ' — ' + Math.round(job.percent) + '% (' + humanBytes(job.bytes) + ' of ' + humanBytes(job.total) + ')';
-        else if (job.phase === 'cancelling') line = 'Cancelling download…';
-        else if (job.phase === 'verifying') line = 'Checking size and SHA-256…';
-        else if (job.phase === 'extracting') line = 'Saving ' + job.asset_name + ' to the models folder…';
-        if (line) {
-          progressHtml = '<div class="engine-progress">' + esc(line) + '</div>' +
-            '<div class="progress"><div class="bar" style="width:' + Math.max(0, Math.min(100, Number(job.percent) || 0)).toFixed(1) + '%"></div></div>';
-        } else if (job.phase === 'error') {
-          progressHtml = '<div class="engine-progress failed">Download failed: ' + esc(job.message) + '</div>';
-        } else if (job.phase === 'cancelled') {
-          progressHtml = '<div class="engine-progress failed">' + esc(job.message) + '</div>';
-        } else if (job.phase === 'done') {
-          progressHtml = '<div class="engine-progress">' + esc(job.message) + '</div>';
+      const anyActive = jobActive(job);
+      return quants.map((quant) => {
+        const repo = quant.repo || (model.download && model.download.repo) || '';
+        const needed = Number(quant.size_bytes) + reserve;
+        const enough = free >= needed;
+        const found = model.detected && model.detected.name && model.detected.name.toLowerCase() === String(quant.file).toLowerCase()
+          ? model.detected
+          : (quant.downloaded ? { name: quant.file, size_text: quant.size_text, in_models_folder: true } : null);
+        const importedOutside = !!(found && found.in_models_folder === false);
+        const qJob = job && job.asset_name === quant.file ? job : null;
+        const active = jobActive(qJob);
+        const mainPill = model.selected === 'main' && quant.selected ? ' <span class="pill accent">Main brain</span>' : '';
+        const defaultPill = quant.recommended ? ' <span class="pill lilac">Default</span>' : '';
+        const foundPill = found ? ' <span class="pill ok">' + (importedOutside ? 'Imported: ' : 'Found: ') + esc(found.name) + '</span>' : '';
+        const diskLine = enough
+          ? '<span class="disk-ok">Disk OK</span> ' + humanBytes(free) + ' free — needs ' + esc(quant.size_text) + ' plus ' + humanBytes(reserve) + ' kept free.'
+          : '<span class="disk-bad">Not enough disk space</span> ' + humanBytes(free) + ' free — needs ' + esc(quant.size_text) + ' plus ' + humanBytes(reserve) + ' kept free. Free up space first.';
+        let progressHtml = '';
+        if (qJob) {
+          let line = '';
+          if (qJob.phase === 'downloading') line = 'Downloading ' + qJob.asset_name + ' — ' + Math.round(qJob.percent) + '% (' + humanBytes(qJob.bytes) + ' of ' + humanBytes(qJob.total) + ')';
+          else if (qJob.phase === 'cancelling') line = 'Cancelling download…';
+          else if (qJob.phase === 'verifying') line = 'Checking size and SHA-256…';
+          else if (qJob.phase === 'extracting') line = 'Saving ' + qJob.asset_name + ' to the models folder…';
+          if (line) {
+            progressHtml = '<div class="engine-progress">' + esc(line) + '</div>' +
+              '<div class="progress"><div class="bar" style="width:' + Math.max(0, Math.min(100, Number(qJob.percent) || 0)).toFixed(1) + '%"></div></div>';
+          } else if (qJob.phase === 'error') {
+            progressHtml = '<div class="engine-progress failed">Download failed: ' + esc(qJob.message) + '</div>';
+          } else if (qJob.phase === 'cancelled') {
+            progressHtml = '<div class="engine-progress failed">' + esc(qJob.message) + '</div>';
+          } else if (qJob.phase === 'done') {
+            progressHtml = '<div class="engine-progress">' + esc(qJob.message) + '</div>';
+          }
         }
-      }
-      let button;
-      if (active) {
-        button = '<button type="button" class="btn primary" disabled>' + (job.phase === 'cancelling' ? 'Cancelling…' : 'Downloading…') + '</button>';
-        if (job.phase !== 'cancelling') {
-          button += ' <button type="button" class="btn ghost" data-action="model-download-cancel" data-model="' + esc(model.id) + '">Cancel</button>';
+        let button;
+        if (active) {
+          button = '<button type="button" class="btn primary" disabled>' + (qJob.phase === 'cancelling' ? 'Cancelling…' : 'Downloading…') + '</button>';
+          if (qJob.phase !== 'cancelling') {
+            button += ' <button type="button" class="btn ghost" data-action="model-download-cancel" data-model="' + esc(model.id) + '">Cancel</button>';
+          }
+        } else if (anyActive) {
+          button = '<button type="button" class="btn secondary" disabled>Download in progress…</button>';
+        } else if (importedOutside) {
+          button = '<button type="button" class="btn secondary" disabled>Already in the list</button><span class="hint">Imported from <code>' + esc(found.path) + '</code>. Forget it in the Model checker first to download a copy into the models folder.</span>';
+        } else if (!enough) {
+          button = '<button type="button" class="btn primary" disabled>Download</button>';
+        } else {
+          const retry = qJob && (qJob.phase === 'error' || qJob.phase === 'cancelled');
+          button = '<button type="button" class="btn ' + (retry ? 'primary' : 'secondary') + '" data-action="model-download" data-model="' + esc(model.id) + '" data-quant="' + esc(quant.quant) + '">' + (retry ? 'Retry download' : (found ? 'Download again' : 'Download')) + '</button>';
         }
-      } else if (importedOutside) {
-        button = '<button type="button" class="btn secondary" disabled>Already in the list</button><span class="hint">Imported from <code>' + esc(found.path) + '</code>. Forget it in the Model checker first to download a copy into the models folder.</span>';
-      } else if (!enough) {
-        button = '<button type="button" class="btn primary" disabled>Download</button>';
-      } else {
-        const retry = job && (job.phase === 'error' || job.phase === 'cancelled');
-        button = '<button type="button" class="btn ' + (retry ? 'primary' : 'secondary') + '" data-action="model-download" data-model="' + esc(model.id) + '">' + (retry ? 'Retry download' : (found ? 'Download again' : 'Download')) + '</button>';
-      }
-      const sha = dl.sha256
-        ? 'SHA-256 <code class="sha">' + esc(dl.sha256) + '</code> — checked after download.'
-        : 'The source publishes no SHA-256 for this file; Jarvis checks the size only.';
-      return (
-        '<div class="model-row download-row">' +
-          '<div class="grow">' +
-            '<div class="name">' + esc(model.name) + selectedPill + foundPill + '</div>' +
-            '<div class="details">' + esc(model.quant) + ' · ' + esc(model.size_text) + ' (' + Number(dl.size_bytes).toLocaleString() + ' bytes) · RAM ~' + gb(model.ram_gb) + ' GB · VRAM ~' + gb(model.vram_gb) + ' GB · ' + esc(model.license) + '</div>' +
-            '<div class="details">File <code>' + esc(dl.file) + '</code> in <code>' + esc(dl.repo) + '</code> · <a href="' + esc(dl.url) + '" target="_blank" rel="noreferrer">Hugging Face file</a></div>' +
-            '<div class="details">' + sha + '</div>' +
-            '<div class="details">' + diskLine + '</div>' +
-            progressHtml +
-          '</div>' +
-          '<div class="actions">' + button + '</div>' +
-        '</div>'
-      );
+        const sha = quant.sha256
+          ? 'SHA-256 <code class="sha">' + esc(quant.sha256) + '</code> — checked after download.'
+          : 'The source publishes no SHA-256 for this file; Jarvis checks the size only.';
+        return (
+          '<div class="model-row download-row" data-quant="' + esc(quant.quant) + '">' +
+            '<div class="grow">' +
+              '<div class="name">' + esc(model.name) + ' — ' + esc(quant.quant) + defaultPill + mainPill + foundPill + '</div>' +
+              '<div class="details">' + esc(quant.size_text) + ' (' + Number(quant.size_bytes).toLocaleString() + ' bytes) · RAM ~' + gb(quant.ram_gb) + ' GB · VRAM ~' + gb(quant.vram_gb) + ' GB · ' + esc(model.license) + '</div>' +
+              '<div class="details">' + esc(quant.note || '') + '</div>' +
+              '<div class="details">File <code>' + esc(quant.file) + '</code> in <code>' + esc(repo) + '</code> · <a href="' + esc(quant.url) + '" target="_blank" rel="noreferrer">Hugging Face file</a></div>' +
+              '<div class="details">' + sha + '</div>' +
+              '<div class="details">' + diskLine + '</div>' +
+              progressHtml +
+            '</div>' +
+            '<div class="actions">' + button + '</div>' +
+          '</div>'
+        );
+      }).join('');
     }).join('');
     if (changed('model-downloads', html)) $('model-downloads').innerHTML = html;
   }
@@ -845,6 +872,95 @@
     await refresh(true);
   }
 
+  /* ---------- pixel pet ---------- */
+
+  function petName(id) {
+    const pet = (S && S.pets ? S.pets : []).find((item) => item.id === id);
+    return pet ? pet.name : '';
+  }
+
+  function drawPetCanvas(canvas, pixels) {
+    if (!canvas || !pixels || !pixels.length) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const side = 16;
+    const cell = Math.max(1, Math.floor(canvas.width / side));
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (let y = 0; y < side; y++) {
+      for (let x = 0; x < side; x++) {
+        const color = pixels[y * side + x];
+        if (!color) continue;
+        ctx.fillStyle = color;
+        ctx.fillRect(x * cell, y * cell, cell, cell);
+      }
+    }
+  }
+
+  function renderPet() {
+    if (!S || !S.pet || !Array.isArray(S.pets)) return;
+    const pet = S.pet;
+    const enabled = $('pet-enabled');
+    const size = $('pet-size');
+    if (!petPopulated) {
+      petPopulated = true;
+      enabled.checked = !!pet.enabled;
+      size.value = String(pet.size || 2);
+    }
+    if (!petSaving && document.activeElement !== enabled) enabled.checked = !!pet.enabled;
+    if (!petSaving && document.activeElement !== size) size.value = String(pet.size || 2);
+    const pill = $('pet-pill');
+    pill.textContent = pet.enabled ? 'On' : 'Off';
+    pill.className = 'pill' + (pet.enabled ? ' accent' : '');
+    const name = pet.pet === 'none' ? 'no pet' : (petName(pet.pet) || pet.pet);
+    const sizeText = ({ 1: 'small', 2: 'medium', 3: 'large' })[pet.size] || 'medium';
+    $('pet-note').textContent = pet.enabled
+      ? 'On: ' + name + ', ' + sizeText + ' size. On Windows it sits at the left of the wake pill and is also the tray icon. On Linux the settings are saved for jarvis-host, but the floating pill overlay and tray icon are Windows-only.'
+      : 'Off: the wake pill shows its status dot only and the tray keeps the Jarvis logo. On Linux the floating pill overlay and tray icon are Windows-only.';
+    if (changed('pet-choices', { pets: S.pets, pet: pet.pet })) {
+      const html = S.pets.map((item) => {
+        const checked = item.id === pet.pet ? ' checked' : '';
+        const selected = item.id === pet.pet ? ' selected' : '';
+        return (
+          '<label class="pet-card' + selected + '" data-pet="' + esc(item.id) + '">' +
+            '<input type="radio" name="pet-choice" value="' + esc(item.id) + '"' + checked + '>' +
+            '<canvas class="pet-preview" width="64" height="64" data-pet-preview="' + esc(item.id) + '" aria-hidden="true"></canvas>' +
+            '<div class="grow">' +
+              '<div class="pet-name">' + esc(item.name) + '</div>' +
+              '<div class="hint mono">' + esc(item.id) + '</div>' +
+            '</div>' +
+          '</label>'
+        );
+      }).join('');
+      $('pet-choices').innerHTML = html;
+      S.pets.forEach((item) => drawPetCanvas(document.querySelector('canvas[data-pet-preview="' + item.id + '"]'), item.idle));
+    }
+  }
+
+  async function savePetSettings() {
+    if (petSaving) return;
+    const radio = document.querySelector('input[name="pet-choice"]:checked');
+    const enabledBox = $('pet-enabled');
+    const wanted = {
+      enabled: !!enabledBox.checked,
+      pet: radio ? radio.value : ((S && S.pet && S.pet.pet) || 'sunset'),
+      size: parseInt($('pet-size').value, 10) || 2
+    };
+    petSaving = true;
+    $('pet-save').disabled = true;
+    try {
+      const result = await api('/api/pet/settings', { method: 'POST', body: wanted });
+      $('pet-message').textContent = result.message || 'Pet settings saved.';
+      note(result.message || 'Pet settings saved.');
+    } catch (error) {
+      $('pet-message').textContent = error.message;
+      note(error.message, 'error');
+    } finally {
+      petSaving = false;
+      $('pet-save').disabled = false;
+    }
+    await refresh(true);
+  }
+
   /* ---------- first-run setup ---------- */
 
   function setupDialogOpen() {
@@ -871,60 +987,129 @@
     if (!setup.open && S.setup.needed && !setup.finished) openSetupPicker();
   }
 
-  function recommendedModels() {
-    return (S.models || []).filter((model) => String(model.tag || '').indexOf('Recommended') === 0);
+  function setupEngineList() {
+    return (S.engines || []).filter((engine) => SETUP_ENGINES.indexOf(engine.id) >= 0);
+  }
+
+  function setupEngineSizeText(info) {
+    if (!info || info.state === 'loading') return 'Checking the latest GitHub release for the real download size…';
+    if (info.state === 'error') return 'Size not shown now: ' + info.error + '. Jarvis checks it again when the download starts.';
+    return 'Download size ' + info.label + ' · ' + info.asset + (info.tag ? ' · release ' + info.tag : '');
+  }
+
+  function renderSetupEngines() {
+    const html = setupEngineList().map((engine) => {
+      const checked = engine.id === setup.selectedEngine ? ' checked' : '';
+      const selected = engine.id === setup.selectedEngine ? ' selected' : '';
+      const installed = engine.installed;
+      const roleClass = engine.id === 'llama.cpp' ? 'accent' : '';
+      return (
+        '<label class="setup-model-card' + selected + '" data-setup-engine="' + esc(engine.id) + '">' +
+          '<input type="radio" name="setup-engine" value="' + esc(engine.id) + '"' + checked + '>' +
+          '<div class="grow">' +
+            '<div class="model-title"><h3>' + esc(engine.name) + '</h3><span class="pill ' + roleClass + '">' + esc(engine.role) + '</span>' +
+            (installed ? '<span class="pill ok">Installed</span>' : '<span class="pill">Not installed</span>') + '</div>' +
+            '<p class="model-summary">' + esc(engine.summary) + '</p>' +
+            '<p class="hint"><strong>Needs:</strong> ' + esc(engine.needs || engine.note || '') + '</p>' +
+            '<div class="chips"><span class="chip">' + esc(setupEngineSizeText(setup.engineSizes[engine.id])) + '</span>' +
+              (installed ? '<span class="chip">Installed: ' + esc(installed.path) + '</span>' : '') + '</div>' +
+          '</div>' +
+        '</label>'
+      );
+    }).join('');
+    $('setup-engines').innerHTML = html;
+  }
+
+  async function loadSetupEngineSizes() {
+    const runId = setup.runId;
+    const list = setupEngineList();
+    list.forEach((engine) => {
+      if (!setup.engineSizes[engine.id]) setup.engineSizes[engine.id] = { state: 'loading' };
+    });
+    renderSetupEngines();
+    await Promise.all(list.map(async (engine) => {
+      try {
+        const info = await api('/api/engines/' + encodeURIComponent(engine.id) + '/release');
+        const release = (info && info.release) || {};
+        const variants = release.variants || [];
+        const variant = variants.find((item) => item.recommended) || variants[0];
+        if (!variant) throw new Error('no download asset is available for this PC');
+        setup.engineSizes[engine.id] = {
+          state: 'ready',
+          size: variant.size,
+          label: humanBytes(variant.size),
+          asset: variant.asset_name,
+          tag: release.tag || ''
+        };
+      } catch (error) {
+        setup.engineSizes[engine.id] = { state: 'error', error: error.message || 'GitHub did not answer' };
+      }
+      if (runId === setup.runId && setup.open) renderSetupEngines();
+    }));
+  }
+
+  function defaultQuantForModel(model) {
+    const quants = model.quants || [];
+    if (!quants.length) return null;
+    if (model.selected === 'main' && S.brains.main_quant && quants.some((q) => q.quant === S.brains.main_quant)) {
+      return S.brains.main_quant;
+    }
+    return model.default_quant || quants[0].quant;
+  }
+
+  function selectSetupModel(modelId) {
+    setup.selected = modelId;
+    const model = modelById(modelId);
+    setup.selectedQuant = model ? defaultQuantForModel(model) : null;
   }
 
   function openSetupPicker() {
-    setup.step = 'picker';
     setup.started = false;
     setup.finished = false;
     setup.failed = false;
+    setup.engine = null;
     setup.model = null;
+    setup.quant = null;
     setup.running = false;
+    setup.engineSizes = {};
+    setup.engineJob = null;
+    setup.jobQuant = null;
     setup.runId += 1;
-    const recommended = recommendedModels();
-    setup.selected = recommended.some((model) => model.id === S.brains.main)
-      ? S.brains.main
-      : (recommended[0] ? recommended[0].id : 'lfm3-1.7b');
+    const model = modelById(S.brains.main) || modelById('lfm3-1.7b') || (S.models || [])[0];
+    setup.selected = model ? model.id : 'lfm3-1.7b';
+    setup.selectedQuant = model ? defaultQuantForModel(model) : null;
+    setup.selectedEngine = SETUP_ENGINES.indexOf(S.active_engine) >= 0 ? S.active_engine : 'llama.cpp';
     $('setup-title').textContent = 'Welcome to Jarvis';
-    $('setup-subtitle').textContent = 'First run: pick a brain. Jarvis saves your choices in its own settings file.';
-    $('setup-picker').hidden = false;
-    $('setup-progress').hidden = true;
-    $('setup-done').hidden = true;
-    $('setup-error').hidden = true;
-    $('setup-job-error').hidden = true;
-    $('setup-start-error').hidden = true;
-    $('setup-running-note').hidden = true;
-    $('setup-skip').hidden = false;
-    $('setup-cancel').hidden = true;
-    $('setup-close').hidden = true;
-    const next = $('setup-next');
-    next.hidden = false;
-    next.disabled = false;
-    next.textContent = 'Continue';
+    $('setup-subtitle').textContent = 'First run: pick an engine, a model and a quant. Jarvis saves your choices in its own settings file.';
+    ['setup-error', 'setup-model-error', 'setup-quant-error', 'setup-job-error', 'setup-start-error', 'setup-running-note'].forEach((id) => { $(id).hidden = true; });
+    setupShowStep('engine');
+    renderSetupEngines();
     renderSetupModels();
+    renderSetupQuants();
     setupDialogOpen();
+    loadSetupEngineSizes();
   }
 
   function renderSetupModels() {
-    const recommended = recommendedModels();
-    const html = recommended.map((model) => {
+    const models = S.models || [];
+    const html = models.map((model) => {
       const checked = model.id === setup.selected ? ' checked' : '';
       const selected = model.id === setup.selected ? ' selected' : '';
       const tagClass = model.slot === 'bigger' ? 'lilac' : 'accent';
+      const quants = model.quants || [];
+      const quantList = quants.map((q) => q.quant).join(', ');
       return (
         '<label class="setup-model-card' + selected + '" data-setup-model="' + esc(model.id) + '">' +
-          '<input type="radio" name="setup-brain" value="' + esc(model.id) + '"' + checked + '>' +
+          '<input type="radio" name="setup-model" value="' + esc(model.id) + '"' + checked + '>' +
           '<div class="grow">' +
             '<div class="model-title"><h3>' + esc(model.name) + '</h3>' + (model.tag ? '<span class="pill ' + tagClass + '">' + esc(model.tag) + '</span>' : '') + '</div>' +
             '<p class="model-summary">' + esc(model.summary) + '</p>' +
             '<div class="chips">' +
-              '<span class="chip">Size ' + esc(model.size_text) + '</span>' +
-              '<span class="chip">RAM ~' + gb(model.ram_gb) + ' GB</span>' +
-              '<span class="chip">VRAM ~' + gb(model.vram_gb) + ' GB</span>' +
+              '<span class="chip">' + quants.length + ' quant' + (quants.length === 1 ? '' : 's') + '</span>' +
+              '<span class="chip">Default ' + esc(model.default_quant || model.quant) + ' · ' + esc(model.size_text) + '</span>' +
               '<span class="chip">' + esc(model.maker) + '</span>' +
             '</div>' +
+            (quantList ? '<p class="hint">Quants: ' + esc(quantList) + '</p>' : '') +
             (model.detected ? '<p class="detected found">Already in the list: ' + esc(model.detected.name) + '</p>' : '') +
           '</div>' +
         '</label>'
@@ -933,15 +1118,50 @@
     $('setup-models').innerHTML = html;
   }
 
+  function renderSetupQuants() {
+    const model = modelById(setup.selected);
+    const quants = model ? (model.quants || []) : [];
+    $('setup-quant-model').textContent = model ? model.name : '';
+    const html = quants.map((quant) => {
+      const checked = quant.quant === setup.selectedQuant ? ' checked' : '';
+      const selected = quant.quant === setup.selectedQuant ? ' selected' : '';
+      const downloaded = !!quant.downloaded;
+      return (
+        '<label class="setup-model-card' + selected + '" data-setup-quant="' + esc(quant.quant) + '">' +
+          '<input type="radio" name="setup-quant" value="' + esc(quant.quant) + '"' + checked + '>' +
+          '<div class="grow">' +
+            '<div class="model-title"><h3>' + esc(quant.quant) + '</h3>' +
+              (quant.recommended ? '<span class="pill lilac">Default</span>' : '') +
+              (downloaded ? '<span class="pill ok">In models folder</span>' : '') + '</div>' +
+            '<div class="chips">' +
+              '<span class="chip">Size ' + esc(quant.size_text) + ' (' + Number(quant.size_bytes).toLocaleString() + ' bytes)</span>' +
+              '<span class="chip">RAM ~' + gb(quant.ram_gb) + ' GB</span>' +
+              '<span class="chip">VRAM ~' + gb(quant.vram_gb) + ' GB</span>' +
+            '</div>' +
+            (quant.note ? '<p class="hint">' + esc(quant.note) + '</p>' : '') +
+            '<p class="hint">File <code>' + esc(quant.file) + '</code></p>' +
+          '</div>' +
+        '</label>'
+      );
+    }).join('');
+    $('setup-quants').innerHTML = html || '<p class="empty">This model has no listed GGUF quant.</p>';
+  }
+
   function setupShowStep(step) {
     setup.step = step;
-    $('setup-picker').hidden = step !== 'picker';
+    $('setup-engine-step').hidden = step !== 'engine';
+    $('setup-model-step').hidden = step !== 'model';
+    $('setup-quant-step').hidden = step !== 'quant';
     $('setup-progress').hidden = step !== 'progress';
     $('setup-done').hidden = step !== 'done';
-    $('setup-skip').hidden = step !== 'picker';
+    $('setup-skip').hidden = !(step === 'engine' || step === 'model' || step === 'quant');
+    $('setup-back').hidden = !(step === 'model' || step === 'quant');
     $('setup-cancel').hidden = step !== 'progress';
     $('setup-close').hidden = step !== 'done';
-    $('setup-next').hidden = step === 'progress' && !setup.failed;
+    const next = $('setup-next');
+    next.hidden = step === 'progress' && !setup.failed;
+    next.disabled = false;
+    next.textContent = step === 'engine' || step === 'model' ? 'Continue' : (step === 'quant' ? 'Download and install' : (step === 'progress' ? 'Try again' : 'Start Jarvis'));
   }
 
   function setSetupRow(which, state, label, note, percent) {
@@ -952,27 +1172,69 @@
   }
 
   async function setupNext() {
-    if (setup.step === 'picker') {
-      const chosen = document.querySelector('input[name="setup-brain"]:checked');
+    if (setup.step === 'engine') {
+      const chosen = document.querySelector('input[name="setup-engine"]:checked');
+      setup.selectedEngine = chosen ? chosen.value : setup.selectedEngine;
+      if (SETUP_ENGINES.indexOf(setup.selectedEngine) < 0) {
+        $('setup-error').textContent = 'Pick an engine first.';
+        $('setup-error').hidden = false;
+        return;
+      }
+      $('setup-error').hidden = true;
+      renderSetupModels();
+      setupShowStep('model');
+    } else if (setup.step === 'model') {
+      const chosen = document.querySelector('input[name="setup-model"]:checked');
       const modelId = chosen ? chosen.value : setup.selected;
-      if (!modelId) { $('setup-error').textContent = 'Pick a brain first.'; $('setup-error').hidden = false; return; }
+      if (!modelId) {
+        $('setup-model-error').textContent = 'Pick a model first.';
+        $('setup-model-error').hidden = false;
+        return;
+      }
+      if (modelId !== setup.selected) {
+        selectSetupModel(modelId);
+      } else if (!setup.selectedQuant) {
+        setup.selectedQuant = defaultQuantForModel(modelById(modelId));
+      }
+      $('setup-model-error').hidden = true;
+      renderSetupQuants();
+      setupShowStep('quant');
+    } else if (setup.step === 'quant') {
+      const chosen = document.querySelector('input[name="setup-quant"]:checked');
+      const quantId = chosen ? chosen.value : setup.selectedQuant;
+      if (!quantId) {
+        $('setup-quant-error').textContent = 'Pick a quant first.';
+        $('setup-quant-error').hidden = false;
+        return;
+      }
+      setup.selectedQuant = quantId;
       const next = $('setup-next');
       next.disabled = true;
       next.textContent = 'Starting…';
-      $('setup-error').hidden = true;
+      $('setup-quant-error').hidden = true;
       try {
-        const data = await api('/api/setup/start', { method: 'POST', body: { model: modelId } });
+        const data = await api('/api/setup/start', {
+          method: 'POST',
+          body: { engine: setup.selectedEngine, model: setup.selected, quant: quantId }
+        });
         setup.started = true;
-        setup.model = data.model;
+        setup.engine = data.engine || { id: setup.selectedEngine, name: setup.selectedEngine };
+        setup.model = data.model || { id: setup.selected, name: setup.selected };
+        setup.quant = data.quant || { quant: quantId };
         setup.engineInstalled = !!data.engine_installed;
         setup.modelReady = !!data.model_ready;
         setup.runId += 1;
-        $('setup-title').textContent = 'Setting up ' + data.model.name;
-        $('setup-subtitle').textContent = 'Jarvis saves the brain choice now, then gets the engine and model ready.';
-        $('setup-progress-note').textContent = 'This downloads only what is missing. You can cancel at any time; your brain choice stays saved.';
+        const engineName = setup.engine.name || setup.selectedEngine;
+        const modelName = setup.model.name || setup.selected;
+        const quantName = setup.quant.quant || quantId;
+        $('setup-title').textContent = 'Setting up ' + modelName + ' (' + quantName + ')';
+        $('setup-subtitle').textContent = 'Jarvis saved ' + engineName + ' + ' + modelName + ' + ' + quantName + '. It now gets only what is missing ready.';
+        $('setup-progress-note').textContent = 'This downloads only what is missing. You can cancel at any time; your engine, model and quant choice stays saved.';
+        $('setup-engine-title').textContent = '1. Engine (' + engineName + ')';
+        $('setup-model-title').textContent = '2. Model (' + modelName + ' — ' + quantName + ')';
         $('setup-job-error').hidden = true;
         setSetupRow('engine', 'waiting', 'Waiting', 'Checking the engine…', 0);
-        setSetupRow('model', 'waiting', 'Waiting', 'Checking the model…', 0);
+        setSetupRow('model', 'waiting', 'Waiting', 'Checking the model file…', 0);
         setup.failed = false;
         setupShowStep('progress');
         await refresh(true);
@@ -984,10 +1246,10 @@
           note(error.message, 'error');
           await refresh(true);
         } else {
-          $('setup-error').textContent = error.message;
-          $('setup-error').hidden = false;
+          $('setup-quant-error').textContent = error.message;
+          $('setup-quant-error').hidden = false;
           next.disabled = false;
-          next.textContent = 'Continue';
+          next.textContent = 'Download and install';
         }
       }
     } else if (setup.step === 'progress' && setup.failed) {
@@ -998,6 +1260,16 @@
       await beginSetupDownloads(setup.runId);
     } else if (setup.step === 'done' && !setup.running) {
       await startJarvisFromSetup();
+    }
+  }
+
+  function setupBack() {
+    if (setup.step === 'model') {
+      renderSetupEngines();
+      setupShowStep('engine');
+    } else if (setup.step === 'quant') {
+      renderSetupModels();
+      setupShowStep('model');
     }
   }
 
@@ -1033,41 +1305,50 @@
 
   async function ensureSetupEngine(runId) {
     if (setupCancelled(runId)) throw new Error('cancelled');
-    let engine = findEngine('llama.cpp');
+    const engineId = setup.selectedEngine || 'llama.cpp';
+    let engine = findEngine(engineId);
+    const engineName = (setup.engine && setup.engine.name) || (engine ? engine.name : engineId);
     if (engine && engine.installed) {
       setSetupRow('engine', 'done', 'Already installed', engine.installed.path + (engine.installed.version ? ' (' + engine.installed.version + ')' : ''), 100);
       return;
     }
-    setSetupRow('engine', 'busy', 'Checking', 'Looking up the latest llama.cpp release…', 0);
-    const info = await api('/api/engines/llama.cpp/release');
-    const release = info.release;
-    const variant = release.variants.find((item) => item.recommended) || release.variants[0];
-    if (!variant) throw new Error('No llama.cpp download is available for this PC.');
+    setSetupRow('engine', 'busy', 'Checking', 'Looking up the latest ' + engineName + ' release…', 0);
+    const info = await api('/api/engines/' + encodeURIComponent(engineId) + '/release');
+    const release = info.release || {};
+    const variants = release.variants || [];
+    const variant = variants.find((item) => item.recommended) || variants[0];
+    if (!variant) throw new Error('No ' + engineName + ' download is available for this PC.');
     setSetupRow('engine', 'busy', 'Starting', 'Downloading ' + variant.asset_name + ' (' + humanBytes(variant.size) + ')…', 0);
     try {
-      await api('/api/engines/llama.cpp/download', { method: 'POST', body: { asset_name: variant.asset_name } });
+      await api('/api/engines/' + encodeURIComponent(engineId) + '/download', { method: 'POST', body: { asset_name: variant.asset_name } });
     } catch (error) {
       if (String(error.message || '').indexOf('already downloading') < 0) throw error;
     }
-    await waitSetupJob(runId, 'engine', (job) => job.kind === 'engine' && job.engine_id === 'llama.cpp', 'Engine download');
+    setup.engineJob = engineId;
+    await waitSetupJob(runId, 'engine', (job) => job.kind === 'engine' && job.engine_id === engineId, engineName + ' download');
+    setup.engineJob = null;
     await refresh(true);
     if (setupCancelled(runId)) throw new Error('cancelled');
-    engine = findEngine('llama.cpp');
-    if (!engine || !engine.installed) throw new Error('The engine download finished but llama.cpp was not found. Open Engines for details.');
+    engine = findEngine(engineId);
+    if (!engine || !engine.installed) throw new Error('The engine download finished but ' + engineName + ' was not found. Open Engines for details.');
     setSetupRow('engine', 'done', 'Installed', engine.installed.path + (engine.installed.version ? ' (' + engine.installed.version + ')' : ''), 100);
   }
 
   async function ensureSetupModel(runId) {
     if (setupCancelled(runId)) throw new Error('cancelled');
     const modelId = setup.model ? setup.model.id : setup.selected;
+    const quantId = setup.quant ? setup.quant.quant : setup.selectedQuant;
     let model = modelById(modelId);
-    if (model && model.detected) {
-      setSetupRow('model', 'done', 'Already in the list', model.name + ' — ' + model.detected.name + ' (' + model.detected.size_text + ')', 100);
+    const quantOf = (item) => ((item && item.quants) || []).find((quant) => quant.quant === quantId) || null;
+    let quant = quantOf(model);
+    const label = (model ? model.name : modelId) + ' — ' + quantId;
+    if (quant && quant.downloaded) {
+      setSetupRow('model', 'done', 'Already in the models folder', label + ' (' + quant.size_text + ')', 100);
       return;
     }
-    setSetupRow('model', 'busy', 'Starting', 'Starting download of ' + (model ? model.name : modelId) + '…', 0);
+    setSetupRow('model', 'busy', 'Starting', 'Starting download of ' + label + '…', 0);
     try {
-      await api('/api/models/' + encodeURIComponent(modelId) + '/download', { method: 'POST' });
+      await api('/api/models/' + encodeURIComponent(modelId) + '/download', { method: 'POST', body: { quant: quantId } });
     } catch (error) {
       const text = String(error.message || '');
       if (text.indexOf('already downloading') < 0 && text.indexOf('already in your models list') < 0) throw error;
@@ -1077,12 +1358,15 @@
         return;
       }
     }
+    setup.jobQuant = quantId;
     await waitSetupJob(runId, 'model', (job) => job.kind === 'model' && job.engine_id === modelId, 'Model download');
+    setup.jobQuant = null;
     await refresh(true);
     if (setupCancelled(runId)) throw new Error('cancelled');
     model = modelById(modelId);
-    if (!model || !model.detected) throw new Error('The model download finished but the file was not found. Open Model checker for details.');
-    setSetupRow('model', 'done', 'Downloaded', model.name + ' — ' + model.detected.name + ' (' + model.detected.size_text + ')', 100);
+    quant = quantOf(model);
+    if (!model || !quant || !quant.downloaded) throw new Error('The model download finished but the file was not found. Open Model checker for details.');
+    setSetupRow('model', 'done', 'Downloaded', label + ' (' + quant.size_text + ')', 100);
   }
 
   async function beginSetupDownloads(runId) {
@@ -1116,14 +1400,22 @@
     next.disabled = false;
     next.textContent = 'Start Jarvis';
     $('setup-close').hidden = false;
-    const main = modelById(S.brains.main);
-    const engine = findEngine('llama.cpp');
-    $('setup-done-summary').textContent = 'Your main brain is ' + (main ? main.name : (setup.model ? setup.model.name : 'ready')) + '. Press Start Jarvis to start the llama.cpp engine with it.';
+    const engineId = setup.engine ? setup.engine.id : setup.selectedEngine;
+    const engineName = setup.engine ? setup.engine.name : engineId;
+    const engine = findEngine(engineId);
+    const model = modelById(setup.model ? setup.model.id : S.brains.main) || modelById(S.brains.main);
+    const quantId = setup.quant ? setup.quant.quant : setup.selectedQuant;
+    const quant = ((model && model.quants) || []).find((item) => item.quant === quantId) || null;
+    const modelName = model ? model.name : (setup.model ? setup.model.name : 'ready');
+    let summary = 'Your setup is ' + engineName + ' + ' + modelName + ' (' + quantId + '). Press Start Jarvis to start ' + engineName + ' with it.';
+    if (engineId !== 'llama.cpp') summary += ' ' + engineName + ' takes model and context details from its own config; if it does not start, open Engines for the exact message.';
+    $('setup-done-summary').textContent = summary;
     const facts = [
-      ['Main brain', main ? main.name : (setup.model ? setup.model.name : '')],
-      ['Model file', main && main.detected ? main.detected.path : 'in the models folder'],
-      ['Engine', engine && engine.installed ? engine.installed.path : 'llama.cpp installed'],
-      ['Endpoint', S.echo && S.echo.engine_url ? S.echo.engine_url : ''],
+      ['Engine', engine && engine.installed ? engineName + ' — ' + engine.installed.path : engineName],
+      ['Model', modelName],
+      ['Quant', quantId + (quant ? ' — ' + quant.size_text + ' · RAM ~' + gb(quant.ram_gb) + ' GB · VRAM ~' + gb(quant.vram_gb) + ' GB' : '')],
+      ['Model file', quant ? quant.file : 'in the models folder'],
+      ['Endpoint', engineId === 'llama.cpp' && S.echo && S.echo.engine_url ? S.echo.engine_url : 'Shown in Engines when it runs'],
       ['Settings file', S.paths.settings_file]
     ];
     $('setup-done-facts').innerHTML = facts.map((fact) => '<div><dt>' + esc(fact[0]) + '</dt><dd>' + esc(fact[1]) + '</dd></div>').join('');
@@ -1136,15 +1428,19 @@
     next.textContent = 'Starting…';
     $('setup-start-error').hidden = true;
     $('setup-running-note').hidden = true;
+    const engineId = setup.engine ? setup.engine.id : setup.selectedEngine;
+    const engineName = setup.engine ? setup.engine.name : engineId;
+    const modelName = setup.model ? setup.model.name : 'your main brain';
+    const quantName = setup.quant ? setup.quant.quant : setup.selectedQuant;
     try {
-      const result = await api('/api/engine/start', { method: 'POST' });
-      const engine = result.engine || {};
+      const result = await api('/api/engines/' + encodeURIComponent(engineId) + '/start', { method: 'POST' });
+      const status = result.engine || {};
       next.textContent = 'Jarvis is running';
       next.disabled = true;
       const running = $('setup-running-note');
       running.hidden = false;
-      running.textContent = 'Jarvis is running at ' + (engine.endpoint || (S.echo ? S.echo.engine_url : 'http://127.0.0.1:9931')) + '. You can close this window and start using Jarvis.';
-      note('Jarvis started with ' + (setup.model ? setup.model.name : 'your main brain') + '.');
+      running.textContent = 'Jarvis is running at ' + (status.endpoint || (engineId === 'llama.cpp' && S.echo ? S.echo.engine_url : 'the endpoint shown in Engines')) + '. You can close this window and start using Jarvis.';
+      note('Jarvis started with ' + engineName + ' and ' + modelName + ' (' + quantName + ').');
       await refresh(true);
     } catch (error) {
       next.disabled = false;
@@ -1437,11 +1733,12 @@
       await refresh(true);
     } else if (action === 'model-download') {
       const id = target.dataset.model;
+      const quant = target.dataset.quant;
       const model = modelById(id);
       target.disabled = true;
       try {
-        await api('/api/models/' + encodeURIComponent(id) + '/download', { method: 'POST' });
-        note('Downloading ' + (model ? model.name : id) + '. Progress is shown in the Model checker.');
+        await api('/api/models/' + encodeURIComponent(id) + '/download', { method: 'POST', body: { quant: quant || null } });
+        note('Downloading ' + (model ? model.name : id) + (quant ? ' — ' + quant : '') + '. Progress is shown in the Model checker.');
       } catch (error) { note(error.message, 'error'); }
       await refresh(true);
     } else if (action === 'model-download-cancel') {
@@ -1559,11 +1856,15 @@
     const context = parseInt($('eng-context').value, 10);
     const threadsRaw = $('eng-threads').value.trim();
     const gpuRaw = $('eng-gpu').value.trim();
+    const kvCacheType = $('eng-kv-cache').value;
+    const gpuLayersRaw = $('eng-gpu-layers').value.trim();
     const body = {
       port: port,
       context_tokens: context,
       threads: threadsRaw === '' ? null : parseInt(threadsRaw, 10),
-      gpu_device: gpuRaw === '' ? null : gpuRaw
+      gpu_device: gpuRaw === '' ? null : gpuRaw,
+      kv_cache_type: kvCacheType,
+      gpu_layers: gpuLayersRaw === '' ? null : parseInt(gpuLayersRaw, 10)
     };
     try {
       const result = await api('/api/engine/settings', { method: 'POST', body: body });
@@ -1651,15 +1952,43 @@
   $('echo-enabled').addEventListener('change', onEchoToggle);
   $('startup-enabled').addEventListener('change', onStartupToggle);
   $('about-update-btn').addEventListener('click', checkForUpdates);
-  $('setup-models').addEventListener('change', (event) => {
-    const radio = event.target.closest ? event.target.closest('input[name="setup-brain"]') : null;
+  $('pet-enabled').addEventListener('change', savePetSettings);
+  $('pet-size').addEventListener('change', savePetSettings);
+  $('pet-save').addEventListener('click', savePetSettings);
+  $('pet-choices').addEventListener('change', (event) => {
+    const radio = event.target.closest ? event.target.closest('input[name="pet-choice"]') : null;
     if (!radio) return;
-    setup.selected = radio.value;
-    document.querySelectorAll('.setup-model-card').forEach((card) => {
+    document.querySelectorAll('.pet-card').forEach((card) => {
+      card.classList.toggle('selected', card.dataset.pet === radio.value);
+    });
+    savePetSettings();
+  });
+  $('setup-engines').addEventListener('change', (event) => {
+    const radio = event.target.closest ? event.target.closest('input[name="setup-engine"]') : null;
+    if (!radio) return;
+    setup.selectedEngine = radio.value;
+    document.querySelectorAll('[data-setup-engine]').forEach((card) => {
+      card.classList.toggle('selected', card.dataset.setupEngine === setup.selectedEngine);
+    });
+  });
+  $('setup-models').addEventListener('change', (event) => {
+    const radio = event.target.closest ? event.target.closest('input[name="setup-model"]') : null;
+    if (!radio) return;
+    selectSetupModel(radio.value);
+    document.querySelectorAll('[data-setup-model]').forEach((card) => {
       card.classList.toggle('selected', card.dataset.setupModel === setup.selected);
     });
   });
+  $('setup-quants').addEventListener('change', (event) => {
+    const radio = event.target.closest ? event.target.closest('input[name="setup-quant"]') : null;
+    if (!radio) return;
+    setup.selectedQuant = radio.value;
+    document.querySelectorAll('[data-setup-quant]').forEach((card) => {
+      card.classList.toggle('selected', card.dataset.setupQuant === setup.selectedQuant);
+    });
+  });
   $('setup-next').addEventListener('click', setupNext);
+  $('setup-back').addEventListener('click', setupBack);
   $('setup-skip').addEventListener('click', skipSetup);
   $('setup-cancel').addEventListener('click', cancelSetup);
   $('setup-close').addEventListener('click', () => {
@@ -1670,7 +1999,7 @@
     // Escape must not leave setup halfway without stopping its downloads.
     event.preventDefault();
     if (setup.step === 'progress') cancelSetup();
-    else if (setup.step === 'picker') skipSetup();
+    else if (setup.step === 'engine' || setup.step === 'model' || setup.step === 'quant') skipSetup();
     else if (setup.step === 'done') {
       setup.finished = true;
       closeSetupDialog();

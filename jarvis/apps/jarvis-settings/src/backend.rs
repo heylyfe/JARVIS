@@ -106,6 +106,10 @@ impl JarvisBackend {
                     self.has_bigger_brain()
                         .then(|| SettingValue::String(engine_url()))
                 }),
+            // The pet settings written by the Jarvis settings page. The pill
+            // reads these two keys through this backend.
+            "jarvis.pill.companion" => Some(SettingValue::String(self.settings.pet.companion())),
+            "jarvis.pill.pet_size" => Some(SettingValue::Integer(self.settings.pet.size as i64)),
             _ => None,
         }
     }
@@ -308,6 +312,41 @@ mod tests {
         assert_eq!(
             loaded.legacy_lyfeos.get("performance.mode"),
             Some(&Value::String("gaming".into()))
+        );
+    }
+
+    #[test]
+    fn pet_settings_are_exposed_to_the_pill_reader() {
+        let (mut backend, _dir) = temp_backend(serde_json::json!({}));
+        assert_eq!(
+            backend.read("jarvis.pill.companion").unwrap(),
+            Some(SettingValue::String("sunset".into()))
+        );
+        assert_eq!(
+            backend.read("jarvis.pill.pet_size").unwrap(),
+            Some(SettingValue::Integer(2))
+        );
+        let mut settings = backend.settings().clone();
+        settings.pet = crate::settings::PetConfig {
+            enabled: true,
+            pet: "owl".to_string(),
+            size: 3,
+        };
+        let (mut backend, _dir) = temp_backend_from(settings);
+        assert_eq!(
+            backend.read("jarvis.pill.companion").unwrap(),
+            Some(SettingValue::String("owl".into()))
+        );
+        assert_eq!(
+            backend.read("jarvis.pill.pet_size").unwrap(),
+            Some(SettingValue::Integer(3))
+        );
+        let mut settings = backend.settings().clone();
+        settings.pet.enabled = false;
+        let (mut backend, _dir) = temp_backend_from(settings);
+        assert_eq!(
+            backend.read("jarvis.pill.companion").unwrap(),
+            Some(SettingValue::String("none".into()))
         );
     }
 

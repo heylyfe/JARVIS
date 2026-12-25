@@ -60,21 +60,31 @@ pub struct DownloadRequest {
 }
 
 impl DownloadRequest {
-    /// Builds a model download from the catalog's verified link.
+    /// Builds a model download for the model's default quant.
     pub fn for_model(model_id: &str) -> Result<Self, String> {
+        Self::for_model_quant(model_id, None)
+    }
+
+    /// Builds a model download from the catalog's verified link. When `quant`
+    /// is `None` or empty the model's default quant is used; an unknown quant
+    /// is refused instead of silently downloading another file.
+    pub fn for_model_quant(model_id: &str, quant: Option<&str>) -> Result<Self, String> {
         let choice = catalog::model(model_id)
             .ok_or_else(|| format!("Unknown model: {model_id}"))?;
-        let download = choice
-            .download
-            .ok_or_else(|| format!("{} has no stable direct download.", choice.name))?;
+        let quant = match quant.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => choice
+                .quant(name)
+                .ok_or_else(|| format!("{} has no {} quant.", choice.name, name))?,
+            None => choice.default_quant(),
+        };
         Ok(Self {
             engine_id: choice.id.to_string(),
             kind: DownloadKind::Model,
             tag: "Hugging Face".to_string(),
-            asset_name: download.file.to_string(),
-            url: download.url.to_string(),
-            size: download.size_bytes,
-            digest: download.sha256.map(|sha| format!("sha256:{sha}")),
+            asset_name: quant.file.to_string(),
+            url: quant.url.to_string(),
+            size: quant.size_bytes,
+            digest: quant.sha256.map(|sha| format!("sha256:{sha}")),
         })
     }
 }
@@ -1355,6 +1365,17 @@ mod tests {
         for choice in catalog::MODELS {
             assert!(DownloadRequest::for_model(choice.id).is_ok(), "{}", choice.id);
         }
+        let lfm = DownloadRequest::for_model("lfm3-1.7b").unwrap();
+        assert_eq!(lfm.asset_name, "LFM3-1.7B-Q8_0.gguf");
+        assert_eq!(lfm.size, 1_846_238_496);
+        let lfm_q4 = DownloadRequest::for_model_quant("lfm3-1.7b", Some("Q4_K_M")).unwrap();
+        assert_eq!(lfm_q4.asset_name, "LFM3-1.7B-Q4_K_M.gguf");
+        assert_eq!(lfm_q4.size, 1_099_627_808);
+        assert!(DownloadRequest::for_model_quant("lfm3-1.7b", Some("Q2_K")).is_err());
+        assert!(DownloadRequest::for_model_quant("gemma4-12b", Some("F16")).is_err());
+        let gemma = DownloadRequest::for_model("gemma4-12b").unwrap();
+        assert_eq!(gemma.size, 7_381_382_240);
+        assert!(gemma.asset_name.ends_with("-Q4_K.gguf"));
     }
 
     #[test]

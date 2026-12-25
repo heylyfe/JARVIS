@@ -10,6 +10,7 @@ pub mod download;
 pub mod engine;
 pub mod hardware;
 pub mod monitor;
+pub mod pet;
 pub mod release;
 pub mod scanner;
 pub mod server;
