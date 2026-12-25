@@ -1801,6 +1801,7 @@ fn monitored_engines(state: &AppState, settings: &JarvisSettings) -> Vec<Monitor
                     .clone()
                     .or_else(|| (!default_endpoint.is_empty()).then_some(default_endpoint)),
                 api_key_file: (*id == "llama.cpp").then(|| state.paths.api_key_file.clone()),
+                log_file: (!status.log_file.is_empty()).then(|| PathBuf::from(&status.log_file)),
             }
         })
         .collect()

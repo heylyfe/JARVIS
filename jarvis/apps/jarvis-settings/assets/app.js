@@ -643,6 +643,30 @@
     setText('mon-ram-note', ram.note || '');
 
     const running = M.running_engines || [];
+    const sp = M.speed || {};
+    const speedPill = $('mon-speed-engine');
+    speedPill.textContent = sp.engine_name || (running.length ? 'No speed reported' : 'No engine');
+    speedPill.className = 'pill' + (sp.reported ? ' accent' : '');
+    if (sp.tokens_per_second !== null && sp.tokens_per_second !== undefined) {
+      setBig('mon-speed-tps', (Math.round(Number(sp.tokens_per_second) * 10) / 10).toFixed(1) + ' tok/s', false);
+    } else {
+      setBig('mon-speed-tps', 'Not reported', true);
+    }
+    setText('mon-speed-tps-note', sp.tokens_per_second_note || '');
+    if (sp.model_load_ms !== null && sp.model_load_ms !== undefined) {
+      const ms = Number(sp.model_load_ms);
+      setBig('mon-speed-load', ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : Math.round(ms) + ' ms', false);
+    } else {
+      setBig('mon-speed-load', 'Not reported', true);
+    }
+    setText('mon-speed-load-note', sp.model_load_note || '');
+    if (sp.reply_latency_ms !== null && sp.reply_latency_ms !== undefined) {
+      const ms = Number(sp.reply_latency_ms);
+      setBig('mon-speed-latency', ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : Math.round(ms) + ' ms', false);
+    } else {
+      setBig('mon-speed-latency', 'Not reported', true);
+    }
+    setText('mon-speed-latency-note', sp.reply_latency_note || '');
     const runningNames = running.map((e) => e.name + (e.pid ? ' (PID ' + e.pid + ')' : ''));
     setText('mon-model-name', M.loaded_model || (running.length ? 'Model not reported' : 'No model loaded'));
     setText('mon-model-sub', running.length ? 'Running: ' + runningNames.join(', ') : 'No Jarvis engine is running');
@@ -662,7 +686,7 @@
     }
     setText('monitor-sources',
       'Context: ' + (c.reported ? 'read from llama-server /props and /slots' : 'from the running engine when it reports it') +
-      '. VRAM total: the shared Windows GPU sensor package used by resource-engine; VRAM used: Windows GPU Process Memory counters for the running Jarvis engine. RAM: Windows physical memory or Linux /proc/meminfo. Power: nvidia-smi or a Linux hwmon sensor when present. No value is estimated.');
+      '. Speed: tokens per second from llama-server /metrics, model load time from its log, reply latency only when the engine reports it. VRAM total: the shared Windows GPU sensor package used by resource-engine; VRAM used: Windows GPU Process Memory counters for the running Jarvis engine. RAM: Windows physical memory or Linux /proc/meminfo. Power: nvidia-smi or a Linux hwmon sensor when present. No value is estimated.');
   }
 
   /* ---------- model checker ---------- */

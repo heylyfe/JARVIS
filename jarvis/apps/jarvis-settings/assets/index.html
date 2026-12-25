@@ -97,6 +97,32 @@
           <div class="hint" id="mon-model-note"></div>
         </article>
       </div>
+      <div class="card" id="mon-speed">
+        <div class="row-between">
+          <div class="grow">
+            <h3>Speed</h3>
+            <p class="hint">Speed numbers for the running engine. Values come from the engine itself; when it does not report one, this says “Not reported”.</p>
+          </div>
+          <div class="btn-row"><span id="mon-speed-engine" class="pill">No engine</span></div>
+        </div>
+        <div class="monitor-grid speed-grid">
+          <div class="mon-tile">
+            <div class="label">Tokens per second</div>
+            <div class="mon-big muted" id="mon-speed-tps">Not reported</div>
+            <div class="hint" id="mon-speed-tps-note"></div>
+          </div>
+          <div class="mon-tile">
+            <div class="label">Model load time</div>
+            <div class="mon-big muted" id="mon-speed-load">Not reported</div>
+            <div class="hint" id="mon-speed-load-note"></div>
+          </div>
+          <div class="mon-tile">
+            <div class="label">Reply latency</div>
+            <div class="mon-big muted" id="mon-speed-latency">Not reported</div>
+            <div class="hint" id="mon-speed-latency-note"></div>
+          </div>
+        </div>
+      </div>
       <div class="card">
         <div class="row-between">
           <div class="grow">

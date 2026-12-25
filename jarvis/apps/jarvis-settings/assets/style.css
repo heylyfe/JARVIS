@@ -371,6 +371,7 @@ input:focus-visible, select:focus-visible { outline: var(--focus-w) solid var(--
 .monitor-warnings p + p { margin-top: 6px; }
 .monitor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .mon-tile { margin-bottom: 0; }
+.speed-grid { margin: 12px 0 0; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
 .mon-big { margin-top: 4px; font-family: var(--font-serif); font-size: 28px; font-weight: 600; line-height: 1.2; word-break: break-word; }
 .mon-big.muted { color: var(--muted); font-size: 22px; }
 .mon-bar { height: 12px; margin: 10px 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--raised); overflow: hidden; }

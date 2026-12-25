@@ -4,6 +4,7 @@
 //! `hardware.rs`, llama-server's own `/props` + `/slots`, and the existing
 //! per-process GPU memory counters.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,6 +81,43 @@ pub struct RamReadout {
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct SpeedReadout {
+    /// True when the running engine reported at least one speed number.
+    pub reported: bool,
+    pub engine_id: Option<String>,
+    pub engine_name: Option<String>,
+    pub tokens_per_second: Option<f64>,
+    pub tokens_per_second_note: String,
+    pub model_load_ms: Option<f64>,
+    pub model_load_note: String,
+    pub reply_latency_ms: Option<f64>,
+    pub reply_latency_note: String,
+}
+
+impl SpeedReadout {
+    fn unreported(engine_id: Option<String>, engine_name: Option<String>, note: &str) -> Self {
+        Self {
+            reported: false,
+            engine_id,
+            engine_name,
+            tokens_per_second: None,
+            tokens_per_second_note: note.to_string(),
+            model_load_ms: None,
+            model_load_note: note.to_string(),
+            reply_latency_ms: None,
+            reply_latency_note: note.to_string(),
+        }
+    }
+
+    fn finish(mut self) -> Self {
+        self.reported = self.tokens_per_second.is_some()
+            || self.model_load_ms.is_some()
+            || self.reply_latency_ms.is_some();
+        self
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct RunningEngine {
     pub id: String,
     pub name: String,
@@ -93,6 +131,7 @@ pub struct MonitorSnapshot {
     pub vram: VramReadout,
     pub power: PowerReadout,
     pub ram: RamReadout,
+    pub speed: SpeedReadout,
     pub loaded_model: Option<String>,
     pub loaded_engine: Option<String>,
     pub running_engines: Vec<RunningEngine>,
@@ -110,6 +149,7 @@ pub struct MonitoredEngine {
     pub pid: Option<u32>,
     pub endpoint: Option<String>,
     pub api_key_file: Option<PathBuf>,
+    pub log_file: Option<PathBuf>,
 }
 
 /// Reads context/model stats from an engine's own API. A real engine that
@@ -122,6 +162,195 @@ pub trait ContextProbe: Send + Sync {
         endpoint: &str,
         api_key_file: Option<&Path>,
     ) -> ContextReadout;
+}
+
+/// Reads speed values the running engine already reports. It never estimates:
+/// missing values stay `None` with a short note that says why.
+pub trait SpeedProbe: Send + Sync {
+    fn probe(&self, engine: &MonitoredEngine) -> SpeedReadout;
+}
+
+/// Used by MonitorService::new when a test does not supply a speed probe.
+/// Production uses HttpSpeedProbe through MonitorService::system().
+pub struct NoSpeedProbe;
+
+impl SpeedProbe for NoSpeedProbe {
+    fn probe(&self, engine: &MonitoredEngine) -> SpeedReadout {
+        SpeedReadout::unreported(
+            Some(engine.id.clone()),
+            Some(engine.name.clone()),
+            "Speed is not reported.",
+        )
+    }
+}
+
+/// Prometheus sample lines from llama-server `/metrics`, keyed by metric name.
+pub fn parse_prometheus_metrics(text: &str) -> BTreeMap<String, f64> {
+    let mut metrics = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let name = fields.next().unwrap_or_default();
+        let Some(value) = fields.next().and_then(|value| value.parse::<f64>().ok()) else {
+            continue;
+        };
+        if !value.is_finite() {
+            continue;
+        }
+        let base = name.split('{').next().unwrap_or(name);
+        metrics.insert(base.to_string(), value);
+    }
+    metrics
+}
+
+/// Generation tokens per second from llama.cpp metrics: the gauge when it is
+/// positive, otherwise the two token counters. Never returns zero as a speed.
+pub fn parse_generation_tps(metrics: &BTreeMap<String, f64>) -> Option<f64> {
+    if let Some(gauge) = metrics
+        .get("llamacpp:predicted_tokens_seconds")
+        .copied()
+        .filter(|value| value.is_finite() && *value > 0.0)
+    {
+        return Some(gauge);
+    }
+    let tokens = metrics.get("llamacpp:tokens_predicted_total")?;
+    let seconds = metrics.get("llamacpp:tokens_predicted_seconds_total")?;
+    if *tokens > 0.0 && *seconds > 0.0 {
+        Some(tokens / seconds)
+    } else {
+        None
+    }
+}
+
+/// The `load time = 1234.56 ms` line that llama.cpp prints after loading a
+/// model. `None` when the log has no such line.
+pub fn parse_load_time_ms(text: &str) -> Option<f64> {
+    let mut found = None;
+    for line in text.lines() {
+        if !line.contains("load time") {
+            continue;
+        }
+        let Some(before_ms) = line.split(" ms").next() else {
+            continue;
+        };
+        if before_ms == line.trim() {
+            continue;
+        }
+        let Some(number) = before_ms.split_whitespace().last() else {
+            continue;
+        };
+        if let Ok(ms) = number.parse::<f64>() {
+            if ms.is_finite() && ms > 0.0 {
+                found = Some(ms);
+            }
+        }
+    }
+    found
+}
+
+/// Real speed probe over loopback HTTP and the managed engine log.
+pub struct HttpSpeedProbe {
+    agent: ureq::Agent,
+}
+
+impl HttpSpeedProbe {
+    pub fn new() -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_millis(600))
+            .timeout_read(Duration::from_millis(900))
+            .timeout_write(Duration::from_millis(400))
+            .build();
+        Self { agent }
+    }
+
+    fn get_text(&self, url: &str, bearer: Option<&str>) -> Result<String, String> {
+        let mut request = self.agent.get(url).set("User-Agent", "jarvis-settings/0.1");
+        if let Some(token) = bearer {
+            request = request.set("Authorization", &format!("Bearer {token}"));
+        }
+        let response = request.call().map_err(|error| match error {
+            ureq::Error::Status(code, _) => format!("HTTP {code}"),
+            other => format!("{other}"),
+        })?;
+        response
+            .into_string()
+            .map_err(|error| format!("could not read metrics: {error}"))
+    }
+}
+
+impl Default for HttpSpeedProbe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpeedProbe for HttpSpeedProbe {
+    fn probe(&self, engine: &MonitoredEngine) -> SpeedReadout {
+        let mut readout = SpeedReadout::unreported(
+            Some(engine.id.clone()),
+            Some(engine.name.clone()),
+            "",
+        );
+        if engine.id != "llama.cpp" {
+            let name = &engine.name;
+            readout.tokens_per_second_note = format!("{name} does not report tokens per second.");
+            readout.model_load_note = format!("{name} does not report model load time.");
+            readout.reply_latency_note = format!("{name} does not report reply latency.");
+            return readout.finish();
+        }
+        let endpoint = engine.endpoint.as_deref().unwrap_or("");
+        let base = endpoint.strip_suffix("/v1").unwrap_or(endpoint).trim_end_matches('/');
+        let token = engine
+            .api_key_file
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
+        match self.get_text(&format!("{base}/metrics"), token.as_deref()) {
+            Ok(text) => {
+                let metrics = parse_prometheus_metrics(&text);
+                match parse_generation_tps(&metrics) {
+                    Some(tps) => {
+                        readout.tokens_per_second = Some((tps * 10.0).round() / 10.0);
+                        readout.tokens_per_second_note =
+                            "Generation speed from llama-server /metrics.".to_string();
+                    }
+                    None => {
+                        readout.tokens_per_second_note =
+                            "llama-server /metrics has no generation speed yet.".to_string();
+                    }
+                }
+            }
+            Err(error) => {
+                readout.tokens_per_second_note =
+                    format!("llama-server did not answer /metrics ({error}).");
+            }
+        }
+        match engine.log_file.as_deref().map(std::fs::read_to_string) {
+            Some(Ok(text)) => match parse_load_time_ms(&text) {
+                Some(ms) => {
+                    readout.model_load_ms = Some(ms);
+                    readout.model_load_note = "Model load time from the llama-server log.".to_string();
+                }
+                None => {
+                    readout.model_load_note =
+                        "The llama-server log has no load time line.".to_string();
+                }
+            },
+            Some(Err(error)) => {
+                readout.model_load_note = format!("Could not read the engine log: {error}.");
+            }
+            None => {
+                readout.model_load_note = "No engine log file is available.".to_string();
+            }
+        }
+        readout.reply_latency_note =
+            "llama-server does not report reply latency.".to_string();
+        readout.finish()
+    }
 }
 
 /// Dedicated GPU memory of one process, in bytes. `None` when unreadable.
@@ -506,6 +735,7 @@ pub struct MonitorService {
     hardware: Arc<dyn HardwareSource>,
     probe: Arc<dyn ContextProbe>,
     process_vram: Arc<dyn ProcessVram>,
+    speed_probe: Arc<dyn SpeedProbe>,
 }
 
 impl MonitorService {
@@ -518,7 +748,14 @@ impl MonitorService {
             hardware,
             probe,
             process_vram,
+            speed_probe: Arc::new(NoSpeedProbe),
         }
+    }
+
+    /// Adds the real speed probe. Tests can pass a fake through this too.
+    pub fn with_speed_probe(mut self, speed_probe: Arc<dyn SpeedProbe>) -> Self {
+        self.speed_probe = speed_probe;
+        self
     }
 
     pub fn system() -> Self {
@@ -527,6 +764,12 @@ impl MonitorService {
             Arc::new(HttpContextProbe::new()),
             Arc::new(DefaultProcessVram),
         )
+        .with_speed_probe(Arc::new(HttpSpeedProbe::new()))
+    }
+
+    /// Total dedicated VRAM from the real hardware sensor, when it reports it.
+    pub fn vram_total_bytes(&self) -> Option<u64> {
+        self.hardware.read().vram_total_bytes.filter(|bytes| *bytes > 0)
     }
 
     pub fn snapshot(&self, engines: &[MonitoredEngine], config: &MonitorConfig) -> MonitorSnapshot {
@@ -719,12 +962,22 @@ impl MonitorService {
             },
         };
 
+        let speed = match running.first() {
+            Some(engine) => self.speed_probe.probe(engine),
+            None => SpeedReadout::unreported(
+                None,
+                None,
+                "No Jarvis engine is running, so speed is not reported.",
+            ),
+        };
+
         let warnings = warning_lines(&vram, &context, config);
         MonitorSnapshot {
             context,
             vram,
             power,
             ram,
+            speed,
             loaded_model,
             loaded_engine,
             running_engines,
@@ -805,6 +1058,7 @@ mod tests {
             pid,
             endpoint: Some("http://127.0.0.1:1/v1".to_string()),
             api_key_file: None,
+            log_file: None,
         }
     }
 
@@ -1148,7 +1402,50 @@ mod tests {
         assert_eq!(snapshot.power.reported, false);
         assert_eq!(snapshot.ram.reported, true);
         assert_eq!(snapshot.ram.percent_used, Some(50.0));
+        assert_eq!(snapshot.speed.reported, false);
+        assert!(snapshot.speed.tokens_per_second_note.contains("No Jarvis engine"));
         assert!(snapshot.warnings.is_empty());
+    }
+
+    #[test]
+    fn speed_reads_real_llama_metrics_and_log_load_time_and_marks_latency_not_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = dir.path().join("llama-api-key.txt");
+        std::fs::write(&key_file, "secret-test-key\n").unwrap();
+        let log_file = dir.path().join("engine.log");
+        std::fs::write(
+            &log_file,
+            "[stderr] llama_perf_context_print:        load time =    2345.67 ms\n[stderr] llama_perf_context_print:       eval time = 100.00 ms\n",
+        )
+        .unwrap();
+        let body = "# HELP llamacpp:predicted_tokens_seconds generation speed\nllamacpp:predicted_tokens_seconds 42.53\nllamacpp:tokens_predicted_total 100\nllamacpp:tokens_predicted_seconds_total 4\n".to_string();
+        let base = serve_json(vec![("/metrics", 200, body, Some("secret-test-key".to_string()))]);
+        let mut llama = engine("llama.cpp", "llama.cpp", true, Some(77));
+        llama.endpoint = Some(format!("{base}/v1"));
+        llama.api_key_file = Some(key_file);
+        llama.log_file = Some(log_file);
+        let readout = HttpSpeedProbe::new().probe(&llama);
+        assert_eq!(readout.tokens_per_second, Some(42.5));
+        assert_eq!(readout.model_load_ms, Some(2345.67));
+        assert_eq!(readout.reply_latency_ms, None);
+        assert!(readout.reply_latency_note.contains("does not report reply latency"));
+        assert!(readout.reported);
+
+        // The two counters are the fallback when the gauge is missing or zero.
+        let mut metrics = parse_prometheus_metrics(
+            "llamacpp:predicted_tokens_seconds 0\nllamacpp:tokens_predicted_total 90\nllamacpp:tokens_predicted_seconds_total 3\n",
+        );
+        assert_eq!(parse_generation_tps(&metrics), Some(30.0));
+        metrics.clear();
+        assert_eq!(parse_generation_tps(&metrics), None);
+        assert_eq!(parse_load_time_ms("no timing here\n"), None);
+
+        // Non-llama engines report nothing instead of guessing.
+        let other = engine("strata", "Strata", true, Some(88));
+        let readout = HttpSpeedProbe::new().probe(&other);
+        assert!(!readout.reported);
+        assert!(readout.tokens_per_second.is_none());
+        assert!(readout.tokens_per_second_note.contains("Strata does not report"));
     }
 
     #[test]
