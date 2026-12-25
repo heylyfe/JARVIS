@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Install Jarvis on Linux: build release binaries, copy them to ~/.local/bin,
+# and add a desktop entry that opens the settings screen.
+# Safe to run more than once. It never writes to LyfeOS files.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN_DIR="$HOME/.local/bin"
+APPLICATIONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+DESKTOP_FILE="$APPLICATIONS_DIR/jarvis.desktop"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/jarvis/build}"
+
+if [[ "$(uname -s)" != "Linux" ]]; then
+  echo "install.sh is for Linux. Use the Windows build steps in README.md on Windows." >&2
+  exit 1
+fi
+
+if ! command -v cargo >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+  cat >&2 <<'EOF'
+Rust is not installed, so Jarvis cannot be built yet.
+
+Install Rust with this exact command:
+
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+
+Then load Rust into this shell and run install.sh again:
+
+  . "$HOME/.cargo/env"
+  ./install.sh
+EOF
+  exit 1
+fi
+
+RUST_VERSION="$(rustc --version | awk '{print $2}')"
+RUST_MAJOR="${RUST_VERSION%%.*}"
+RUST_REST="${RUST_VERSION#*.}"
+RUST_MINOR="${RUST_REST%%.*}"
+if [[ "$RUST_MAJOR" -lt 1 || ( "$RUST_MAJOR" -eq 1 && "$RUST_MINOR" -lt 85 ) ]]; then
+  echo "Rust 1.85 or newer is needed; found $RUST_VERSION." >&2
+  echo "Update it with: rustup update stable" >&2
+  exit 1
+fi
+
+build_and_install() {
+  local manifest="$1"
+  local binary="$2"
+  echo "Building $binary (release)..."
+  cargo build --release --locked --manifest-path "$ROOT/$manifest"
+  local built="$CARGO_TARGET_DIR/release/$binary"
+  if [[ ! -f "$built" ]]; then
+    echo "Build finished but $built was not found." >&2
+    exit 1
+  fi
+  mkdir -p "$BIN_DIR"
+  install -m 0755 "$built" "$BIN_DIR/$binary"
+  echo "  installed $BIN_DIR/$binary"
+}
+
+build_and_install "jarvis/apps/jarvis-settings/Cargo.toml" "jarvis-settings"
+build_and_install "jarvis/apps/jarvis-host/Cargo.toml" "jarvis-host"
+build_and_install "jarvis/apps/jarvis-pill/Cargo.toml" "jarvis-pill-demo"
+
+# Quote the path only if the home folder has spaces; --open stays outside.
+if [[ "$BIN_DIR" == *" "* ]]; then
+  EXEC_LINE="\"$BIN_DIR/jarvis-settings\" --open"
+else
+  EXEC_LINE="$BIN_DIR/jarvis-settings --open"
+fi
+
+mkdir -p "$APPLICATIONS_DIR"
+cat > "$DESKTOP_FILE" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Jarvis Settings
+Comment=Open Jarvis settings and live Monitor
+Exec=$EXEC_LINE
+Icon=utilities-system-monitor
+Terminal=false
+Categories=Utility;System;
+StartupNotify=false
+EOF
+chmod 0644 "$DESKTOP_FILE"
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$APPLICATIONS_DIR" >/dev/null 2>&1 || true
+fi
+echo "  installed $DESKTOP_FILE"
+
+echo
+echo "Jarvis is installed."
+echo "Start the settings screen with:"
+echo "  $BIN_DIR/jarvis-settings"
+echo "  $BIN_DIR/jarvis-settings --open   # also opens it in the browser"
+echo "Or launch Jarvis Settings from the applications menu."
+if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
+  echo "Note: $BIN_DIR is not in PATH; use the full path above or add ~/.local/bin to PATH."
+fi

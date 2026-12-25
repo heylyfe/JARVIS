@@ -71,8 +71,9 @@ crates.io and `https://github.com/deegolol/echo` (pinned revision for
 
 Many parts are Windows-focused for now: `desktop-agent`, the `jarvis-pill`
 overlay, and some `jarvis-host` features use Windows APIs. Linux support is in
-progress: see [docs/LINUX.md](docs/LINUX.md) for what runs on Linux, how to
-build and start it, and what does not work yet.
+progress: see [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md) for the one-line
+install and removal, and [docs/LINUX.md](docs/LINUX.md) for what runs on Linux,
+how to build and start it, and what does not work yet.
 
 ## Jarvis settings app
 

@@ -1,0 +1,57 @@
+# Install Jarvis on Linux
+
+## Install
+
+```sh
+./install.sh
+```
+
+It needs Rust 1.85 or newer. If Rust is missing, the script prints the exact install command:
+`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`. You also need a C compiler and `pkg-config` (`build-essential pkg-config` on Debian/Ubuntu).
+
+## Start
+
+```sh
+~/.local/bin/jarvis-settings
+```
+
+That serves the settings screen and Monitor at `http://127.0.0.1:5199/`. Add `--open` to open it in your browser too. The **Jarvis Settings** desktop entry does the same from the applications menu. `~/.local/bin/jarvis-host` is the host (for example `jarvis-host mic-test`). Run `./install.sh` again after an update; it is safe to run twice.
+
+## Where things live
+
+- Binaries: `~/.local/bin/jarvis-settings`, `~/.local/bin/jarvis-host`, `~/.local/bin/jarvis-pill-demo`.
+- Desktop entry: `~/.local/share/applications/jarvis.desktop` (or `$XDG_DATA_HOME/applications/jarvis.desktop`).
+- Settings: `~/.config/Jarvis/settings.json` (or `$XDG_CONFIG_HOME/Jarvis/settings.json`).
+- API key and engine logs: next to the settings file (`llama-api-key.txt`, `engine.log`, `engine-<id>.log`).
+- Models and downloaded engines: `~/.local/share/Jarvis/models` (or `$XDG_DATA_HOME/Jarvis/models`); engines go under `models/engines/<id>/<version>/`.
+- Build cache: `~/.cache/jarvis/build` (or set `CARGO_TARGET_DIR` before running the installer).
+
+## Remove
+
+```sh
+./uninstall.sh
+```
+
+It removes the three binaries, `jarvis.desktop` and the default build cache. It leaves your settings and models in place, and is safe to run twice. The old LyfeOS settings file is only ever read, never written.
+
+## What works on Linux
+
+- The settings screen with the live Monitor: RAM from `/proc/meminfo`; VRAM from AMD/Intel sysfs or NVIDIA `nvidia-smi`; power from `nvidia-smi` or hwmon; context tokens from llama.cpp, and model/endpoint info from Strata and Magnitude.
+- Engine downloads, Start/Stop and logs for llama.cpp, Strata and Magnitude (headless on loopback). Unsloth Studio is store-only.
+- Model downloads with size/SHA-256 checks, resume and cancel; the Model checker scan/import; model removal (a model in use by a running engine is refused).
+- `jarvis-host` console mode and `mic-test`; the voice bridge library and test worker; `jarvis-pill-demo` prints pill states in the terminal.
+
+## Notes
+
+- Strata's downloaded package is the control (headless) bundle; it does not include Strata's GPU engine. With the engine installed and a Strata run config it starts normally. On a PC without that engine, Strata's built-in scripted engine can be selected for a smoke test with `POST /api/engines/strata/settings` and `{"port":8080,"profile":"/path/to/run.json","engine":"mock"}`; the run config needs `exe`, `tokenizer` and `args` fields. The Monitor then reads the model id and context limit that Strata reports.
+- Magnitude installs its own inference engine on its first `serve` start (about 336 MB) and answers on loopback.
+- `--features native-audio` builds and links when the ALSA development headers and library are available; on a machine without root they can be downloaded as `.deb` files and extracted. Real microphone/speaker capture still needs a test on a PC with audio hardware.
+
+## Windows-only for now
+
+- The floating pill overlay window (the Linux demo prints states only).
+- Global push-to-talk hotkey and live focus/activity policies.
+- Game detection, Resource Engine sensors and Session.
+- Windows performance-mode switching, sound/media/lock/sleep and app launching through the Desktop Agent.
+- Windows per-process GPU memory counters; Linux reports system-wide VRAM from the driver instead.
+- Live microphone/speaker capture with `native-audio` still needs a real Linux audio test, even though the feature now builds and links.

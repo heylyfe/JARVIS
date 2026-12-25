@@ -1,5 +1,7 @@
 # Jarvis on Linux
 
+For the quick install script, desktop entry and removal, see [INSTALL-LINUX.md](INSTALL-LINUX.md).
+
 Jarvis runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), the host in console mode, the voice bridge library and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
 
 ## Install Rust
@@ -53,14 +55,14 @@ The host reads the same Jarvis settings file. Without `--llama-*` flags it start
 ## Engines that work on Linux
 
 - **llama.cpp**: download from the Engines card (Linux x64 asset), then Start/Stop and log work. Start is headless on `127.0.0.1`, no web UI. Use the Monitor context tile for its live token use.
-- **Strata** and **Magnitude**: store, Start/Stop and log use the same headless process control when their Linux assets are installed. Strata needs a saved Strata run config (`strata serve --profile`); Magnitude runs `magnitude serve`.
+- **Strata** and **Magnitude**: store, Start/Stop and log use the same headless process control when their Linux assets are installed. Strata needs a saved Strata run config (`strata serve --profile`); the downloaded Strata control bundle does not include its GPU engine, so without that engine you can set `strata.engine` to `"mock"` through `/api/engines/strata/settings` for a scripted smoke test. Magnitude runs `magnitude serve` and installs its inference engine on first start.
 - **Unsloth Studio**: store-only on every OS. It is never started or opened.
 
 The Monitor reads RAM from `/proc/meminfo`, AMD (`amdgpu`) VRAM used and total from `/sys/class/drm/card*/device/mem_info_vram_used` and `mem_info_vram_total`, Intel when the driver reports the same files, NVIDIA with `nvidia-smi`, and power from `nvidia-smi` or hwmon `power1_average`. Anything a machine does not report shows "Not reported" with the reason.
 
 ## What does not work yet on Linux
 
-- Microphone and speaker capture (`native-audio` needs the ALSA development package, and it has not been tested on Linux).
+- Real microphone and speaker capture: `native-audio` builds and links when ALSA development headers and the library are available (they can be extracted from `.deb` files without root), but capture was only built and smoke-run with scripted audio, not tested with audio hardware.
 - The floating pill window: `jarvis-pill-demo` prints pill states in the terminal, and `--frames DIR` writes frames; the topmost overlay is Windows-only.
 - Global push-to-talk hotkey: the console Enter key toggles push-to-talk instead.
 - Game detection and Session: the Resource Engine sensors and Session are Windows-only; the host runs without them.
