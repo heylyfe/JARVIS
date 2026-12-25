@@ -28,6 +28,11 @@ This repo holds two related projects from LyfeOS in one place:
     `notepad`, `network`, `backgrounds`, `setup/launcher`
   - `crates/`: `hotkeys`, `design-tokens`, `ai-cli`, plus `clipboard-config`,
     `screenshot-config`, `syntax-highlight`
+  - Small source files that other crates embed at compile time, copied from the
+    same LyfeOS commit: `apps/tern-agents/pets.luau` and `sprite.luau` (used by
+    `design-tokens`), `apps/calendar/windhawk/taskbar-clock-calendar.wh.cpp`
+    (used by the settings app), and `jarvis/apps/vault-mcp/src/guard.rs`
+    (included by `jarvis-core`).
 - `docs/`
   - `JARVIS-HANDOFF-v3.md`, `JARVIS-VOICE-*.md`, `jarvis/`, `desktop-agent/`,
     and `THIRD_PARTY.md` (third-party and licence notes from LyfeOS)
@@ -59,7 +64,8 @@ Other crates build the same way: `jarvis-host`, `jarvis-pill`,
 `jarvis-voice-bridge`, `resource-engine-jarvis`, `voice-espeak`,
 `voice-tinyasr`, and `voice-transcribe`. The first build fetches crates from
 crates.io and `https://github.com/deegolol/echo` (pinned revision for
-`freefall-*`).
+`freefall-*`). `voice-transcribe` also needs CMake to build
+`transcribe-cpp-sys`.
 
 Many parts are Windows-focused for now: `desktop-agent`, `jarvis-pill`,
 `jarvis-host` Windows features, and the settings app use Windows APIs. Linux
