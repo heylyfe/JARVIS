@@ -635,7 +635,7 @@
       const needed = Number(dl.size_bytes) + reserve;
       const enough = free >= needed;
       const found = model.detected;
-      const active = job && (job.phase === 'downloading' || job.phase === 'verifying' || job.phase === 'extracting');
+      const active = job && (job.phase === 'downloading' || job.phase === 'verifying' || job.phase === 'extracting' || job.phase === 'cancelling');
       const selected = model.selected === 'main' ? 'Main brain' : (model.selected === 'bigger' ? 'Bigger brain' : '');
       const selectedPill = selected
         ? ' <span class="pill ' + (model.selected === 'bigger' ? 'lilac' : 'accent') + '">' + esc(selected) + '</span>'
@@ -650,6 +650,7 @@
       if (job) {
         let line = '';
         if (job.phase === 'downloading') line = 'Downloading ' + job.asset_name + ' — ' + Math.round(job.percent) + '% (' + humanBytes(job.bytes) + ' of ' + humanBytes(job.total) + ')';
+        else if (job.phase === 'cancelling') line = 'Cancelling download…';
         else if (job.phase === 'verifying') line = 'Checking size and SHA-256…';
         else if (job.phase === 'extracting') line = 'Saving ' + job.asset_name + ' to the models folder…';
         if (line) {
@@ -657,17 +658,22 @@
             '<div class="progress"><div class="bar" style="width:' + Math.max(0, Math.min(100, Number(job.percent) || 0)).toFixed(1) + '%"></div></div>';
         } else if (job.phase === 'error') {
           progressHtml = '<div class="engine-progress failed">Download failed: ' + esc(job.message) + '</div>';
+        } else if (job.phase === 'cancelled') {
+          progressHtml = '<div class="engine-progress failed">' + esc(job.message) + '</div>';
         } else if (job.phase === 'done') {
           progressHtml = '<div class="engine-progress">' + esc(job.message) + '</div>';
         }
       }
       let button;
       if (active) {
-        button = '<button type="button" class="btn primary" disabled>Downloading…</button>';
+        button = '<button type="button" class="btn primary" disabled>' + (job.phase === 'cancelling' ? 'Cancelling…' : 'Downloading…') + '</button>';
+        if (job.phase !== 'cancelling') {
+          button += ' <button type="button" class="btn ghost" data-action="model-download-cancel" data-model="' + esc(model.id) + '">Cancel</button>';
+        }
       } else if (!enough) {
         button = '<button type="button" class="btn primary" disabled>Download</button>';
       } else {
-        const retry = job && job.phase === 'error';
+        const retry = job && (job.phase === 'error' || job.phase === 'cancelled');
         button = '<button type="button" class="btn ' + (retry ? 'primary' : 'secondary') + '" data-action="model-download" data-model="' + esc(model.id) + '">' + (retry ? 'Retry download' : (found ? 'Download again' : 'Download')) + '</button>';
       }
       const sha = dl.sha256
@@ -839,11 +845,11 @@
     $('dlg-bar').style.width = percent.toFixed(1) + '%';
     $('dlg-phase').textContent = job.message || '';
     const errorBox = $('dlg-job-error');
-    if (job.phase === 'error') {
+    if (job.phase === 'error' || job.phase === 'cancelled') {
       errorBox.hidden = false;
-      errorBox.textContent = job.broken_file_removed
+      errorBox.textContent = job.message || (job.broken_file_removed
         ? 'The broken file was removed. Press Retry to download it again.'
-        : 'Press Retry to try again.';
+        : 'Press Retry to try again.');
     } else {
       errorBox.hidden = true;
     }
@@ -864,13 +870,13 @@
       if (!job) return;
       $('dlg-progress').hidden = false;
       showJob(job);
-      $('dlg-cancel').textContent = job.active ? 'Close' : 'Cancel';
+      $('dlg-cancel').textContent = job.phase === 'cancelling' ? 'Cancelling…' : (job.active ? 'Cancel download' : 'Cancel');
       if (job.phase === 'done') {
         stopJobPolling();
         setDialogButton('Done', 'done', true);
         note(job.message);
         await refresh(true);
-      } else if (job.phase === 'error') {
+      } else if (job.phase === 'error' || job.phase === 'cancelled') {
         stopJobPolling();
         setDialogButton('Retry', 'download', diskAllowsSelected());
         await refresh(true);
@@ -900,7 +906,7 @@
       });
       $('dlg-progress').hidden = false;
       $('dlg-phase').textContent = 'Starting download…';
-      $('dlg-cancel').textContent = 'Close';
+      $('dlg-cancel').textContent = 'Cancel download';
       startJobPolling();
       refresh(true);
     } catch (error) {
@@ -950,6 +956,13 @@
       try {
         await api('/api/models/' + encodeURIComponent(id) + '/download', { method: 'POST' });
         note('Downloading ' + (model ? model.name : id) + '. Progress is shown in the Model checker.');
+      } catch (error) { note(error.message, 'error'); }
+      await refresh(true);
+    } else if (action === 'model-download-cancel') {
+      target.disabled = true;
+      try {
+        await api('/api/downloads/cancel', { method: 'POST', body: { kind: 'model', id: target.dataset.model } });
+        note('Cancelling download…');
       } catch (error) { note(error.message, 'error'); }
       await refresh(true);
     } else if (action === 'engine-remove') {
@@ -1127,7 +1140,17 @@
 
   $('dlg-go').addEventListener('click', onDialogButton);
   $('dlg-close').addEventListener('click', () => $('engine-dialog').close());
-  $('dlg-cancel').addEventListener('click', () => $('engine-dialog').close());
+  $('dlg-cancel').addEventListener('click', async () => {
+    const id = dialog.engineId;
+    const job = id ? currentJob(id) : null;
+    if (id && job && job.active && job.phase !== 'cancelling') {
+      try {
+        await api('/api/downloads/cancel', { method: 'POST', body: { kind: 'engine', id: id } });
+        note('Cancelling download…');
+      } catch (error) { note(error.message, 'error'); }
+    }
+    $('engine-dialog').close();
+  });
   $('engine-dialog').addEventListener('close', () => { stopJobPolling(); });
   $('dlg-variant').addEventListener('change', (event) => {
     dialog.selectedAsset = event.target.value;

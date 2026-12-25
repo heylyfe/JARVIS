@@ -38,6 +38,7 @@ pub const DEFAULT_VRAM_WARN_PERCENT: u8 = 90;
 pub const DEFAULT_CONTEXT_WARN_PERCENT: u8 = 85;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct HeadlessConfig {
     pub port: u16,
     pub context_tokens: u32,
@@ -62,6 +63,7 @@ impl Default for HeadlessConfig {
 
 /// High-water marks for the Monitor warning line, in percent of capacity.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct MonitorConfig {
     pub vram_warn_percent: u8,
     pub context_warn_percent: u8,
@@ -94,10 +96,14 @@ impl MonitorConfig {
 /// config written by Strata. `None` profile finds the newest one in Strata's
 /// own install folder.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct StrataConfig {
     pub port: u16,
-    #[serde(default)]
     pub profile: Option<PathBuf>,
+    /// `None` uses Strata's real engine. `Some("mock")` passes `--engine mock`
+    /// for Strata's built-in scripted engine, for smoke tests without a GPU.
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 impl Default for StrataConfig {
@@ -105,12 +111,14 @@ impl Default for StrataConfig {
         Self {
             port: 8080,
             profile: None,
+            engine: None,
         }
     }
 }
 
 /// Magnitude headless start: `magnitude serve`, with its port in the environment.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct MagnitudeConfig {
     pub port: u16,
 }
@@ -279,8 +287,12 @@ impl JarvisSettings {
         let settings = if paths.config_file.exists() {
             let text = fs::read_to_string(&paths.config_file)
                 .map_err(|e| format!("cannot read {}: {e}", paths.config_file.display()))?;
-            let mut parsed: Self = serde_json::from_str(&text)
-                .map_err(|e| format!("cannot parse {}: {e}", paths.config_file.display()))?;
+            let mut parsed: Self = serde_json::from_str(&text).map_err(|e| {
+                format!(
+                    "cannot parse {}: {e}. Fix the JSON, or rename or delete the file to create fresh defaults; the file was left unchanged.",
+                    paths.config_file.display()
+                )
+            })?;
             if parsed.version > SETTINGS_VERSION {
                 return Err(format!(
                     "{} uses settings version {} but this Jarvis only reads up to {}",
@@ -496,6 +508,42 @@ mod tests {
         let error = JarvisSettings::load(&paths).unwrap_err();
         assert!(error.contains("cannot parse"));
         assert_eq!(fs::read_to_string(&file).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn old_partial_jarvis_file_loads_with_defaults_for_missing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Jarvis/settings.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // An older or hand-edited file with only a few keys in nested blocks.
+        fs::write(
+            &file,
+            r#"{
+                "version": 1,
+                "main_brain": "qwen3-0.6b",
+                "engine": {"port": 9940},
+                "strata": {},
+                "magnitude": {},
+                "monitor": {"vram_warn_percent": 80}
+            }"#,
+        )
+        .unwrap();
+        let paths = Paths::custom(file.clone(), dir.path().join("models"), None);
+        let (settings, status) = JarvisSettings::load(&paths).unwrap();
+        assert!(!status.created);
+        assert_eq!(settings.main_brain, "qwen3-0.6b");
+        assert_eq!(settings.engine.port, 9940);
+        assert_eq!(settings.engine.context_tokens, 8192);
+        assert_eq!(settings.engine.threads, None);
+        assert_eq!(settings.strata.port, 8080);
+        assert_eq!(settings.magnitude.port, 10100);
+        assert_eq!(settings.monitor.vram_warn_percent, 80);
+        assert_eq!(settings.monitor.context_warn_percent, DEFAULT_CONTEXT_WARN_PERCENT);
+        assert_eq!(settings.models_dir, dir.path().join("models"));
+        // Saving the repaired shape keeps loading after a restart.
+        settings.save(&paths).unwrap();
+        let (again, _) = JarvisSettings::load(&paths).unwrap();
+        assert_eq!(again, settings);
     }
 
     #[test]

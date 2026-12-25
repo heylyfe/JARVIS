@@ -238,6 +238,7 @@ fn route(state: &AppState, method: &str, path: &str, body: &[u8]) -> ApiResponse
         })),
         ("GET", ["api", "state"]) => ok(snapshot(state)),
         ("GET", ["api", "downloads"]) => ok(json!({ "jobs": state.downloads.jobs() })),
+        ("POST", ["api", "downloads", "cancel"]) => download_cancel(state, body),
         ("POST", ["api", "brain"]) => set_brain(state, body),
         ("POST", ["api", "models-dir"]) => set_models_dir(state, body),
         ("POST", ["api", "scan"]) => scan_folder(state, body),
@@ -494,6 +495,57 @@ fn forget_model(state: &AppState, body: &[u8]) -> ApiResponse {
     }
 }
 
+fn download_cancel(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let key = if let Some(key) = body.get("key").and_then(Value::as_str) {
+        key.to_string()
+    } else {
+        let kind = match body.get("kind").and_then(Value::as_str) {
+            Some("model") => crate::download::DownloadKind::Model,
+            Some("engine") | None => crate::download::DownloadKind::Engine,
+            Some(other) => return fail(400, format!("Unknown download kind: {other}")),
+        };
+        let id = match body_text(&body, "id") {
+            Ok(id) => id,
+            Err(error) => return fail(400, error),
+        };
+        crate::download::DownloadManager::job_key(kind, &id)
+    };
+    match state.downloads.cancel(&key) {
+        Ok(job) => ok(json!({ "ok": true, "job": job })),
+        Err(error) => fail(400, error),
+    }
+}
+
+/// Returns the engineered name of the running engine that has `file` open as
+/// its model, if any. Paths are compared after canonicalizing when possible.
+fn loaded_model_engine(state: &AppState, file: &Path) -> Option<String> {
+    let target = std::fs::canonicalize(file)
+        .map(|path| scanner::clean_path(&path))
+        .unwrap_or_else(|_| scanner::clean_path(file));
+    for (id, engine) in state.engines.all() {
+        let status = engine.status();
+        if status.state != "running" {
+            continue;
+        }
+        let Some(model) = status.model else { continue };
+        let loaded = std::fs::canonicalize(Path::new(&model))
+            .map(|path| scanner::clean_path(&path))
+            .unwrap_or_else(|_| scanner::clean_path(Path::new(&model)));
+        if loaded == target {
+            return Some(
+                catalog::engine(id)
+                    .map(|choice| choice.name.to_string())
+                    .unwrap_or_else(|| id.to_string()),
+            );
+        }
+    }
+    None
+}
+
 fn remove_model(state: &AppState, body: &[u8]) -> ApiResponse {
     let body = match body_json(body) {
         Ok(value) => value,
@@ -533,6 +585,12 @@ fn remove_model(state: &AppState, body: &[u8]) -> ApiResponse {
         Ok(metadata) if metadata.is_file() => metadata,
         _ => return fail(400, format!("File not found: {}", file_clean.display())),
     };
+    if let Some(engine_name) = loaded_model_engine(state, &file_clean) {
+        return fail(
+            400,
+            format!("{} is using this model file. Stop {} before removing it.", engine_name, engine_name),
+        );
+    }
     let freed = metadata.len();
     if let Err(error) = std::fs::remove_file(&file_clean) {
         return fail(500, format!("Cannot remove {}: {error}", file_clean.display()));
@@ -951,7 +1009,12 @@ fn engine_start_strata(state: &AppState) -> ApiResponse {
             }
         },
     };
-    let request = LaunchRequest::strata(found.path, &profile, settings.strata.port);
+    let request = LaunchRequest::strata_with_engine(
+        found.path,
+        &profile,
+        settings.strata.port,
+        settings.strata.engine.clone(),
+    );
     let engine = state.engines.strata();
     match engine.start_launch(request) {
         Ok(()) => ok(json!({ "ok": true, "engine_id": "strata", "engine": engine.status() })),
@@ -1160,8 +1223,38 @@ fn monitor_unload(state: &AppState) -> ApiResponse {
 
 fn monitor_snapshot(state: &AppState) -> Value {
     let settings = state.settings_snapshot();
-    let engines = monitored_engines(state, &settings);
-    json!(state.monitor.snapshot(&engines, &settings.monitor))
+    let mut engines = monitored_engines(state, &settings);
+    let mut snapshot = state.monitor.snapshot(&engines, &settings.monitor);
+    // An engine can exit while its HTTP probe is running. Refresh the engine
+    // state after probing so a dead process is never shown as still running.
+    let any_exited = |before: &[crate::monitor::MonitoredEngine], after: &[crate::monitor::MonitoredEngine]| {
+        before
+            .iter()
+            .zip(after)
+            .any(|(old, new)| old.running && !new.running)
+    };
+    let mut refreshed = monitored_engines(state, &settings);
+    let mut exited = any_exited(&engines, &refreshed);
+    if !exited && snapshot.context.note.contains("did not answer") {
+        // A dying engine can close its socket just before the OS reports the
+        // process exit. Give it a short moment to settle, then check again.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let next = monitored_engines(state, &settings);
+            if any_exited(&engines, &next) {
+                refreshed = next;
+                exited = true;
+                break;
+            }
+            refreshed = next;
+        }
+    }
+    if exited {
+        engines = refreshed;
+        snapshot = state.monitor.snapshot(&engines, &settings.monitor);
+    }
+    json!(snapshot)
 }
 
 fn monitor_settings(state: &AppState, body: &[u8]) -> ApiResponse {
@@ -1279,9 +1372,22 @@ fn engine_config(state: &AppState, engine_id: &str, body: &[u8]) -> ApiResponse 
                 }
                 _ => return fail(400, "profile must be empty or a full file path."),
             };
+            let engine = match body.get("engine") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) if text.trim().is_empty() || text == "strata" => None,
+                Some(Value::String(text)) if text == "mock" => Some("mock".to_string()),
+                Some(Value::String(text)) => {
+                    return fail(
+                        400,
+                        format!("Strata engine must be empty, \"strata\" or \"mock\", not {text:?}."),
+                    )
+                }
+                _ => return fail(400, "Strata engine must be empty, \"strata\" or \"mock\"."),
+            };
             let result = update_settings(state, |settings| {
                 settings.strata.port = port as u16;
                 settings.strata.profile = profile.clone();
+                settings.strata.engine = engine.clone();
                 Ok(())
             });
             match result {
@@ -1321,6 +1427,20 @@ fn model_download(state: &AppState, model_id: &str) -> ApiResponse {
             return fail(status, error);
         }
     };
+    let target = state
+        .models_dir()
+        .join(catalog::safe_component(&request.asset_name));
+    if let Some(engine_name) = loaded_model_engine(state, &target) {
+        return fail(
+            400,
+            format!(
+                "{} is using {}. Stop {} before downloading it again.",
+                engine_name,
+                target.display(),
+                engine_name
+            ),
+        );
+    }
     match state.downloads.start(request) {
         Ok(job) => ok(json!({ "ok": true, "job": job })),
         Err(error) => fail(400, error),
@@ -1643,10 +1763,17 @@ mod tests {
         let job = wait_job_done(&server.base, "llama.cpp");
         assert_eq!(job.phase, "error");
         assert!(job.can_retry);
-        assert!(job.broken_file_removed);
+        // The partial file from the failed transfer is kept for Retry to resume.
+        assert!(!job.broken_file_removed);
         assert!(job.message.contains("simulated network failure"), "{}", job.message);
+        assert!(job.message.contains("was kept"), "{}", job.message);
         let downloads = server.state.models_dir().join("downloads");
-        assert!(!downloads.exists() || std::fs::read_dir(&downloads).unwrap().next().is_none());
+        let parts: Vec<_> = std::fs::read_dir(&downloads)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("part"))
+            .collect();
+        assert_eq!(parts.len(), 1, "{parts:?}");
     }
 
     #[test]
@@ -2195,9 +2322,20 @@ mod tests {
         assert_eq!(job.kind, DownloadKind::Model);
         assert_eq!(job.phase, "error");
         assert!(job.message.contains("simulated network failure"), "{}", job.message);
-        assert!(job.broken_file_removed);
+        // A partial file from a dropped connection is kept so Retry can resume.
+        assert!(!job.broken_file_removed);
+        assert!(job.message.contains("was kept"), "{}", job.message);
         let downloads = server.state.models_dir().join("downloads");
-        assert!(!downloads.exists() || std::fs::read_dir(&downloads).unwrap().next().is_none());
+        let part = downloads.join("model-qwen3-0.6b-Qwen3-0.6B-Q4_K_M.gguf.part");
+        assert!(part.is_file(), "partial missing at {}", part.display());
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/downloads/cancel",
+            Some(json!({"kind": "model", "id": "no-such-download"})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("No download"));
         let (_, state) = call(&server.base, "GET", "/api/state", None);
         let model = state["models"]
             .as_array()
@@ -2210,5 +2348,124 @@ mod tests {
         let (status, error) = call(&server.base, "POST", "/api/models/nope/download", None);
         assert_eq!(status, 404, "{error}");
         assert!(error["error"].as_str().unwrap().contains("Unknown model"));
+    }
+
+    #[cfg(unix)]
+    fn install_fake_llama(server: &TestServer, script: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let models_dir = server.state.models_dir();
+        let bin_dir = models_dir.join("engines/llama.cpp/b13708");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let bin = bin_dir.join("llama-server");
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let model = models_dir.join("Qwen3-0.6B-Q4_K_M.gguf");
+        std::fs::write(&model, fake_gguf(2)).unwrap();
+        let mut settings = server.state.settings.lock().unwrap();
+        settings.engine.model_path = Some(model.clone());
+        settings.models_dir = models_dir;
+        model
+    }
+
+    #[cfg(unix)]
+    fn wait_engine_running(base: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let (_, state) = call(base, "GET", "/api/state", None);
+            if state["engine"]["state"] == "running" {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "engine never started: {state}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loaded_model_cannot_be_removed_or_downloaded_over() {
+        let server = start_test_server(None);
+        let model = install_fake_llama(&server, "#!/bin/sh\nexec sleep 30\n");
+        let (status, value) = call(&server.base, "POST", "/api/engine/start", None);
+        assert_eq!(status, 200, "{value}");
+        wait_engine_running(&server.base);
+        let (status, error) = call(&server.base, "POST", "/api/models/qwen3-0.6b/download", None);
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("Stop llama.cpp"), "{error}");
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/models/remove",
+            Some(json!({"path": model.display().to_string()})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("Stop llama.cpp"), "{error}");
+        assert!(model.is_file());
+        let (status, value) = call(&server.base, "POST", "/api/engine/stop", None);
+        assert_eq!(status, 200, "{value}");
+        let (status, value) = call(&server.base, "POST", "/api/models/qwen3-0.6b/download", None);
+        assert_eq!(status, 200, "{value}");
+        let job = wait_job_done(&server.base, "qwen3-0.6b");
+        assert_eq!(job.phase, "error");
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/models/remove",
+            Some(json!({"path": model.display().to_string()})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert!(!model.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitor_drops_an_engine_that_exits_during_its_probe() {
+        let server = start_test_server(None);
+        let script = r#"#!/usr/bin/env python3
+import os, socket
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 9931))
+s.listen(1)
+print("listening", flush=True)
+c, _ = s.accept()
+c.recv(4096)
+c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n[")
+os._exit(0)
+"#;
+        install_fake_llama(&server, script);
+        let (status, value) = call(&server.base, "POST", "/api/engine/start", None);
+        assert_eq!(status, 200, "{value}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let (_, state) = call(&server.base, "GET", "/api/state", None);
+            let listening = state["engine"]["log_tail"]
+                .as_array()
+                .is_some_and(|lines| lines.iter().any(|line| line.as_str() == Some("listening")));
+            if listening {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "fake server never listened: {state}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let (status, monitor) = call(&server.base, "GET", "/api/monitor", None);
+        assert_eq!(status, 200, "{monitor}");
+        assert_eq!(monitor["context"]["reported"], false, "{monitor}");
+        assert_eq!(monitor["running_engines"].as_array().unwrap().len(), 0, "{monitor}");
+        assert!(monitor["loaded_model"].is_null(), "{monitor}");
+        assert!(
+            monitor["context"]["note"].as_str().unwrap().contains("No Jarvis engine is running"),
+            "{monitor}"
+        );
+        // The death is also visible in engine state afterwards.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (_, state) = call(&server.base, "GET", "/api/state", None);
+            if state["engine"]["state"] != "running" {
+                assert!(state["engine"]["pid"].is_null(), "{state}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "engine still reported running: {state}");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }

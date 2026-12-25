@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -125,20 +126,36 @@ pub struct LaunchRequest {
 impl LaunchRequest {
     /// `strata serve --profile CONFIG --host 127.0.0.1 --port PORT --output jsonl`
     pub fn strata(program: PathBuf, profile: &Path, port: u16) -> Self {
+        Self::strata_with_engine(program, profile, port, None)
+    }
+
+    /// Adds `--engine mock` only when explicitly chosen for a smoke test
+    /// without Strata's real GPU engine. The default keeps Strata's own engine.
+    pub fn strata_with_engine(
+        program: PathBuf,
+        profile: &Path,
+        port: u16,
+        engine: Option<String>,
+    ) -> Self {
+        let mut args = vec![
+            "serve".to_string(),
+            "--profile".to_string(),
+            profile.display().to_string(),
+            "--host".to_string(),
+            "127.0.0.1".to_string(),
+            "--port".to_string(),
+            port.to_string(),
+            "--output".to_string(),
+            "jsonl".to_string(),
+        ];
+        if engine.as_deref() == Some("mock") {
+            args.push("--engine".to_string());
+            args.push("mock".to_string());
+        }
         Self {
             label: "Strata".to_string(),
             program,
-            args: vec![
-                "serve".to_string(),
-                "--profile".to_string(),
-                profile.display().to_string(),
-                "--host".to_string(),
-                "127.0.0.1".to_string(),
-                "--port".to_string(),
-                port.to_string(),
-                "--output".to_string(),
-                "jsonl".to_string(),
-            ],
+            args,
             env: Vec::new(),
             cwd: None,
             port,
@@ -415,16 +432,30 @@ impl HeadlessEngine {
         gpu_device: Option<String>,
         api_key_file: Option<PathBuf>,
     ) -> Result<(), String> {
-        if let Ok(mut guard) = self.shared.lock() {
-            if let Some(child) = guard.child.as_mut() {
-                if matches!(child.try_wait(), Ok(None)) {
-                    return Err("The engine is already running.".to_string());
-                }
-                guard.child = None;
-                guard.status.pid = None;
+        // Hold the lock from the running check through spawn so two Start
+        // requests cannot both launch a child (and leak one of them).
+        let mut guard = match self.shared.lock() {
+            Ok(guard) => guard,
+            Err(_) => return Err("Engine state is unavailable.".to_string()),
+        };
+        if let Some(child) = guard.child.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                return Err("The engine is already running.".to_string());
             }
-        } else {
-            return Err("Engine state is unavailable.".to_string());
+            guard.child = None;
+            guard.status.pid = None;
+        }
+        if port_in_use(req.port) {
+            let message = format!(
+                "Port {} on 127.0.0.1 is already in use. Stop the program using it or choose another port in settings.",
+                req.port
+            );
+            guard.status.state = "failed".to_string();
+            guard.status.error = Some(message.clone());
+            guard.status.pid = None;
+            guard.log_line(&format!("[jarvis-settings] {message}"));
+            guard.refresh_tail();
+            return Err(message);
         }
 
         let mut command = Command::new(&req.program);
@@ -451,7 +482,11 @@ impl HeadlessEngine {
             Ok(child) => child,
             Err(error) => {
                 let message = format!("Could not start {}: {error}", req.program.display());
-                self.fail(&message);
+                guard.status.state = "failed".to_string();
+                guard.status.error = Some(message.clone());
+                guard.status.pid = None;
+                guard.log_line(&format!("[jarvis-settings] {message}"));
+                guard.refresh_tail();
                 return Err(message);
             }
         };
@@ -459,7 +494,6 @@ impl HeadlessEngine {
         let stderr = child.stderr.take();
 
         let log_file = open_log_file(&self.log_path);
-        let mut guard = self.shared.lock().unwrap();
         guard.log.clear();
         guard.log_file = log_file;
         if req.label != "llama.cpp" {
@@ -571,6 +605,18 @@ impl HeadlessEngine {
         }
         guard.refresh_tail();
         guard.status.clone()
+    }
+}
+
+/// True when another program already listens on the loopback port. The bind
+/// is released immediately; the engine child then takes it over.
+fn port_in_use(port: u16) -> bool {
+    match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => {
+            drop(listener);
+            false
+        }
+        Err(error) => error.kind() == std::io::ErrorKind::AddrInUse,
     }
 }
 
@@ -898,6 +944,83 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn port_in_use_is_reported_before_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_program(
+            dir.path(),
+            "trap 'exit 0' TERM\nwhile true; do sleep 0.05; done",
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let engine = HeadlessEngine::new(dir.path().join("engine.log"));
+        let req = StartRequest::new(
+            program,
+            temp_gguf(dir.path()),
+            dir.path().join("key.txt"),
+            port,
+            4096,
+            None,
+            None,
+        );
+        let error = engine.start(req.clone()).unwrap_err();
+        assert!(error.contains("already in use"), "{error}");
+        let status = engine.status();
+        assert_eq!(status.state, "failed");
+        assert!(status.pid.is_none());
+        assert!(status.log_tail.iter().any(|line| line.contains("already in use")));
+        drop(listener);
+        engine.start(req).unwrap();
+        assert_eq!(engine.status().state, "running");
+        engine.stop().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_start_spawns_only_one_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_program(
+            dir.path(),
+            "trap 'exit 0' TERM\nwhile true; do sleep 0.05; done",
+        );
+        let engine = HeadlessEngine::new(dir.path().join("engine.log"));
+        let req = StartRequest::new(
+            program,
+            temp_gguf(dir.path()),
+            dir.path().join("key.txt"),
+            0,
+            4096,
+            None,
+            None,
+        );
+        // Pick a free port, then release it for the engine.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let req = StartRequest { port, ..req };
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let engine = engine.clone();
+                let req = req.clone();
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    barrier.wait();
+                    engine.start(req)
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+        let ok = results.iter().filter(|result| result.is_ok()).count();
+        let errors: Vec<_> = results.iter().filter_map(|result| result.as_ref().err()).collect();
+        assert_eq!(ok, 1, "{results:?}");
+        assert_eq!(errors.len(), 1, "{results:?}");
+        assert!(errors[0].contains("already running"), "{}", errors[0]);
+        assert_eq!(engine.status().state, "running");
+        engine.stop().unwrap();
+    }
+
     #[test]
     fn stop_when_stopped_is_ok() {
         let dir = tempfile::tempdir().unwrap();
@@ -919,6 +1042,14 @@ mod tests {
         assert!(strata.args.windows(2).any(|pair| pair == ["--output", "jsonl"]));
         assert!(strata.args.iter().any(|arg| arg.contains("strata-x.json")));
         assert_eq!(strata.endpoint.as_deref(), Some("http://127.0.0.1:8080/v1"));
+        assert!(!strata.args.iter().any(|arg| arg == "--engine"));
+        let mock = LaunchRequest::strata_with_engine(
+            PathBuf::from("/opt/strata/bin/strata"),
+            Path::new("/home/u/.local/share/strata/install/strata-x.json"),
+            8080,
+            Some("mock".to_string()),
+        );
+        assert!(mock.args.windows(2).any(|pair| pair == ["--engine", "mock"]));
 
         let magnitude = LaunchRequest::magnitude(
             PathBuf::from("/models/engines/magnitude/cli/0.3.52/magnitude"),

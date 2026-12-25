@@ -9,6 +9,7 @@
 //! `power1_average`. When a machine reports nothing, the Monitor says "not
 //! reported" and no value is guessed.
 
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -154,18 +155,24 @@ fn gpu_reading() -> GpuReading {
     use resource_engine_bench::sensors::{SensorOptions, WindowsSensorSource};
 
     let (name, total, note) = match WindowsSensorSource::new(SensorOptions::default()) {
-        Ok(source) => {
-            let adapter = source.adapter();
-            let total = (adapter.dedicated_video_memory_bytes > 0)
-                .then_some(adapter.dedicated_video_memory_bytes);
-            let name = (!adapter.name.trim().is_empty()).then_some(adapter.name);
-            let note = if total.is_some() {
-                None
-            } else {
-                Some("The graphics adapter did not report dedicated VRAM.".to_string())
-            };
-            (name, total, note)
-        }
+        Ok(source) => match source.adapter() {
+            Some(adapter) => {
+                let total = (adapter.dedicated_video_memory_bytes > 0)
+                    .then_some(adapter.dedicated_video_memory_bytes);
+                let name = (!adapter.name.trim().is_empty()).then_some(adapter.name);
+                let note = if total.is_some() {
+                    None
+                } else {
+                    Some("The graphics adapter did not report dedicated VRAM.".to_string())
+                };
+                (name, total, note)
+            }
+            None => (
+                None,
+                None,
+                Some("Windows did not report a graphics adapter.".to_string()),
+            ),
+        },
         Err(error) => (
             None,
             None,

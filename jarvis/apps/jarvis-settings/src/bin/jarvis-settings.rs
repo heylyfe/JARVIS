@@ -2,8 +2,10 @@
 //!
 //! Usage: jarvis-settings [--port N] [--host ADDR] [--config FILE] [--models-dir DIR]
 
+use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 use jarvis_settings::server::{serve, AppState};
 use jarvis_settings::settings::{JarvisSettings, Paths};
@@ -13,6 +15,7 @@ struct Args {
     port: u16,
     config: Option<PathBuf>,
     models_dir: Option<PathBuf>,
+    open_browser: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -21,6 +24,7 @@ fn parse_args() -> Result<Args, String> {
         port: 5199,
         config: None,
         models_dir: None,
+        open_browser: false,
     };
     let mut items = std::env::args().skip(1);
     while let Some(item) = items.next() {
@@ -39,8 +43,9 @@ fn parse_args() -> Result<Args, String> {
             }
             "--config" => args.config = Some(PathBuf::from(value("--config")?)),
             "--models-dir" => args.models_dir = Some(PathBuf::from(value("--models-dir")?)),
+            "--open" => args.open_browser = true,
             "-h" | "--help" => {
-                println!("Usage: jarvis-settings [--port N] [--host ADDR] [--config FILE] [--models-dir DIR]");
+                println!("Usage: jarvis-settings [--port N] [--host ADDR] [--config FILE] [--models-dir DIR] [--open]");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown option: {other}")),
@@ -91,6 +96,28 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if args.open_browser {
+        let host = if args.host == "0.0.0.0" || args.host == "::" {
+            "127.0.0.1".to_string()
+        } else {
+            args.host.clone()
+        };
+        let port = args.port;
+        std::thread::spawn(move || {
+            let url = format!("http://{host}:{port}/");
+            for _ in 0..100 {
+                if TcpStream::connect((host.as_str(), port)).is_ok() {
+                    let _ = Command::new("xdg-open")
+                        .arg(&url)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+    }
     if let Err(error) = serve(state, &args.host, args.port) {
         eprintln!("jarvis-settings: {error}");
         return ExitCode::from(1);

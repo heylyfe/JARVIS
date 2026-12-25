@@ -5,9 +5,10 @@
 //! server or a fake, and no test needs GitHub or Hugging Face.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -78,6 +79,15 @@ impl DownloadRequest {
     }
 }
 
+/// Why a transfer stopped so the manager can distinguish cancel, an HTTP
+/// server that ignored a Range request, and an ordinary network failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FetchError {
+    Cancelled,
+    ResumeNotSupported,
+    Failed(String),
+}
+
 pub trait DownloadClient: Send + Sync {
     /// Streams `url` into `sink`, calling `progress(bytes_so_far, total)`,
     /// and returns the number of bytes received.
@@ -88,6 +98,28 @@ pub trait DownloadClient: Send + Sync {
         sink: &mut dyn Write,
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Result<u64, String>;
+
+    /// Resumes from `offset` when possible and stops promptly when `cancel`
+    /// is set. The default keeps simple test clients working; clients that
+    /// cannot resume return `ResumeNotSupported`.
+    fn fetch_resume(
+        &self,
+        url: &str,
+        expected_size: Option<u64>,
+        offset: u64,
+        sink: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+        cancel: &AtomicBool,
+    ) -> Result<u64, FetchError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(FetchError::Cancelled);
+        }
+        if offset > 0 {
+            return Err(FetchError::ResumeNotSupported);
+        }
+        self.fetch(url, expected_size, sink, progress)
+            .map_err(FetchError::Failed)
+    }
 }
 
 /// Real HTTP downloads with ureq. Redirects (GitHub release files redirect to
@@ -105,6 +137,84 @@ impl UreqDownload {
             .build();
         Self { agent }
     }
+
+    fn download(
+        &self,
+        url: &str,
+        expected_size: Option<u64>,
+        offset: u64,
+        sink: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+        cancel: &AtomicBool,
+    ) -> Result<u64, FetchError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(FetchError::Cancelled);
+        }
+        let mut request = self.agent.get(url).set("User-Agent", "jarvis-settings/0.1");
+        if offset > 0 {
+            request = request.set("Range", &format!("bytes={offset}-"));
+        }
+        let response = request.call().map_err(|error| match error {
+            ureq::Error::Status(code, _) if offset > 0 && (code == 416 || code == 200) => {
+                FetchError::ResumeNotSupported
+            }
+            ureq::Error::Status(code, _) => {
+                FetchError::Failed(format!("the server answered HTTP {code}"))
+            }
+            other => FetchError::Failed(format!("network error: {other}")),
+        })?;
+        if offset > 0 && response.status() != 206 {
+            return Err(FetchError::ResumeNotSupported);
+        }
+        let content_length = response
+            .header("Content-Length")
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        let total = content_length
+            .map(|length| length.saturating_add(offset))
+            .or(expected_size);
+        let expected_this_reply = content_length.or_else(|| {
+            expected_size.map(|size| size.saturating_sub(offset))
+        });
+        let mut reader = response.into_reader();
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut done = 0u64;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(FetchError::Cancelled);
+            }
+            let read = reader.read(&mut buffer).map_err(|error| {
+                FetchError::Failed(format!(
+                    "connection lost after {}: {error}",
+                    human_bytes(offset.saturating_add(done))
+                ))
+            })?;
+            if read == 0 {
+                break;
+            }
+            if cancel.load(Ordering::SeqCst) {
+                return Err(FetchError::Cancelled);
+            }
+            sink.write_all(&buffer[..read]).map_err(|error| {
+                if error.kind() == io::ErrorKind::Interrupted {
+                    FetchError::Cancelled
+                } else {
+                    FetchError::Failed(format!("could not write the file: {error}"))
+                }
+            })?;
+            done = done.saturating_add(read as u64);
+            progress(offset.saturating_add(done), total);
+        }
+        if let Some(expected) = expected_this_reply {
+            if done < expected {
+                return Err(FetchError::Failed(format!(
+                    "connection closed after {} of {}",
+                    human_bytes(offset.saturating_add(done)),
+                    human_bytes(offset.saturating_add(expected))
+                )));
+            }
+        }
+        Ok(done)
+    }
 }
 
 impl Default for UreqDownload {
@@ -121,35 +231,25 @@ impl DownloadClient for UreqDownload {
         sink: &mut dyn Write,
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Result<u64, String> {
-        let response = self
-            .agent
-            .get(url)
-            .set("User-Agent", "jarvis-settings/0.1")
-            .call()
+        let never = AtomicBool::new(false);
+        self.download(url, expected_size, 0, sink, progress, &never)
             .map_err(|error| match error {
-                ureq::Error::Status(code, _) => format!("the server answered HTTP {code}"),
-                other => format!("network error: {other}"),
-            })?;
-        let total = response
-            .header("Content-Length")
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .or(expected_size);
-        let mut reader = response.into_reader();
-        let mut buffer = vec![0u8; 64 * 1024];
-        let mut done = 0u64;
-        loop {
-            let read = reader
-                .read(&mut buffer)
-                .map_err(|error| format!("connection lost after {}: {error}", human_bytes(done)))?;
-            if read == 0 {
-                break;
-            }
-            sink.write_all(&buffer[..read])
-                .map_err(|error| format!("could not write the file: {error}"))?;
-            done = done.saturating_add(read as u64);
-            progress(done, total);
-        }
-        Ok(done)
+                FetchError::Failed(message) => message,
+                FetchError::Cancelled => "download cancelled".to_string(),
+                FetchError::ResumeNotSupported => "the server did not accept resume".to_string(),
+            })
+    }
+
+    fn fetch_resume(
+        &self,
+        url: &str,
+        expected_size: Option<u64>,
+        offset: u64,
+        sink: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+        cancel: &AtomicBool,
+    ) -> Result<u64, FetchError> {
+        self.download(url, expected_size, offset, sink, progress, cancel)
     }
 }
 
@@ -164,7 +264,8 @@ pub struct DownloadJob {
     pub url: String,
     pub digest: Option<String>,
     pub size: u64,
-    /// `downloading`, `verifying`, `extracting`, `done` or `error`.
+    /// `downloading`, `verifying`, `extracting`, `cancelling`, `cancelled`,
+    /// `done` or `error`.
     pub phase: String,
     pub bytes: u64,
     pub total: u64,
@@ -178,7 +279,10 @@ pub struct DownloadJob {
 
 impl DownloadJob {
     pub fn active(&self) -> bool {
-        matches!(self.phase.as_str(), "downloading" | "verifying" | "extracting")
+        matches!(
+            self.phase.as_str(),
+            "downloading" | "verifying" | "extracting" | "cancelling"
+        )
     }
 }
 
@@ -186,6 +290,7 @@ pub struct DownloadManager {
     models_dir: Mutex<PathBuf>,
     client: Arc<dyn DownloadClient>,
     jobs: Mutex<HashMap<String, DownloadJob>>,
+    cancel_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 impl DownloadManager {
@@ -198,6 +303,7 @@ impl DownloadManager {
             models_dir: Mutex::new(models_dir),
             client,
             jobs: Mutex::new(HashMap::new()),
+            cancel_flags: Mutex::new(HashMap::new()),
         }
     }
 
@@ -333,14 +439,42 @@ impl DownloadManager {
             can_retry: false,
             install_path: None,
         };
+        let key = Self::job_key(request.kind, &request.engine_id);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flags
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Arc::clone(&cancel));
         jobs.insert(key, job.clone());
         drop(jobs);
         let manager = Arc::clone(self);
-        std::thread::spawn(move || manager.run(request, models_dir));
+        std::thread::spawn(move || manager.run(request, models_dir, cancel));
         Ok(job)
     }
 
-    fn run(self: Arc<Self>, request: DownloadRequest, models_dir: PathBuf) {
+    /// Asks a running download to stop. Safe to call when it already finished
+    /// or was cancelled; it returns the current job.
+    pub fn cancel(&self, key: &str) -> Result<DownloadJob, String> {
+        let flag = self.cancel_flags.lock().unwrap().get(key).cloned();
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(job) = jobs.get_mut(key) else {
+            return Err("No download is running for that item.".to_string());
+        };
+        if !job.active() {
+            return Ok(job.clone());
+        }
+        let Some(flag) = flag else {
+            return Err("No download is running for that item.".to_string());
+        };
+        flag.store(true, Ordering::SeqCst);
+        if job.phase == "downloading" || job.phase == "verifying" || job.phase == "extracting" {
+            job.phase = "cancelling".to_string();
+            job.message = "Cancelling download…".to_string();
+        }
+        Ok(job.clone())
+    }
+
+    fn run(self: Arc<Self>, request: DownloadRequest, models_dir: PathBuf, cancel: Arc<AtomicBool>) {
         let key = Self::job_key(request.kind, &request.engine_id);
         let display_name = self
             .jobs
@@ -349,7 +483,8 @@ impl DownloadManager {
             .get(&key)
             .map(|job| job.engine_name.clone())
             .unwrap_or_else(|| request.engine_id.clone());
-        match self.attempt(&request, &models_dir) {
+        let outcome = self.attempt(&request, &models_dir, &cancel);
+        match outcome {
             Ok((install_path, note)) => {
                 let mut jobs = self.jobs.lock().unwrap();
                 if let Some(job) = jobs.get_mut(&key) {
@@ -374,21 +509,38 @@ impl DownloadManager {
                 }
             }
             Err(error) => {
+                let cancelled = error.cancelled || cancel.load(Ordering::SeqCst);
                 let mut jobs = self.jobs.lock().unwrap();
                 if let Some(job) = jobs.get_mut(&key) {
-                    job.phase = "error".to_string();
-                    job.message = error.message;
-                    job.can_retry = true;
-                    job.broken_file_removed = error.removed_partial;
+                    if cancelled {
+                        job.phase = "cancelled".to_string();
+                        job.message = if error.removed_partial {
+                            "Download cancelled. The partial file was removed.".to_string()
+                        } else {
+                            "Download cancelled.".to_string()
+                        };
+                        job.bytes = 0;
+                        job.percent = 0.0;
+                        job.install_path = None;
+                        job.can_retry = true;
+                        job.broken_file_removed = error.removed_partial;
+                    } else {
+                        job.phase = "error".to_string();
+                        job.message = error.message;
+                        job.can_retry = true;
+                        job.broken_file_removed = error.removed_partial;
+                    }
                 }
             }
         }
+        self.cancel_flags.lock().unwrap().remove(&key);
     }
 
     fn attempt(
         &self,
         request: &DownloadRequest,
         models_dir: &Path,
+        cancel: &AtomicBool,
     ) -> Result<(PathBuf, String), AttemptError> {
         let engine = match request.kind {
             DownloadKind::Engine => Some(
@@ -418,7 +570,6 @@ impl DownloadManager {
                 downloads.join(format!("staging-model-{id}-{safe_tag}")),
             ),
         };
-        let _ = fs::remove_file(&part_path);
         let _ = fs::remove_dir_all(&staging);
         match self.attempt_inner(
             request,
@@ -428,9 +579,38 @@ impl DownloadManager {
             &staging,
             &safe_asset,
             &safe_tag,
+            cancel,
         ) {
             Ok(done) => Ok(done),
             Err(mut error) => {
+                if error.cancelled || cancel.load(Ordering::SeqCst) {
+                    let had_partial = part_path.exists() || staging.exists();
+                    let _ = fs::remove_file(&part_path);
+                    let _ = fs::remove_dir_all(&staging);
+                    error.cancelled = true;
+                    error.keep_partial = false;
+                    error.removed_partial = had_partial;
+                    error.message = if had_partial {
+                        "Download cancelled. The partial file was removed.".to_string()
+                    } else {
+                        "Download cancelled.".to_string()
+                    };
+                    return Err(error);
+                }
+                if error.keep_partial {
+                    let kept = fs::metadata(&part_path).map(|meta| meta.len()).unwrap_or(0);
+                    if kept > 0 && kept < request.size {
+                        error.removed_partial = false;
+                        if !error.message.contains("was kept") {
+                            error.message.push_str(&format!(
+                                " The partial file ({} of {}) was kept. Press Retry to resume.",
+                                human_bytes(kept),
+                                human_bytes(request.size)
+                            ));
+                        }
+                        return Err(error);
+                    }
+                }
                 let had_partial = part_path.exists() || staging.exists();
                 let _ = fs::remove_file(&part_path);
                 let _ = fs::remove_dir_all(&staging);
@@ -452,6 +632,7 @@ impl DownloadManager {
         staging: &Path,
         safe_asset: &str,
         safe_tag: &str,
+        cancel: &AtomicBool,
     ) -> Result<(PathBuf, String), AttemptError> {
         let source = request.kind.source();
         let key = Self::job_key(request.kind, &request.engine_id);
@@ -465,29 +646,134 @@ impl DownloadManager {
                 human_bytes(request.size)
             ),
         );
-        let file = File::create(part_path).map_err(|error| {
-            AttemptError::new(format!("Cannot create {}: {error}", part_path.display()))
-        })?;
-        let mut writer = HashWriter {
-            file,
-            hasher: Sha256::new(),
-            written: 0,
+        let mut offset = match fs::metadata(part_path) {
+            Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() < request.size => meta.len(),
+            Ok(meta) if meta.is_file() && meta.len() >= request.size => {
+                let _ = fs::remove_file(part_path);
+                0
+            }
+            _ => 0,
         };
-        let fetched = {
-            let mut progress = |done: u64, total: Option<u64>| {
-                self.update_progress(&key, done, total, request.size);
-            };
-            self.client
-                .fetch(&request.url, Some(request.size), &mut writer, &mut progress)
+        if offset > 0 {
+            self.update_phase(
+                &key,
+                "downloading",
+                &format!(
+                    "Resuming {} from {} of {}.",
+                    request.asset_name,
+                    human_bytes(offset),
+                    human_bytes(request.size)
+                ),
+            );
         }
-        .map_err(|error| AttemptError::new(format!("Download failed: {error}")))?;
-        let (written, digest_hex) = writer.finish();
-        if fetched != request.size || written != request.size {
-            return Err(AttemptError::new(format!(
-                "Download incomplete: received {} bytes but {source} lists {} bytes.",
-                written.min(fetched),
-                request.size
-            )));
+        let (_, digest_hex) = loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(AttemptError::cancelled());
+            }
+            let (file, hasher) = if offset > 0 {
+                let mut hasher = Sha256::new();
+                let mut existing = File::open(part_path).map_err(|error| {
+                    AttemptError::new(format!("Cannot open {}: {error}", part_path.display()))
+                })?;
+                let mut buffer = vec![0u8; 64 * 1024];
+                let mut checked = 0u64;
+                loop {
+                    let read = existing.read(&mut buffer).map_err(|error| {
+                        AttemptError::new(format!("Cannot read {}: {error}", part_path.display()))
+                    })?;
+                    if read == 0 {
+                        break;
+                    }
+                    checked = checked.saturating_add(read as u64);
+                    hasher.update(&buffer[..read]);
+                }
+                if checked != offset {
+                    let _ = fs::remove_file(part_path);
+                    offset = 0;
+                    let file = File::create(part_path).map_err(|error| {
+                        AttemptError::new(format!("Cannot create {}: {error}", part_path.display()))
+                    })?;
+                    (file, Sha256::new())
+                } else {
+                    let file = OpenOptions::new().append(true).open(part_path).map_err(|error| {
+                        AttemptError::new(format!("Cannot open {} to resume: {error}", part_path.display()))
+                    })?;
+                    (file, hasher)
+                }
+            } else {
+                let file = File::create(part_path).map_err(|error| {
+                    AttemptError::new(format!("Cannot create {}: {error}", part_path.display()))
+                })?;
+                (file, Sha256::new())
+            };
+            let mut writer = HashWriter {
+                file,
+                hasher,
+                written: offset,
+            };
+            let result = {
+                let mut progress = |done: u64, total: Option<u64>| {
+                    self.update_progress(&key, done, total, request.size);
+                };
+                self.client.fetch_resume(
+                    &request.url,
+                    Some(request.size),
+                    offset,
+                    &mut writer,
+                    &mut progress,
+                    cancel,
+                )
+            };
+            let (written, digest_hex) = writer.finish();
+            match result {
+                Ok(fetched) => {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(AttemptError::cancelled());
+                    }
+                    let received = offset.saturating_add(fetched);
+                    if written != received || written != request.size {
+                        if written > request.size {
+                            let _ = fs::remove_file(part_path);
+                        }
+                        return Err(AttemptError::new(format!(
+                            "Download incomplete: received {} bytes but {source} lists {} bytes.",
+                            written.min(received),
+                            request.size
+                        )));
+                    }
+                    break (written, digest_hex);
+                }
+                Err(FetchError::ResumeNotSupported) if offset > 0 => {
+                    let _ = fs::remove_file(part_path);
+                    offset = 0;
+                    self.update_phase(
+                        &key,
+                        "downloading",
+                        &format!(
+                            "The server did not accept resume; restarting {} from the start.",
+                            request.asset_name
+                        ),
+                    );
+                    continue;
+                }
+                Err(FetchError::ResumeNotSupported) => {
+                    return Err(AttemptError::new(
+                        "Download failed: this download client cannot resume downloads.",
+                    ));
+                }
+                Err(FetchError::Cancelled) => return Err(AttemptError::cancelled()),
+                Err(FetchError::Failed(message)) => {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(AttemptError::cancelled());
+                    }
+                    let mut error = AttemptError::new(format!("Download failed: {message}"));
+                    error.keep_partial = written > 0 && written < request.size;
+                    return Err(error);
+                }
+            }
+        };
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AttemptError::cancelled());
         }
         self.update_phase(&key, "verifying", "Checking file size and SHA-256.");
         let note = match &expected_digest {
@@ -501,6 +787,9 @@ impl DownloadManager {
             }
             None => format!("Size verified ({source} gave no SHA-256 for this file)."),
         };
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AttemptError::cancelled());
+        }
         if request.kind == DownloadKind::Model {
             let _model: &'static ModelChoice = catalog::model(&request.engine_id)
                 .ok_or_else(|| AttemptError::new(format!("Unknown model: {}", request.engine_id)))?;
@@ -512,9 +801,15 @@ impl DownloadManager {
                 ))
             })?;
             let dest = models_dir.join(safe_asset);
-            let _ = fs::remove_file(&dest);
+            // Never delete a working model before the verified replacement is
+            // placed. On Unix rename replaces it atomically; on Windows a
+            // locked file fails here and both the old model and the verified
+            // partial are kept.
             move_entry(part_path, &dest).map_err(|error| {
-                AttemptError::new(format!("Cannot place {}: {error}", dest.display()))
+                AttemptError::new(format!(
+                    "Cannot replace {}: {error}. If an engine is using this model, stop it and press Retry.",
+                    dest.display()
+                ))
             })?;
             return Ok((dest, note));
         }
@@ -535,6 +830,9 @@ impl DownloadManager {
                     "The downloaded archive could not be unpacked: {error}"
                 ))
             })?;
+            if cancel.load(Ordering::SeqCst) {
+                return Err(AttemptError::cancelled());
+            }
             if catalog::find_in_dir(staging, engine, models_dir, 5).is_none() {
                 return Err(AttemptError::new(format!(
                     "The archive does not contain {}. It is not a usable {} package.",
@@ -590,6 +888,8 @@ impl DownloadManager {
 struct AttemptError {
     message: String,
     removed_partial: bool,
+    keep_partial: bool,
+    cancelled: bool,
 }
 
 impl AttemptError {
@@ -597,7 +897,15 @@ impl AttemptError {
         Self {
             message: message.into(),
             removed_partial: false,
+            keep_partial: false,
+            cancelled: false,
         }
+    }
+
+    fn cancelled() -> Self {
+        let mut error = Self::new("Download cancelled.");
+        error.cancelled = true;
+        error
     }
 }
 
@@ -681,8 +989,19 @@ fn move_entry(src: &Path, dest: &Path) -> io::Result<()> {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(src, dest)?;
-        fs::remove_file(src)
+        // Windows cannot rename over an existing file. Remove only now, after
+        // the verified file is ready; if the old file is locked this fails
+        // with an error and leaves it in place.
+        if dest.is_file() {
+            fs::remove_file(dest)?;
+        }
+        match fs::rename(src, dest) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                fs::copy(src, dest)?;
+                fs::remove_file(src)
+            }
+        }
     }
 }
 
@@ -1016,5 +1335,217 @@ mod tests {
         for choice in catalog::MODELS {
             assert!(DownloadRequest::for_model(choice.id).is_ok(), "{}", choice.id);
         }
+    }
+
+    #[test]
+    fn dropped_connection_keeps_partial_and_retry_resumes_with_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let bytes: Vec<u8> = (0..96 * 1024).map(|i| (i % 251) as u8).collect();
+        let split = 32 * 1024usize;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let body = bytes.clone();
+        let seen_server = Arc::clone(&seen);
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(&body[..split]).unwrap();
+            stream.flush().unwrap();
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            *seen_server.lock().unwrap() = String::from_utf8_lossy(&request).to_string();
+            let remaining = &body[split..];
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\r\n",
+                remaining.len(),
+                split,
+                body.len() - 1,
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(remaining).unwrap();
+            stream.flush().unwrap();
+        });
+        let url = format!("http://{addr}/model.gguf");
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let req = model_request(&url, &bytes, Some(format!("sha256:{}", sha256_hex(&bytes))));
+        manager.start(req.clone()).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "error", "{}", job.message);
+        assert!(!job.broken_file_removed);
+        assert!(job.message.contains("was kept"), "{}", job.message);
+        assert!(job.message.contains("Retry to resume"), "{}", job.message);
+        let part = models.join("downloads/model-qwen3-0.6b-Qwen3-0.6B-Q4_K_M.gguf.part");
+        assert_eq!(fs::metadata(&part).unwrap().len(), split as u64);
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "done", "{}", job.message);
+        assert!(job.message.contains("Size and SHA-256 verified"), "{}", job.message);
+        assert_eq!(fs::read(models.join("Qwen3-0.6B-Q4_K_M.gguf")).unwrap(), bytes);
+        let request = seen.lock().unwrap().to_ascii_lowercase();
+        assert!(request.contains(&format!("range: bytes={split}-")), "{request}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn resume_not_supported_by_the_server_restarts_from_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let bytes = b"complete file for the restart path".to_vec();
+        let url = serve(bytes.clone(), 2);
+        let downloads = models.join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let part = downloads.join("model-qwen3-0.6b-Qwen3-0.6B-Q4_K_M.gguf.part");
+        fs::write(&part, &bytes[..5]).unwrap();
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let req = model_request(&url, &bytes, Some(format!("sha256:{}", sha256_hex(&bytes))));
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "done", "{}", job.message);
+        assert_eq!(fs::read(models.join("Qwen3-0.6B-Q4_K_M.gguf")).unwrap(), bytes);
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn cancel_stops_download_and_removes_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let body = vec![7u8; 256 * 1024];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body_server = body.clone();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\r\n",
+                body_server.len()
+            );
+            if stream.write_all(header.as_bytes()).is_err() {
+                return;
+            }
+            for chunk in body_server.chunks(4096) {
+                if stream.write_all(chunk).is_err() || stream.flush().is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let url = format!("http://{addr}/model.gguf");
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let req = model_request(&url, &body, Some(format!("sha256:{}", sha256_hex(&body))));
+        manager.start(req).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let job = manager.model_job("qwen3-0.6b").unwrap();
+            if job.bytes > 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "download never started: {job:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let cancelling = manager.cancel("model:qwen3-0.6b").unwrap();
+        assert!(
+            cancelling.phase == "cancelling" || cancelling.phase == "cancelled",
+            "{}",
+            cancelling.phase
+        );
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "cancelled", "{}", job.message);
+        assert!(job.can_retry);
+        assert!(job.broken_file_removed);
+        assert!(job.message.contains("cancelled"), "{}", job.message);
+        assert!(!models.join("downloads/model-qwen3-0.6b-Qwen3-0.6B-Q4_K_M.gguf.part").exists());
+        assert!(!models.join("Qwen3-0.6B-Q4_K_M.gguf").exists());
+        // Cancelling again is safe and returns the finished job.
+        assert_eq!(manager.cancel("model:qwen3-0.6b").unwrap().phase, "cancelled");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn existing_model_file_is_preserved_on_failed_download_and_replaced_on_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        fs::create_dir_all(&models).unwrap();
+        let dest = models.join("Qwen3-0.6B-Q4_K_M.gguf");
+        let old = b"old working model bytes".to_vec();
+        fs::write(&dest, &old).unwrap();
+        let new_bytes = b"new verified model bytes that replace it".to_vec();
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let bad_url = serve(new_bytes.clone(), 1);
+        let bad = model_request(
+            &bad_url,
+            &new_bytes,
+            Some(format!("sha256:{}", "0".repeat(64))),
+        );
+        manager.start(bad).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "error", "{}", job.message);
+        assert!(job.broken_file_removed);
+        assert_eq!(fs::read(&dest).unwrap(), old, "the existing model must survive a failed download");
+        let good_url = serve(new_bytes.clone(), 1);
+        let good = model_request(
+            &good_url,
+            &new_bytes,
+            Some(format!("sha256:{}", sha256_hex(&new_bytes))),
+        );
+        manager.start(good).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "done", "{}", job.message);
+        assert_eq!(fs::read(&dest).unwrap(), new_bytes);
+    }
+
+    #[test]
+    fn truncated_zip_is_rejected_and_leaves_no_partial_or_engine_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let mut cursor = io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("llama-server", options).unwrap();
+            writer.write_all(b"#!/bin/sh\necho fake\n").unwrap();
+            writer.finish().unwrap();
+        }
+        let full = cursor.into_inner();
+        let partial = full[..full.len() / 2].to_vec();
+        let url = serve(partial.clone(), 1);
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let mut req = request(
+            &url,
+            &partial,
+            Some(format!("sha256:{}", sha256_hex(&partial))),
+        );
+        req.asset_name = "llama-b1-bin-ubuntu-x64.zip".to_string();
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "llama.cpp");
+        assert_eq!(job.phase, "error", "{}", job.message);
+        assert!(job.broken_file_removed);
+        assert!(job.message.contains("could not be unpacked"), "{}", job.message);
+        assert!(!models.join("engines/llama.cpp").exists());
+        let leftovers: Vec<_> = fs::read_dir(models.join("downloads")).unwrap().flatten().collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
     }
 }
