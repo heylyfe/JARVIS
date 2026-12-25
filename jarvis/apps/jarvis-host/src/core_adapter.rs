@@ -8,7 +8,9 @@ use crate::media_control;
 use crate::model_keeper::ModelKeeper;
 use crate::notes::{parse_note_command, NoteVault};
 use crate::pc_control::{self, sorry};
+use crate::gpu_answer;
 use crate::quick_answers;
+use crate::settings_bridge::{MonitorSource, SettingsMonitor};
 use crate::voice_timers::{self, TimerAlert, TimerIntent, VoiceTimers};
 use crate::{sound_control, timers, weather};
 use chrono::{DateTime, Local};
@@ -52,6 +54,8 @@ pub struct HostCoreAdapter {
     desktop: Option<DesktopContext>,
     /// Voice timers saved beside Jarvis's settings file, when configured.
     timers: Mutex<Option<VoiceTimers>>,
+    /// Reads the Monitor snapshot from the local settings server.
+    monitor: Arc<dyn MonitorSource>,
     /// False while a game, a full-screen app or the lock screen is in front.
     screen_free: AtomicBool,
     /// Echo works, so a spoken "stop" ends it, also without the talk key.
@@ -163,6 +167,7 @@ impl HostCoreAdapter {
             notes,
             desktop: None,
             timers: Mutex::new(None),
+            monitor: Arc::new(SettingsMonitor),
             screen_free: AtomicBool::new(false),
             stoppable: AtomicBool::new(false),
             screen_watcher: None,
@@ -213,6 +218,11 @@ impl HostCoreAdapter {
             self.interrupt_answer();
             self.dismiss_gemma();
         }
+    }
+
+    /// Replaces the Monitor reader, for tests.
+    pub fn use_monitor_source(&mut self, monitor: Arc<dyn MonitorSource>) {
+        self.monitor = monitor;
     }
 
     /// Files beside the Jarvis settings file: voice timers live in the same
@@ -461,6 +471,12 @@ impl HostCoreAdapter {
 
     /// What JARVIS can say or do itself, without the language model.
     fn quick_answer(&self, text: &str, heard: CoreLanguage) -> Option<(String, Language)> {
+        if gpu_answer::is_question(text) {
+            return Some((
+                gpu_answer::answer(self.monitor.monitor().as_ref()),
+                Language::English,
+            ));
+        }
         if let Some(answer) = media_control::answer(text) {
             return Some(answer);
         }

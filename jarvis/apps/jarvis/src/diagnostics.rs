@@ -44,6 +44,29 @@ pub fn process_gpu_memory(pid: u32) -> Option<GpuMemory> {
     platform_gpu_memory(pid)
 }
 
+/// One process with dedicated graphics memory, as the GPU counters report it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuProcess {
+    pub name: Option<String>,
+    pub pid: u32,
+    pub dedicated_bytes: u64,
+}
+
+/// The process using the most dedicated GPU memory. None when it cannot be
+/// measured, and always off Windows. The name is None when Windows refuses
+/// to open that process; the pid and bytes still come from the counters.
+pub fn top_gpu_process() -> Option<GpuProcess> {
+    platform_top_gpu_process()
+}
+
+/// Reads `pid_1234_luid_...` from a GPU Process Memory counter instance name.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn gpu_instance_pid(instance: &str) -> Option<u32> {
+    let rest = instance.strip_prefix("pid_")?;
+    let digits = rest.split('_').next()?;
+    digits.parse::<u32>().ok().filter(|pid| *pid > 0)
+}
+
 pub fn process_cpu_time(pid: u32) -> Option<ProcessCpuTime> {
     platform_cpu_time(pid)
 }
@@ -408,6 +431,155 @@ fn platform_gpu_memory(_pid: u32) -> Option<GpuMemory> {
 }
 
 #[cfg(windows)]
+fn platform_top_gpu_process() -> Option<GpuProcess> {
+    use std::collections::BTreeMap;
+    use std::{ffi::c_void, mem::size_of, ptr::null_mut};
+
+    const PDH_MORE_DATA: u32 = 0x8000_07D2;
+    const PDH_FMT_LARGE: u32 = 0x0000_0400;
+
+    #[repr(C)]
+    struct CounterItem {
+        name: *const u16,
+        status: u32,
+        value: i64,
+    }
+
+    #[link(name = "pdh")]
+    extern "system" {
+        fn PdhOpenQueryW(source: *const u16, user: usize, query: *mut *mut c_void) -> u32;
+        fn PdhAddEnglishCounterW(
+            query: *mut c_void,
+            path: *const u16,
+            user: usize,
+            counter: *mut *mut c_void,
+        ) -> u32;
+        fn PdhCollectQueryData(query: *mut c_void) -> u32;
+        fn PdhGetFormattedCounterArrayW(
+            counter: *mut c_void,
+            format: u32,
+            bytes: *mut u32,
+            items: *mut u32,
+            buffer: *mut CounterItem,
+        ) -> u32;
+        fn PdhCloseQuery(query: *mut c_void) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            buffer: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+
+    struct Query(*mut c_void);
+    impl Drop for Query {
+        fn drop(&mut self) {
+            // SAFETY: opened below and closed once.
+            unsafe { PdhCloseQuery(self.0) }
+        }
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    unsafe fn process_name(pid: u32) -> Option<String> {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buffer = [0u16; 512];
+        let mut size = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        if ok == 0 || size == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buffer[..size as usize]);
+        Some(path.rsplit('\\').next()?.to_string())
+    }
+
+    // SAFETY: every pointer is to a live local, each status is checked, and the
+    // buffer has the size PDH asked for and the alignment of its items.
+    unsafe {
+        let mut query = null_mut();
+        if PdhOpenQueryW(null_mut(), 0, &mut query) != 0 {
+            return None;
+        }
+        let query = Query(query);
+        let mut counter = null_mut();
+        let path = wide("\\GPU Process Memory(*)\\Dedicated Usage");
+        if PdhAddEnglishCounterW(query.0, path.as_ptr(), 0, &mut counter) != 0 {
+            return None;
+        }
+        if PdhCollectQueryData(query.0) != 0 {
+            return None;
+        }
+        let (mut bytes, mut count) = (0, 0);
+        let status = PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_LARGE,
+            &mut bytes,
+            &mut count,
+            null_mut(),
+        );
+        if status != PDH_MORE_DATA {
+            return None;
+        }
+        let mut buffer = vec![0u64; (bytes as usize).div_ceil(size_of::<u64>())];
+        let items = buffer.as_mut_ptr().cast::<CounterItem>();
+        if PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_LARGE,
+            &mut bytes,
+            &mut count,
+            items,
+        ) != 0
+            || count as usize * size_of::<CounterItem>() > buffer.len() * size_of::<u64>()
+        {
+            return None;
+        }
+        let mut per_pid: BTreeMap<u32, u64> = BTreeMap::new();
+        for item in std::slice::from_raw_parts(items, count as usize) {
+            if item.name.is_null() || item.status > 1 || item.value < 0 {
+                continue;
+            }
+            let length = (0..512).take_while(|&at| *item.name.add(at) != 0).count();
+            let instance =
+                String::from_utf16_lossy(std::slice::from_raw_parts(item.name, length));
+            let Some(pid) = gpu_instance_pid(&instance) else {
+                continue;
+            };
+            let value = item.value as u64;
+            if value > 0 {
+                *per_pid.entry(pid).or_insert(0) += value;
+            }
+        }
+        let (pid, dedicated_bytes) = per_pid
+            .into_iter()
+            .max_by_key(|(_, bytes)| *bytes)
+            .filter(|(_, bytes)| *bytes > 0)?;
+        Some(GpuProcess {
+            name: process_name(pid),
+            pid,
+            dedicated_bytes,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+fn platform_top_gpu_process() -> Option<GpuProcess> {
+    None
+}
+
+#[cfg(windows)]
 fn platform_cpu_time(pid: u32) -> Option<ProcessCpuTime> {
     use std::ffi::c_void;
 
@@ -507,5 +679,21 @@ mod tests {
         assert_eq!(partial.resident_bytes, Some(30 * 1024));
         assert_eq!(partial.private_resident_bytes, Some(30 * 1024));
         assert_eq!(partial.shared_resident_bytes, None);
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+
+    #[test]
+    fn gpu_instance_pid_reads_the_counter_instance_name() {
+        assert_eq!(
+            gpu_instance_pid("pid_4242_luid_0x00000000_0x00012345_phys_0"),
+            Some(4242)
+        );
+        assert_eq!(gpu_instance_pid("pid_0_luid_0x0"), None);
+        assert_eq!(gpu_instance_pid("pid__luid"), None);
+        assert_eq!(gpu_instance_pid("not_a_gpu_row"), None);
     }
 }

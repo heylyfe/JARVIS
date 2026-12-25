@@ -53,6 +53,16 @@ pub struct EngineVram {
     pub used_bytes: Option<u64>,
 }
 
+/// One process using dedicated GPU memory, as the GPU counters report it.
+/// `name` is None when the process could not be opened, so the reader still
+/// reports the pid and bytes without guessing a name.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct TopVramProcess {
+    pub name: Option<String>,
+    pub pid: Option<u32>,
+    pub used_bytes: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct VramReadout {
     pub reported: bool,
@@ -61,6 +71,7 @@ pub struct VramReadout {
     pub percent_used: Option<f64>,
     pub gpu_name: Option<String>,
     pub per_engine: Vec<EngineVram>,
+    pub top_process: Option<TopVramProcess>,
     pub note: String,
 }
 
@@ -356,6 +367,12 @@ impl SpeedProbe for HttpSpeedProbe {
 /// Dedicated GPU memory of one process, in bytes. `None` when unreadable.
 pub trait ProcessVram: Send + Sync {
     fn dedicated_bytes(&self, pid: u32) -> Option<u64>;
+
+    /// The process using the most dedicated GPU memory, when the reader can
+    /// tell. None when it cannot be measured.
+    fn top_process(&self) -> Option<TopVramProcess> {
+        None
+    }
 }
 
 /// The real process reader: the existing `jarvis-core` Windows GPU Process
@@ -373,6 +390,21 @@ impl ProcessVram for DefaultProcessVram {
     #[cfg(not(windows))]
     fn dedicated_bytes(&self, _pid: u32) -> Option<u64> {
         None
+    }
+
+    fn top_process(&self) -> Option<TopVramProcess> {
+        #[cfg(windows)]
+        {
+            jarvis_core::diagnostics::top_gpu_process().map(|process| TopVramProcess {
+                name: process.name,
+                pid: Some(process.pid),
+                used_bytes: process.dedicated_bytes,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
     }
 }
 
@@ -857,6 +889,7 @@ impl MonitorService {
             .vram_used_bytes
             .zip(hardware.vram_total_bytes)
             .filter(|(_, total)| *total > 0);
+        let top_process = self.process_vram.top_process();
         let vram = if let Some((used, total)) = system_vram {
             VramReadout {
                 reported: true,
@@ -865,6 +898,7 @@ impl MonitorService {
                 percent_used: percent(used, total),
                 gpu_name: hardware.gpu_name.clone(),
                 per_engine,
+                top_process: top_process.clone(),
                 note: hardware.vram_note.clone().unwrap_or_else(|| {
                     "Used and total are reported by the graphics driver.".to_string()
                 }),
@@ -891,6 +925,7 @@ impl MonitorService {
                     percent_used: percent(used_sum, total),
                     gpu_name: hardware.gpu_name.clone(),
                     per_engine,
+                    top_process: top_process.clone(),
                     note,
                 }
             }
@@ -901,6 +936,7 @@ impl MonitorService {
                 percent_used: None,
                 gpu_name: hardware.gpu_name.clone(),
                 per_engine,
+                top_process: top_process.clone(),
                 note: "GPU memory used is not reported: the running engine process could not be read from the GPU Process Memory counters.".to_string(),
             },
             _ => VramReadout {
@@ -910,6 +946,7 @@ impl MonitorService {
                 percent_used: None,
                 gpu_name: hardware.gpu_name.clone(),
                 per_engine,
+                top_process,
                 note: hardware
                     .vram_note
                     .clone()
@@ -1592,4 +1629,54 @@ mod tests {
         assert_eq!(readout.model.as_deref(), Some("magnitude-coder"));
         assert!(readout.note.contains("not context use"), "{}", readout.note);
     }
+    struct FakeTopVram;
+    impl ProcessVram for FakeTopVram {
+        fn dedicated_bytes(&self, _pid: u32) -> Option<u64> {
+            None
+        }
+        fn top_process(&self) -> Option<TopVramProcess> {
+            Some(TopVramProcess {
+                name: Some("chrome.exe".to_string()),
+                pid: Some(4242),
+                used_bytes: 3_000_000_000,
+            })
+        }
+    }
+
+    #[test]
+    fn snapshot_reports_the_top_vram_process_when_the_reader_can_tell() {
+        let hardware = FakeHardware(HardwareReadout {
+            gpu_name: Some("Fake GPU".to_string()),
+            vram_total_bytes: Some(8_000_000_000),
+            ..Default::default()
+        });
+        let service = MonitorService::new(
+            Arc::new(hardware),
+            Arc::new(FakeProbe::new(Vec::new())),
+            Arc::new(FakeTopVram),
+        );
+        let snapshot = service.snapshot(&[], &MonitorConfig::default());
+        let top = snapshot.vram.top_process.as_ref().expect("top process reported");
+        assert_eq!(top.name.as_deref(), Some("chrome.exe"));
+        assert_eq!(top.pid, Some(4242));
+        assert_eq!(top.used_bytes, 3_000_000_000);
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(json["vram"]["top_process"]["name"], "chrome.exe");
+        assert_eq!(json["vram"]["top_process"]["used_bytes"], 3_000_000_000u64);
+    }
+
+    #[test]
+    fn snapshot_top_process_stays_none_when_the_reader_cannot_tell() {
+        let hardware = FakeHardware(HardwareReadout::default());
+        let service = MonitorService::new(
+            Arc::new(hardware),
+            Arc::new(FakeProbe::new(Vec::new())),
+            Arc::new(FakeVram(HashMap::new())),
+        );
+        let snapshot = service.snapshot(&[], &MonitorConfig::default());
+        assert!(snapshot.vram.top_process.is_none());
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert!(json["vram"]["top_process"].is_null());
+    }
+
 }
