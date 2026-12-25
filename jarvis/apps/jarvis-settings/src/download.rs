@@ -812,14 +812,18 @@ impl DownloadManager {
             return Err(AttemptError::cancelled());
         }
         self.update_phase(&key, "verifying", "Checking file size and SHA-256.");
+        let origin = match request.kind {
+            DownloadKind::Engine => "the GitHub release",
+            DownloadKind::Model => "Hugging Face",
+        };
         let note = match &expected_digest {
             Some(expected) => {
                 if expected != &digest_hex {
                     return Err(AttemptError::new(format!(
-                        "SHA-256 check failed: the file does not match the {source} (expected {expected}, got {digest_hex})."
+                        "SHA-256 check failed: the file does not match {origin} (expected {expected}, got {digest_hex})."
                     )));
                 }
-                format!("Size and SHA-256 verified against the {source}.")
+                format!("Size and SHA-256 verified against {origin}.")
             }
             None => format!("Size verified ({source} gave no SHA-256 for this file)."),
         };
@@ -1324,7 +1328,8 @@ mod tests {
         let job = wait_finished(&manager, "model:qwen3-0.6b");
         assert_eq!(job.phase, "done", "{}", job.message);
         assert!(job.message.contains("Size and SHA-256 verified"), "{}", job.message);
-        assert!(job.message.contains("Hugging Face"), "{}", job.message);
+        assert!(job.message.contains("verified against Hugging Face."), "{}", job.message);
+        assert!(!job.message.contains("the Hugging Face"), "{}", job.message);
         let dest = models.join("Qwen3-0.6B-Q4_K_M.gguf");
         assert_eq!(job.install_path.as_deref(), Some(dest.as_path()));
         assert_eq!(fs::read(&dest).unwrap(), bytes);
@@ -1351,7 +1356,8 @@ mod tests {
         assert_eq!(job.phase, "error");
         assert!(job.broken_file_removed);
         assert!(job.message.contains("SHA-256 check failed"), "{}", job.message);
-        assert!(job.message.contains("Hugging Face"), "{}", job.message);
+        assert!(job.message.contains("does not match Hugging Face"), "{}", job.message);
+        assert!(!job.message.contains("the Hugging Face"), "{}", job.message);
         assert!(!models.join("Qwen3-0.6B-Q4_K_M.gguf").exists());
         let leftovers: Vec<_> = fs::read_dir(models.join("downloads")).unwrap().flatten().collect();
         assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");

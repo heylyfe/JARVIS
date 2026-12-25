@@ -772,6 +772,11 @@ fn pet_settings(state: &AppState, body: &[u8]) -> ApiResponse {
         2 => "medium",
         _ => "large",
     };
+    let restart = if cfg!(windows) {
+        "The tray icon updates now. Restart jarvis-host to apply the change to the wake pill."
+    } else {
+        "Restart jarvis-host to apply the change to the wake pill."
+    };
     match update_settings(state, |settings| {
         settings.pet = config.clone();
         Ok(())
@@ -781,11 +786,11 @@ fn pet_settings(state: &AppState, body: &[u8]) -> ApiResponse {
             "pet": state.settings_snapshot().pet,
             "message": if config.enabled {
                 format!(
-                    "Pet saved: {name}, {size_label} size, reactions {}. The tray updates now; restart Jarvis host to apply it to the wake pill.",
+                    "Pet saved: {name}, {size_label} size, reactions {}. {restart}",
                     if config.reactions { "on" } else { "off" }
                 )
             } else {
-                "Pet saved: off. The tray updates now; restart Jarvis host to apply it to the wake pill.".to_string()
+                format!("Pet saved: off. {restart}")
             },
         })),
         Err(error) => fail(500, error),
@@ -855,7 +860,7 @@ fn set_quiet_hours(state: &AppState, body: &[u8]) -> ApiResponse {
             "ok": true,
             "quiet_hours": state.settings_snapshot().quiet_hours,
             "message": if enabled {
-                format!("Quiet hours are on: from {start} to {end} Jarvis does not speak and the pill dims. The window includes {start} and ends at {end}.")
+                format!("Quiet hours are on: from {start} to {end}. Jarvis does not speak and the pill dims during this window.")
             } else {
                 "Quiet hours are off. Jarvis speaks at all times.".to_string()
             },
@@ -4133,6 +4138,10 @@ os._exit(0)
         assert_eq!(value["quiet_hours"]["enabled"], true);
         assert_eq!(value["quiet_hours"]["start"], "23:15");
         assert_eq!(value["quiet_hours"]["end"], "06:45");
+        assert_eq!(
+            value["message"],
+            "Quiet hours are on: from 23:15 to 06:45. Jarvis does not speak and the pill dims during this window."
+        );
         let (_, state) = call(&server.base, "GET", "/api/state", None);
         assert_eq!(state["quiet_hours"]["start"], "23:15");
         assert_eq!(state["settings"]["quiet_hours"]["end"], "06:45");
@@ -4166,6 +4175,7 @@ os._exit(0)
         );
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["quiet_hours"]["enabled"], false);
+        assert_eq!(value["message"], "Quiet hours are off. Jarvis speaks at all times.");
     }
 
     #[test]
@@ -4551,6 +4561,10 @@ os._exit(0)
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["pet"]["pet"], "owl");
         assert_eq!(value["pet"]["size"], 3);
+        let message = value["message"].as_str().unwrap();
+        assert!(message.starts_with("Pet saved: Hoot the owl, large size, reactions on."), "{message}");
+        assert!(message.contains("Restart jarvis-host to apply the change to the wake pill."), "{message}");
+        assert!(!message.contains("tray updates now"), "{message}");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
         assert_eq!(saved["pet"]["enabled"], true);
@@ -4569,6 +4583,9 @@ os._exit(0)
         );
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["pet"]["enabled"], false);
+        let message = value["message"].as_str().unwrap();
+        assert!(message.starts_with("Pet saved: off."), "{message}");
+        assert!(message.contains("Restart jarvis-host to apply the change to the wake pill."), "{message}");
         assert_eq!(server.state.pet_settings().companion(), "none");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 

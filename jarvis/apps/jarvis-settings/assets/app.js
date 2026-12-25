@@ -1386,7 +1386,7 @@
         const modelName = setup.model.name || setup.selected;
         const quantName = setup.quant.quant || quantId;
         $('setup-title').textContent = 'Setting up ' + modelName + ' (' + quantName + ')';
-        $('setup-subtitle').textContent = 'Jarvis saved ' + engineName + ' + ' + modelName + ' + ' + quantName + '. It now gets only what is missing ready.';
+        $('setup-subtitle').textContent = 'Jarvis saved ' + engineName + ' + ' + modelName + ' + ' + quantName + '. It now downloads only what is still missing.';
         $('setup-progress-note').textContent = 'This downloads only what is missing. You can cancel at any time; your engine, model and quant choice stays saved.';
         $('setup-engine-title').textContent = '1. Engine (' + engineName + ')';
         $('setup-model-title').textContent = '2. Model (' + modelName + ' — ' + quantName + ')';

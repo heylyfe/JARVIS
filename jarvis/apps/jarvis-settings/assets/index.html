@@ -454,7 +454,7 @@
             <input id="quiet-end" type="time" step="60" required>
           </label>
         </div>
-        <p class="hint">Saved as <code>quiet_hours.enabled</code>, <code>quiet_hours.start</code> and <code>quiet_hours.end</code> in Jarvis's settings file. The window includes the start time and ends at the end time; it can run past midnight, for example 22:00 to 07:00. <code>jarvis-host</code> reads the settings file every second, so a change applies within about a second. The pill still shows its state if you speak, but dimmed.</p>
+        <p class="hint">Saved as <code>quiet_hours.enabled</code>, <code>quiet_hours.start</code> and <code>quiet_hours.end</code> in Jarvis's settings file. Quiet hours start at the start time and stop at the end time; they can run past midnight, for example 22:00 to 07:00. <code>jarvis-host</code> reads the settings file every second, so a change applies within about a second. The pill still shows its state, but dimmed.</p>
         <div class="btn-row">
           <button id="quiet-save" class="btn primary" type="button">Save quiet hours</button>
         </div>
