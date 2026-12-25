@@ -2,9 +2,10 @@ use desktop_agent::control::ControlClient;
 use jarvis_core::llama_server::{LlamaDevice, LlamaServerConfig, LlamaServerProvider};
 use jarvis_core::model::{ModelRole, ModelSpec};
 use jarvis_host::{
-    load_host_settings, look_for_engine_updates, platform_hotkey, run_host_watched, ActivityPoll,
-    FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter, HostRenderer, HostSettings,
-    HostWatch, HotkeyBackend, NoopHotkey, NoteVault, QuietTts, VoiceAppTable, VoiceHost,
+    load_host_settings, look_for_engine_updates, platform_hotkey, platform_panic_hotkey,
+    run_host_watched, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter,
+    HostRenderer, HostSettings, HostWatch, HotkeyBackend, NoopHotkey, NoteVault, QuietTts,
+    VoiceAppTable, VoiceHost, ECHO_PANIC_HOTKEY,
 };
 #[cfg(feature = "native-audio")]
 use jarvis_host::RestartingTtsProvider;
@@ -408,7 +409,20 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
             Box::new(NoopHotkey)
         }
     } else {
-        Box::new(NoopHotkey)
+        // Wake-word mode has no push-to-talk key, but the Echo panic key
+        // must still work from any app.
+        #[cfg(windows)]
+        {
+            let backend = platform_panic_hotkey(sender.clone())?;
+            eprintln!(
+                "Echo panic key: {ECHO_PANIC_HOTKEY} (wake-word mode; push-to-talk is off)"
+            );
+            backend
+        }
+        #[cfg(not(windows))]
+        {
+            Box::new(NoopHotkey)
+        }
     };
     let host = VoiceHost::with_core(config, input, asr, Arc::new(core), tts, output, wake_word)
         .map_err(|error| error.to_string())?;

@@ -140,6 +140,18 @@ fn hotkey_conflicts_with_every_other_shortcut() {
 }
 
 #[test]
+fn push_to_talk_cannot_take_the_echo_panic_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("Jarvis/settings.json");
+    for label in ["Ctrl+Alt+Shift+E", "shift+ctrl+alt+e"] {
+        write_settings(&path, Some(label), None, None);
+        let error = load_host_settings(Some(path.clone())).err().unwrap();
+        assert!(error.contains("Echo panic key"), "{error}");
+        assert!(error.contains("Ctrl+Alt+Shift+E"), "{error}");
+    }
+}
+
+#[test]
 fn invalid_hotkey_fails_before_live_startup() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("Jarvis/settings.json");

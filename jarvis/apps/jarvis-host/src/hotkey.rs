@@ -4,6 +4,9 @@ use crate::HostControl;
 use settings::PushToTalkHotkey;
 use std::sync::mpsc::Sender;
 
+/// The Echo panic key. It works from any app, like the talk key.
+pub const ECHO_PANIC_HOTKEY: &str = "Ctrl+Alt+Shift+E";
+
 pub trait HotkeyBackend {
     fn pump(&mut self) -> Result<(), String>;
 }
@@ -51,9 +54,23 @@ pub fn platform_hotkey(
     }
 }
 
+/// Registers only the Echo panic key. Wake-word mode still needs it even
+/// when push-to-talk is off. Linux has no global key yet.
+pub fn platform_panic_hotkey(sender: Sender<HostControl>) -> Result<Box<dyn HotkeyBackend>, String> {
+    #[cfg(windows)]
+    {
+        Ok(Box::new(WindowsHotkey::panic_only(sender)?))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = sender;
+        Ok(Box::new(NoopHotkey))
+    }
+}
+
 #[cfg(windows)]
 pub struct WindowsHotkey {
-    hotkey: PushToTalkHotkey,
+    hotkey: Option<PushToTalkHotkey>,
     sender: Sender<HostControl>,
     gate: PushToTalkGate,
 }
@@ -62,8 +79,6 @@ pub struct WindowsHotkey {
 impl WindowsHotkey {
     const ID: i32 = 0x4A52;
     const PANIC_ID: i32 = 0x4A53;
-    /// The Echo panic key. It works from any app, like the talk key.
-    const PANIC_HOTKEY: &'static str = "Ctrl+Alt+Shift+E";
     const WM_HOTKEY: u32 = 0x0312;
     const PM_REMOVE: u32 = 0x0001;
 
@@ -81,36 +96,62 @@ impl WindowsHotkey {
                 error = error
             ));
         }
-        if let Ok(keys) = hotkeys::Keys::parse(Self::PANIC_HOTKEY) {
-            if !hotkeys::windows::take_keys(std::ptr::null_mut(), Self::PANIC_ID, keys) {
-                eprintln!(
-                    "jarvis-host: cannot register Echo panic key {}: {}",
-                    Self::PANIC_HOTKEY,
-                    std::io::Error::last_os_error()
-                );
-            }
+        if let Err(error) = Self::register_panic() {
+            hotkeys::windows::let_go(std::ptr::null_mut(), Self::ID);
+            return Err(error);
         }
         Ok(Self {
-            hotkey,
+            hotkey: Some(hotkey),
             sender,
             gate: PushToTalkGate::default(),
         })
     }
 
-    fn keys_down(&self) -> bool {
-        if !key_down(self.hotkey.virtual_key()) {
+    /// Only the panic key, for wake-word mode where push-to-talk is off.
+    pub fn panic_only(sender: Sender<HostControl>) -> Result<Self, String> {
+        Self::register_panic()?;
+        Ok(Self {
+            hotkey: None,
+            sender,
+            gate: PushToTalkGate::default(),
+        })
+    }
+
+    /// A conflict here is reported instead of hidden: the panic key is a
+    /// safety control and must not silently fail to register.
+    fn register_panic() -> Result<(), String> {
+        let keys = hotkeys::Keys::parse(ECHO_PANIC_HOTKEY).map_err(|error| {
+            format!("Echo panic key {ECHO_PANIC_HOTKEY} is invalid: {error}")
+        })?;
+        if hotkeys::windows::take_keys(std::ptr::null_mut(), Self::PANIC_ID, keys) {
+            Ok(())
+        } else {
+            Err(format!(
+                concat!(
+                    "cannot register Echo panic key {}; it may conflict with ",
+                    "another application: {}. Close that app or change its shortcut, ",
+                    "then start Jarvis again"
+                ),
+                ECHO_PANIC_HOTKEY,
+                std::io::Error::last_os_error()
+            ))
+        }
+    }
+
+    fn keys_down(&self, hotkey: &PushToTalkHotkey) -> bool {
+        if !key_down(hotkey.virtual_key()) {
             return false;
         }
-        if self.hotkey.control && !key_down(0x11) {
+        if hotkey.control && !key_down(0x11) {
             return false;
         }
-        if self.hotkey.alt && !key_down(0x12) {
+        if hotkey.alt && !key_down(0x12) {
             return false;
         }
-        if self.hotkey.shift && !key_down(0x10) {
+        if hotkey.shift && !key_down(0x10) {
             return false;
         }
-        if self.hotkey.windows && !key_down(0x5B) && !key_down(0x5C) {
+        if hotkey.windows && !key_down(0x5B) && !key_down(0x5C) {
             return false;
         }
         true
@@ -141,8 +182,10 @@ impl HotkeyBackend for WindowsHotkey {
                 break;
             }
             if message.message == Self::WM_HOTKEY && message.wparam == Self::ID as usize {
-                if let Some(pressed) = self.gate.set(true) {
-                    self.send(pressed)?;
+                if self.hotkey.is_some() {
+                    if let Some(pressed) = self.gate.set(true) {
+                        self.send(pressed)?;
+                    }
                 }
             } else if message.message == Self::WM_HOTKEY
                 && message.wparam == Self::PANIC_ID as usize
@@ -152,9 +195,11 @@ impl HotkeyBackend for WindowsHotkey {
                     .map_err(|_| "panic-key control receiver disconnected".to_string())?;
             }
         }
-        if self.gate.pressed && !self.keys_down() {
-            if let Some(pressed) = self.gate.set(false) {
-                self.send(pressed)?;
+        if let Some(hotkey) = self.hotkey.as_ref() {
+            if self.gate.pressed && !self.keys_down(hotkey) {
+                if let Some(pressed) = self.gate.set(false) {
+                    self.send(pressed)?;
+                }
             }
         }
         Ok(())
@@ -207,7 +252,7 @@ extern "system" {
 
 #[cfg(test)]
 mod tests {
-    use super::PushToTalkGate;
+    use super::{PushToTalkGate, ECHO_PANIC_HOTKEY};
 
     #[test]
     fn gate_emits_only_real_press_and_release_edges() {
@@ -217,5 +262,12 @@ mod tests {
         assert_eq!(gate.set(false), Some(false));
         assert_eq!(gate.set(false), None);
         assert_eq!(gate.set(true), Some(true));
+    }
+
+    #[test]
+    fn echo_panic_key_parses_back_to_the_same_name() {
+        let keys = hotkeys::Keys::parse(ECHO_PANIC_HOTKEY).unwrap();
+        assert_eq!(keys.key, b'E' as u32);
+        assert_eq!(keys.to_string(), ECHO_PANIC_HOTKEY);
     }
 }

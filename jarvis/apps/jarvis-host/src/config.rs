@@ -40,6 +40,15 @@ pub fn load_host_settings(path: Option<PathBuf>) -> Result<HostSettings, String>
         PushToTalkHotkey::parse(&read_string(&mut backend, JARVIS_HOST_PUSH_TO_TALK_HOTKEY)?)
             .map_err(|error| error.to_string())?;
     let keys = Keys::parse(&hotkey.label())?;
+    let panic_keys = Keys::parse(crate::hotkey::ECHO_PANIC_HOTKEY)
+        .map_err(|error| format!("Echo panic key is invalid: {error}"))?;
+    if keys == panic_keys {
+        return Err(format!(
+            "push-to-talk hotkey {keys} is reserved for the Echo panic key ({}); choose a different {}",
+            crate::hotkey::ECHO_PANIC_HOTKEY,
+            JARVIS_HOST_PUSH_TO_TALK_HOTKEY
+        ));
+    }
     let saved = Saved::from_strings(
         backend
             .hotkey_strings()

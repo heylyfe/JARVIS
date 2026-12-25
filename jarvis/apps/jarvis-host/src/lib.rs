@@ -34,7 +34,9 @@ pub use host::{
 };
 #[cfg(windows)]
 pub use hotkey::WindowsHotkey;
-pub use hotkey::{platform_hotkey, HotkeyBackend, NoopHotkey};
+pub use hotkey::{
+    platform_hotkey, platform_panic_hotkey, HotkeyBackend, NoopHotkey, ECHO_PANIC_HOTKEY,
+};
 pub use notes::{NoteReading, NoteVault, MAX_NOTE_CHARS};
 pub use resource::{ActivityPoll, FixedActivity, ResourceEngineActivity, WithSession};
 pub use settings_bridge::{MonitorSource, SettingsMonitor};
