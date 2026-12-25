@@ -199,6 +199,91 @@ impl Default for MagnitudeConfig {
     }
 }
 
+/// Restarts a managed engine once after it exits on its own, then stops
+/// retrying. On by default; the switch in Settings turns it off.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct WatchdogConfig {
+    pub enabled: bool,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+pub const DEFAULT_QUIET_START: &str = "22:00";
+pub const DEFAULT_QUIET_END: &str = "07:00";
+
+/// Quiet hours: two local times. Inside the window Jarvis does not speak and
+/// the pill dims. Off by default. The window includes `start` and excludes
+/// `end`; it can run over midnight.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct QuietHoursConfig {
+    pub enabled: bool,
+    pub start: String,
+    pub end: String,
+}
+
+impl Default for QuietHoursConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start: DEFAULT_QUIET_START.to_string(),
+            end: DEFAULT_QUIET_END.to_string(),
+        }
+    }
+}
+
+/// Parses a strict `HH:MM` clock time into minutes after midnight.
+pub fn parse_hhmm(text: &str) -> Option<u16> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' || !bytes[..2].iter().all(u8::is_ascii_digit) || !bytes[3..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let hours = u16::from(bytes[0] - b'0') * 10 + u16::from(bytes[1] - b'0');
+    let minutes = u16::from(bytes[3] - b'0') * 10 + u16::from(bytes[4] - b'0');
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some(hours * 60 + minutes)
+}
+
+impl QuietHoursConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        let Some(start) = parse_hhmm(&self.start) else {
+            return Err("Quiet hours start must be a time like 22:00.".to_string());
+        };
+        let Some(end) = parse_hhmm(&self.end) else {
+            return Err("Quiet hours end must be a time like 07:00.".to_string());
+        };
+        if start == end {
+            return Err("Quiet hours start and end must be different times.".to_string());
+        }
+        Ok(())
+    }
+
+    /// True when the local minute of day is inside the quiet window.
+    pub fn is_quiet_minute(&self, minute_of_day: u16) -> bool {
+        if !self.enabled || minute_of_day >= 24 * 60 {
+            return false;
+        }
+        let (Some(start), Some(end)) = (parse_hhmm(&self.start), parse_hhmm(&self.end)) else {
+            return false;
+        };
+        if start == end {
+            return false;
+        }
+        if start < end {
+            minute_of_day >= start && minute_of_day < end
+        } else {
+            minute_of_day >= start || minute_of_day < end
+        }
+    }
+}
+
 /// Echo keeps its own on/off switch in Jarvis's settings file. Off by default:
 /// Echo and its desktop agent do not use the Jarvis brain until the owner turns
 /// it on in Settings.
@@ -291,6 +376,10 @@ pub struct JarvisSettings {
     #[serde(default)]
     pub echo: EchoConfig,
     #[serde(default)]
+    pub watchdog: WatchdogConfig,
+    #[serde(default)]
+    pub quiet_hours: QuietHoursConfig,
+    #[serde(default)]
     pub setup: SetupConfig,
     #[serde(default)]
     pub startup: StartupConfig,
@@ -321,6 +410,8 @@ pub struct Paths {
     pub models_dir: PathBuf,
     pub api_key_file: PathBuf,
     pub engine_log: PathBuf,
+    /// Short notices the settings server writes for the wake pill host.
+    pub pill_events: PathBuf,
     pub legacy_lyfeos: Option<PathBuf>,
 }
 
@@ -352,6 +443,7 @@ impl Paths {
             models_dir: data_dir.join("models"),
             api_key_file: config_dir.join("llama-api-key.txt"),
             engine_log: config_dir.join("engine.log"),
+            pill_events: config_dir.join("pill-events.jsonl"),
             legacy_lyfeos: PerUserConfigBackend::default_path().ok(),
         })
     }
@@ -368,6 +460,7 @@ impl Paths {
             models_dir,
             api_key_file: dir.join("llama-api-key.txt"),
             engine_log: dir.join("engine.log"),
+            pill_events: dir.join("pill-events.jsonl"),
             legacy_lyfeos,
         }
     }
@@ -408,6 +501,8 @@ impl JarvisSettings {
             magnitude: MagnitudeConfig::default(),
             monitor: MonitorConfig::default(),
             echo: EchoConfig::default(),
+            watchdog: WatchdogConfig::default(),
+            quiet_hours: QuietHoursConfig::default(),
             setup: SetupConfig::default(),
             startup: StartupConfig::default(),
             pet: PetConfig::default(),

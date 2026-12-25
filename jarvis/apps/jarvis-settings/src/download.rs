@@ -331,6 +331,12 @@ impl DownloadManager {
         self.jobs.lock().unwrap().get(engine_id).cloned()
     }
 
+    #[cfg(test)]
+    pub(crate) fn mark_done_for_test(&self, job: DownloadJob) {
+        let key = Self::job_key(job.kind, &job.engine_id);
+        self.jobs.lock().unwrap().insert(key, job);
+    }
+
     pub fn jobs(&self) -> Vec<DownloadJob> {
         let mut jobs: Vec<DownloadJob> = self.jobs.lock().unwrap().values().cloned().collect();
         jobs.sort_by(|a, b| a.engine_id.cmp(&b.engine_id));

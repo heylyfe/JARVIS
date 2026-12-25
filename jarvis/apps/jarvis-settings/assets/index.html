@@ -365,6 +365,19 @@
         <div id="engine-error" class="alert" hidden></div>
         <dl class="facts" id="engine-facts"></dl>
       </div>
+      <div class="card" id="engine-watchdog">
+        <div class="row-between">
+          <div class="grow">
+            <label class="switch-row" for="watchdog-enabled">
+              <input id="watchdog-enabled" type="checkbox" role="switch">
+              <span class="switch-label">Restart a managed engine once if it exits on its own</span>
+            </label>
+            <p class="hint" id="watchdog-note"></p>
+            <p class="hint">On by default. If the engine exits again after that one restart, Jarvis stops retrying instead of looping. The restart and any stop are written to the engine log and shown on the wake pill.</p>
+          </div>
+          <div class="btn-row"><span id="watchdog-pill" class="pill">On</span></div>
+        </div>
+      </div>
       <div class="card">
         <h3>Engine settings</h3>
         <form id="engine-form" class="engine-form">

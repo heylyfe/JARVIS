@@ -503,6 +503,17 @@
   /* ---------- headless engine ---------- */
 
   function renderEngine() {
+    const watchdog = (S.settings && S.settings.watchdog) || S.watchdog || { enabled: true };
+    const watchdogBox = $('watchdog-enabled');
+    if (watchdogBox && document.activeElement !== watchdogBox) watchdogBox.checked = !!watchdog.enabled;
+    const watchdogPill = $('watchdog-pill');
+    if (watchdogPill) {
+      watchdogPill.textContent = watchdog.enabled ? 'On' : 'Off';
+      watchdogPill.className = 'pill' + (watchdog.enabled ? ' accent' : '');
+    }
+    setText('watchdog-note', watchdog.enabled
+      ? 'On: a managed engine that exits on its own is restarted once, then Jarvis stops retrying if it crashes again.'
+      : 'Off: a managed engine that exits on its own stays stopped until you start it again.');
     const engine = S.engine;
     const running = engine.state === 'running';
     const failed = engine.state === 'failed';

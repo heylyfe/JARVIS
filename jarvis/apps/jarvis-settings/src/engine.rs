@@ -225,11 +225,37 @@ pub struct EngineStatus {
     pub log_tail: Vec<String>,
 }
 
+#[derive(Clone)]
+struct LaunchPlan {
+    req: LaunchRequest,
+    banner: Vec<String>,
+    context_tokens: u32,
+    gpu_device: Option<String>,
+    api_key_file: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingExit {
+    code: Option<i32>,
+}
+
+/// What the crash watchdog did after an engine exited on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WatchdogEvent {
+    Restarted { label: String },
+    GaveUp { label: String, reason: String },
+}
+
 struct Shared {
     status: EngineStatus,
     child: Option<Child>,
     log: VecDeque<String>,
     log_file: Option<File>,
+    last_launch: Option<LaunchPlan>,
+    /// True after the watchdog already used its one automatic restart.
+    restart_used: bool,
+    /// An exit that `status` saw and the watchdog has not handled yet.
+    pending_exit: Option<PendingExit>,
 }
 
 impl Shared {
@@ -306,6 +332,9 @@ impl HeadlessEngine {
                 child: None,
                 log: VecDeque::new(),
                 log_file: None,
+                last_launch: None,
+                restart_used: false,
+                pending_exit: None,
             })),
             log_path,
         }
@@ -480,10 +509,22 @@ impl HeadlessEngine {
     fn launch(
         &self,
         req: LaunchRequest,
-        mut banner: Vec<String>,
+        banner: Vec<String>,
         context_tokens: u32,
         gpu_device: Option<String>,
         api_key_file: Option<PathBuf>,
+    ) -> Result<(), String> {
+        self.launch_inner(req, banner, context_tokens, gpu_device, api_key_file, false)
+    }
+
+    fn launch_inner(
+        &self,
+        req: LaunchRequest,
+        banner: Vec<String>,
+        context_tokens: u32,
+        gpu_device: Option<String>,
+        api_key_file: Option<PathBuf>,
+        auto_restart: bool,
     ) -> Result<(), String> {
         // Hold the lock from the running check through spawn so two Start
         // requests cannot both launch a child (and leak one of them).
@@ -497,6 +538,10 @@ impl HeadlessEngine {
             }
             guard.child = None;
             guard.status.pid = None;
+        }
+        if !auto_restart {
+            guard.restart_used = false;
+            guard.pending_exit = None;
         }
         if port_in_use(req.port) {
             let message = format!(
@@ -547,12 +592,20 @@ impl HeadlessEngine {
         let stderr = child.stderr.take();
 
         let log_file = open_log_file(&self.log_path);
-        guard.log.clear();
-        guard.log_file = log_file;
-        if req.label != "llama.cpp" {
-            banner.push(format!("[jarvis-settings] Command: {}", req.args.join(" ")));
+        if auto_restart {
+            guard.log_line(&format!(
+                "[jarvis-settings] Restarting {} headless on 127.0.0.1:{}.",
+                req.label, req.port
+            ));
+        } else {
+            guard.log.clear();
         }
-        for line in &banner {
+        guard.log_file = log_file;
+        let mut log_banner = banner.clone();
+        if req.label != "llama.cpp" {
+            log_banner.push(format!("[jarvis-settings] Command: {}", req.args.join(" ")));
+        }
+        for line in &log_banner {
             guard.log_line(line);
         }
         guard.status = EngineStatus {
@@ -564,13 +617,21 @@ impl HeadlessEngine {
             model: req.model.clone(),
             port: req.port,
             context_tokens,
-            gpu_device,
-            api_key_file: api_key_file.map(|path| path.display().to_string()),
+            gpu_device: gpu_device.clone(),
+            api_key_file: api_key_file.as_ref().map(|path| path.display().to_string()),
             endpoint: req.endpoint.clone(),
             log_file: self.log_path.display().to_string(),
             log_tail: Vec::new(),
         };
+        guard.last_launch = Some(LaunchPlan {
+            req,
+            banner,
+            context_tokens,
+            gpu_device,
+            api_key_file,
+        });
         guard.child = Some(child);
+        guard.pending_exit = None;
         guard.refresh_tail();
         drop(guard);
 
@@ -582,6 +643,98 @@ impl HeadlessEngine {
             spawn_reader(stderr, shared, "[stderr] ");
         }
         Ok(())
+    }
+
+    /// Handles an engine process that exited on its own. With the watchdog on,
+    /// the first exit gets one restart; a second exit stops retrying so it
+    /// cannot loop. Manual starts reset the budget.
+    pub fn watchdog_tick(&self, enabled: bool) -> Option<WatchdogEvent> {
+        let _ = self.status();
+        let pending = {
+            let mut guard = self.shared.lock().unwrap();
+            guard.pending_exit.take()
+        };
+        let Some(exit) = pending else {
+            return None;
+        };
+        if !enabled {
+            if let Ok(mut guard) = self.shared.lock() {
+                guard.last_launch = None;
+                guard.restart_used = false;
+            }
+            return None;
+        }
+        let code = exit
+            .code
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let (plan, already_restarted, label) = {
+            let mut guard = self.shared.lock().unwrap();
+            let plan = guard.last_launch.clone();
+            let label = plan
+                .as_ref()
+                .map(|plan| plan.req.label.clone())
+                .unwrap_or_else(|| "Engine".to_string());
+            let already = guard.restart_used;
+            if !already {
+                guard.restart_used = true;
+            }
+            (plan, already, label)
+        };
+        if already_restarted {
+            let message = format!(
+                "Engine exited again on its own (code {code}). Jarvis stopped restarting it to avoid a loop."
+            );
+            if let Ok(mut guard) = self.shared.lock() {
+                guard.last_launch = None;
+                guard.status.state = "failed".to_string();
+                guard.status.error = Some(message.clone());
+                guard.status.pid = None;
+                guard.log_line(&format!("[jarvis-settings] {message}"));
+                guard.refresh_tail();
+            }
+            return Some(WatchdogEvent::GaveUp {
+                label,
+                reason: message,
+            });
+        }
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.log_line(&format!(
+                "[jarvis-settings] Engine exited on its own (code {code}). Restarting it once."
+            ));
+            guard.refresh_tail();
+        }
+        let Some(plan) = plan else {
+            return Some(WatchdogEvent::GaveUp {
+                label,
+                reason: "The engine has no saved start command to restart.".to_string(),
+            });
+        };
+        match self.launch_inner(
+            plan.req,
+            plan.banner,
+            plan.context_tokens,
+            plan.gpu_device,
+            plan.api_key_file,
+            true,
+        ) {
+            Ok(()) => Some(WatchdogEvent::Restarted { label }),
+            Err(error) => {
+                let message = format!("Jarvis could not restart the engine: {error}");
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.last_launch = None;
+                    guard.status.state = "failed".to_string();
+                    guard.status.error = Some(message.clone());
+                    guard.status.pid = None;
+                    guard.log_line(&format!("[jarvis-settings] {message}"));
+                    guard.refresh_tail();
+                }
+                Some(WatchdogEvent::GaveUp {
+                    label,
+                    reason: message,
+                })
+            }
+        }
     }
 
     /// Stops the engine. Safe to call when it is already stopped. On Linux
@@ -596,6 +749,9 @@ impl HeadlessEngine {
                     guard.status.state = "stopped".to_string();
                     guard.status.pid = None;
                     guard.status.error = None;
+                    guard.last_launch = None;
+                    guard.restart_used = false;
+                    guard.pending_exit = None;
                     guard.refresh_tail();
                     return Ok(());
                 }
@@ -607,6 +763,9 @@ impl HeadlessEngine {
                 guard.status.state = "stopped".to_string();
                 guard.status.pid = None;
                 guard.status.error = None;
+                guard.last_launch = None;
+                guard.restart_used = false;
+                guard.pending_exit = None;
                 guard.log_line("[jarvis-settings] Engine stopped.");
                 guard.refresh_tail();
                 Ok(())
@@ -641,6 +800,7 @@ impl HeadlessEngine {
             guard.child = None;
             guard.status.pid = None;
             guard.status.exit_code = exit.code();
+            guard.pending_exit = Some(PendingExit { code: exit.code() });
             if exit.success() {
                 guard.status.state = "stopped".to_string();
                 guard.status.error = None;
@@ -1179,6 +1339,130 @@ mod tests {
         }
         assert_eq!(engine.status().state, "running");
         engine.stop().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watchdog_restarts_once_then_stops_retrying() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().join("runs.txt");
+        let program = fake_program(
+            dir.path(),
+            &format!(
+                "#!/bin/sh\necho run >> '{}'\necho started\nexit 3\n",
+                runs.display()
+            ),
+        );
+        let log_path = dir.path().join("engine-watchdog.log");
+        let engine = HeadlessEngine::new(log_path.clone());
+        let req = LaunchRequest {
+            label: "Test engine".to_string(),
+            program,
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: None,
+            port: 19947,
+            model: None,
+            endpoint: None,
+            missing_hint: String::new(),
+        };
+        engine.start_launch(req).unwrap();
+        let wait_runs = |want: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let count = fs::read_to_string(&runs)
+                    .map(|text| text.lines().count())
+                    .unwrap_or(0);
+                if count >= want {
+                    return count;
+                }
+                assert!(Instant::now() < deadline, "only {count} runs, wanted {want}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait_runs(1);
+        // Let the first process be reaped, then the watchdog restarts it once.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut restarted = false;
+        while Instant::now() < deadline {
+            if let Some(event) = engine.watchdog_tick(true) {
+                match event {
+                    WatchdogEvent::Restarted { label } => {
+                        assert_eq!(label, "Test engine");
+                        restarted = true;
+                        break;
+                    }
+                    other => panic!("first exit should restart, got {other:?}"),
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(restarted, "watchdog never restarted the engine");
+        wait_runs(2);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut gave_up = false;
+        while Instant::now() < deadline {
+            if let Some(event) = engine.watchdog_tick(true) {
+                match event {
+                    WatchdogEvent::GaveUp { reason, .. } => {
+                        assert!(reason.contains("stopped restarting"), "{reason}");
+                        gave_up = true;
+                        break;
+                    }
+                    other => panic!("second exit should stop, got {other:?}"),
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gave_up, "watchdog did not stop after the second crash");
+        // More ticks never spawn a third process.
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!(engine.watchdog_tick(true), None);
+        assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 2);
+        let status = engine.status();
+        assert_eq!(status.state, "failed");
+        assert!(status.error.unwrap().contains("stopped restarting"));
+        let text = fs::read_to_string(&log_path).unwrap();
+        assert!(text.contains("Restarting it once"), "{text}");
+        assert!(text.contains("stopped restarting it to avoid a loop"), "{text}");
+        assert!(status.log_tail.iter().any(|line| line.contains("Restarting it once")));
+
+        // With the watchdog off, an exit is left alone.
+        let runs_off = dir.path().join("runs-off.txt");
+        let program = fake_program(
+            dir.path(),
+            &format!(
+                "#!/bin/sh\necho run >> '{}'\nexit 4\n",
+                runs_off.display()
+            ),
+        );
+        let off = HeadlessEngine::new(dir.path().join("engine-off.log"));
+        off.start_launch(LaunchRequest {
+            label: "Off engine".to_string(),
+            program,
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: None,
+            port: 19948,
+            model: None,
+            endpoint: None,
+            missing_hint: String::new(),
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if fs::read_to_string(&runs_off).map(|t| t.lines().count()).unwrap_or(0) >= 1
+                && off.status().state != "running"
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "off engine never exited");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(off.watchdog_tick(false), None);
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!(off.watchdog_tick(false), None);
+        assert_eq!(fs::read_to_string(&runs_off).unwrap().lines().count(), 1);
     }
 
     #[cfg(unix)]

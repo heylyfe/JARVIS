@@ -5,6 +5,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -13,7 +14,7 @@ use serde_json::{json, Value};
 
 use crate::catalog::{self, Platform};
 use crate::download::{DownloadClient, DownloadManager, DownloadRequest, UreqDownload, RESERVE_BYTES};
-use crate::engine::{EngineManager, LaunchRequest, StartRequest};
+use crate::engine::{EngineManager, LaunchRequest, StartRequest, WatchdogEvent};
 use crate::monitor::{MonitoredEngine, MonitorService};
 use crate::release::{self, GitHubSource, ReleaseSource};
 use crate::scanner;
@@ -40,6 +41,9 @@ pub struct AppState {
     /// Called after any saved settings change, so the native window can update
     /// its tray icon when the pet changes.
     settings_changed_handler: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    watchdog_started: AtomicBool,
+    /// Download jobs already announced on the pill, keyed by kind and id.
+    notified_downloads: Mutex<std::collections::BTreeSet<String>>,
     /// Test-only hook: pauses llama.cpp start while the settings lock is held,
     /// so a test can prove a settings save cannot slip into the middle of it.
     #[cfg(test)]
@@ -105,6 +109,8 @@ impl AppState {
             updates,
             focus_handler: Mutex::new(None),
             settings_changed_handler: Mutex::new(None),
+            watchdog_started: AtomicBool::new(false),
+            notified_downloads: Mutex::new(std::collections::BTreeSet::new()),
             #[cfg(test)]
             start_pause: Mutex::new(None),
         }))
@@ -152,6 +158,89 @@ impl AppState {
         Ok(stopped)
     }
 
+    /// Writes a short notice for the wake pill host. One JSON object per line;
+    /// the host reads only lines appended after it starts.
+    pub fn publish_pill_text(&self, text: &str) {
+        let path = &self.paths.pill_events;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let line = json!({ "text": text }).to_string() + "\n";
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+
+    /// Announces each finished download once on the pill. The settings server's
+    /// background thread calls this; tests call it directly.
+    pub fn notify_finished_downloads(&self) {
+        let mut jobs = self.downloads.jobs();
+        jobs.sort_by(|a, b| a.engine_id.cmp(&b.engine_id));
+        for job in jobs {
+            if job.phase != "done" {
+                continue;
+            }
+            let key = format!("{:?}:{}", job.kind, job.engine_id);
+            let first = {
+                let mut seen = self.notified_downloads.lock().unwrap();
+                seen.insert(key)
+            };
+            if first {
+                self.publish_pill_text(&format!("{} downloaded", job.engine_name));
+            }
+        }
+    }
+
+    /// Checks every managed engine once. The background watchdog thread calls
+    /// this every 500 ms; tests call it directly.
+    pub fn watchdog_tick(&self) -> Vec<String> {
+        self.notify_finished_downloads();
+        let enabled = self.settings.lock().unwrap().watchdog.enabled;
+        let mut events = Vec::new();
+        for (id, engine) in self.engines.all() {
+            let Some(event) = engine.watchdog_tick(enabled) else {
+                continue;
+            };
+            let name = catalog::engine(id)
+                .map(|choice| choice.name.to_string())
+                .unwrap_or_else(|| id.to_string());
+            let (pill_text, detail) = match event {
+                WatchdogEvent::Restarted { .. } => (
+                    format!("{name} restarted once"),
+                    format!("{name} exited on its own and was restarted once. See the engine log."),
+                ),
+                WatchdogEvent::GaveUp { reason, .. } => (
+                    format!("{name} keeps crashing"),
+                    format!("{name} keeps crashing. Jarvis stopped restarting it. {reason}"),
+                ),
+            };
+            eprintln!("jarvis-settings: {detail}");
+            self.publish_pill_text(&pill_text);
+            events.push(detail);
+        }
+        events
+    }
+
+    /// Starts the crash watchdog thread once. It holds only a weak reference,
+    /// so it exits when the settings server does.
+    pub fn start_watchdog(self: &Arc<Self>) {
+        if self.watchdog_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(500));
+            let Some(state) = weak.upgrade() else {
+                break;
+            };
+            state.watchdog_tick();
+        });
+    }
+
     fn settings_snapshot(&self) -> JarvisSettings {
         self.settings.lock().unwrap().clone()
     }
@@ -169,6 +258,7 @@ pub fn bind_listener(host: &str, port: u16) -> Result<TcpListener, String> {
 /// Serves on an already bound listener until the process ends. Prints the
 /// address and paths, which is useful in `--open` mode and in a terminal.
 pub fn serve_listener(listener: TcpListener, state: Arc<AppState>) -> Result<(), String> {
+    state.start_watchdog();
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     println!("Jarvis settings: http://{addr}/");
     println!("Settings file: {}", state.paths.config_file.display());
@@ -202,6 +292,7 @@ pub fn start_server(
     host: &str,
     port: u16,
 ) -> Result<(String, SocketAddr), String> {
+    state.start_watchdog();
     let listener = bind_listener(host, port)?;
     let local = spawn_listener(listener, state)?;
     Ok((format!("http://{local}"), local))
@@ -364,6 +455,8 @@ fn route(state: &AppState, method: &str, path: &str, body: &[u8]) -> ApiResponse
         ("POST", ["api", "setup", "cancel"]) => setup_cancel(state),
         ("POST", ["api", "echo", "settings"]) => set_echo(state, body),
         ("POST", ["api", "pet", "settings"]) => pet_settings(state, body),
+        ("POST", ["api", "engine", "watchdog"]) => set_watchdog(state, body),
+        ("POST", ["api", "quiet-hours"]) => set_quiet_hours(state, body),
         ("POST", ["api", "brain"]) => set_brain(state, body),
         ("POST", ["api", "models-dir"]) => set_models_dir(state, body),
         ("POST", ["api", "scan"]) => scan_folder(state, body),
@@ -637,6 +730,78 @@ fn pet_settings(state: &AppState, body: &[u8]) -> ApiResponse {
                 )
             } else {
                 "Pet saved: off. The tray updates now; restart Jarvis host to apply it to the wake pill.".to_string()
+            },
+        })),
+        Err(error) => fail(500, error),
+    }
+}
+
+/// Engine crash watchdog on/off switch. On by default; off means Jarvis leaves
+/// an engine that exits on its own stopped.
+fn set_watchdog(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let enabled = match body.get("enabled") {
+        Some(Value::Bool(value)) => *value,
+        _ => return fail(400, "enabled must be true or false."),
+    };
+    match update_settings(state, |settings| {
+        settings.watchdog.enabled = enabled;
+        Ok(())
+    }) {
+        Ok(()) => ok(json!({
+            "ok": true,
+            "watchdog": state.settings_snapshot().watchdog,
+            "message": if enabled {
+                "Engine crash watchdog is on. Jarvis restarts a managed engine once if it exits on its own."
+            } else {
+                "Engine crash watchdog is off. Jarvis leaves an engine stopped when it exits on its own."
+            },
+        })),
+        Err(error) => fail(500, error),
+    }
+}
+
+/// Quiet hours: two local times. When on, Jarvis does not speak and the pill
+/// dims inside the window. Off by default.
+fn set_quiet_hours(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let enabled = match body.get("enabled") {
+        Some(Value::Bool(value)) => *value,
+        _ => return fail(400, "enabled must be true or false."),
+    };
+    let start = match body.get("start") {
+        Some(Value::String(value)) => value.trim().to_string(),
+        _ => return fail(400, "start must be a time like 22:00."),
+    };
+    let end = match body.get("end") {
+        Some(Value::String(value)) => value.trim().to_string(),
+        _ => return fail(400, "end must be a time like 07:00."),
+    };
+    let quiet = crate::settings::QuietHoursConfig {
+        enabled,
+        start: start.clone(),
+        end: end.clone(),
+    };
+    if let Err(error) = quiet.validate() {
+        return fail(400, error);
+    }
+    match update_settings(state, |settings| {
+        settings.quiet_hours = quiet.clone();
+        Ok(())
+    }) {
+        Ok(()) => ok(json!({
+            "ok": true,
+            "quiet_hours": state.settings_snapshot().quiet_hours,
+            "message": if enabled {
+                format!("Quiet hours are on: from {start} to {end} Jarvis does not speak and the pill dims. The window includes {start} and ends at {end}.")
+            } else {
+                "Quiet hours are off. Jarvis speaks at all times.".to_string()
             },
         })),
         Err(error) => fail(500, error),
@@ -1315,6 +1480,9 @@ fn snapshot(state: &AppState) -> Value {
             "main_quant": settings.main_quant
         },
         "active_engine": settings.active_engine,
+        "watchdog": settings.watchdog,
+        "quiet_hours": settings.quiet_hours,
+        "vram_total_bytes": detected_vram,
         "pet": settings.pet,
         "pets": crate::pet::list(),
         "models": models,
@@ -1336,6 +1504,8 @@ fn snapshot(state: &AppState) -> Value {
             "magnitude": settings.magnitude,
             "monitor": settings.monitor,
             "echo": settings.echo,
+            "watchdog": settings.watchdog,
+            "quiet_hours": settings.quiet_hours,
             "setup": settings.setup,
             "startup": settings.startup,
             "pet": settings.pet,
@@ -3667,6 +3837,202 @@ os._exit(0)
             permissions.set_readonly(false);
         }
         std::fs::set_permissions(file, permissions).unwrap();
+    }
+
+    #[test]
+    fn finished_download_publishes_one_pill_notice() {
+        let server = start_test_server(None);
+        server.state.downloads.mark_done_for_test(crate::download::DownloadJob {
+            engine_id: "qwen3-0.6b".to_string(),
+            kind: crate::download::DownloadKind::Model,
+            engine_name: "Qwen3 0.6B".to_string(),
+            tag: "test".to_string(),
+            asset_name: "Qwen3-0.6B-Q4_K_M.gguf".to_string(),
+            url: "https://example.invalid/model".to_string(),
+            digest: None,
+            size: 10,
+            phase: "done".to_string(),
+            bytes: 10,
+            total: 10,
+            percent: 100.0,
+            message: "Downloaded.".to_string(),
+            broken_file_removed: false,
+            can_retry: false,
+            install_path: None,
+        });
+        server.state.notify_finished_downloads();
+        server.state.notify_finished_downloads();
+        let notices = std::fs::read_to_string(&server.state.paths.pill_events).unwrap();
+        assert_eq!(notices.matches("Qwen3 0.6B downloaded").count(), 1, "{notices}");
+    }
+
+    #[test]
+    fn quiet_hours_are_off_by_default_and_save_with_validation() {
+        let server = start_test_server(None);
+        let (status, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(status, 200);
+        assert_eq!(state["quiet_hours"]["enabled"], false);
+        assert_eq!(state["quiet_hours"]["start"], "22:00");
+        assert_eq!(state["quiet_hours"]["end"], "07:00");
+        assert_eq!(state["settings"]["quiet_hours"]["enabled"], false);
+
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/quiet-hours",
+            Some(json!({"enabled": true, "start": "23:15", "end": "06:45"})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["quiet_hours"]["enabled"], true);
+        assert_eq!(value["quiet_hours"]["start"], "23:15");
+        assert_eq!(value["quiet_hours"]["end"], "06:45");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["quiet_hours"]["start"], "23:15");
+        assert_eq!(state["settings"]["quiet_hours"]["end"], "06:45");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
+        assert_eq!(saved["quiet_hours"]["enabled"], true);
+        assert_eq!(saved["quiet_hours"]["start"], "23:15");
+
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/quiet-hours",
+            Some(json!({"enabled": true, "start": "25:00", "end": "07:00"})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("22:00"));
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/quiet-hours",
+            Some(json!({"enabled": true, "start": "08:00", "end": "08:00"})),
+        );
+        assert_eq!(status, 400, "{error}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["quiet_hours"]["start"], "23:15", "bad input leaves the saved window alone");
+
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/quiet-hours",
+            Some(json!({"enabled": false, "start": "23:15", "end": "06:45"})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["quiet_hours"]["enabled"], false);
+    }
+
+    #[test]
+    fn watchdog_setting_is_on_by_default_and_saves() {
+        let server = start_test_server(None);
+        let (status, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["watchdog"]["enabled"], true);
+        assert_eq!(state["settings"]["watchdog"]["enabled"], true);
+
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/watchdog",
+            Some(json!({"enabled": false})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["watchdog"]["enabled"], false);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["settings"]["watchdog"]["enabled"], false);
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(&server.state.paths.config_file).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["watchdog"]["enabled"], false);
+
+        let (status, _) = call(
+            &server.base,
+            "POST",
+            "/api/engine/watchdog",
+            Some(json!({"enabled": "nope"})),
+        );
+        assert_eq!(status, 400);
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/watchdog",
+            Some(json!({"enabled": true})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["watchdog"]["enabled"], true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watchdog_restarts_once_publishes_pill_text_and_stops_on_repeat_crash() {
+        let server = start_test_server(None);
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 19949, "context_tokens": 8192, "threads": null, "gpu_device": null})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let runs = server._dir.path().join("watchdog-runs.txt");
+        let script = format!(
+            "#!/bin/sh\necho run >> '{}'\nexit 5\n",
+            runs.display()
+        );
+        install_fake_llama(&server, &script);
+        let (status, value) = call(&server.base, "POST", "/api/engine/start", None);
+        assert_eq!(status, 200, "{value}");
+        let wait_runs = |want: usize| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let count = std::fs::read_to_string(&runs)
+                    .map(|text| text.lines().count())
+                    .unwrap_or(0);
+                if count >= want {
+                    return count;
+                }
+                assert!(std::time::Instant::now() < deadline, "only {count} runs, wanted {want}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait_runs(1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut restarted = false;
+        while std::time::Instant::now() < deadline {
+            if !server.state.watchdog_tick().is_empty() {
+                restarted = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(restarted, "watchdog never reported a restart");
+        wait_runs(2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut stopped = false;
+        while std::time::Instant::now() < deadline {
+            if server
+                .state
+                .watchdog_tick()
+                .iter()
+                .any(|line| line.contains("keeps crashing"))
+            {
+                stopped = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(stopped, "watchdog never stopped after the second crash");
+        thread::sleep(Duration::from_millis(100));
+        assert!(server.state.watchdog_tick().is_empty());
+        assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 2);
+
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["engine"]["state"], "failed", "{state}");
+        let log = state["engine"]["log_tail"].as_array().unwrap();
+        assert!(log.iter().any(|line| line.as_str().unwrap_or("").contains("Restarting it once")), "{state}");
+        assert!(log.iter().any(|line| line.as_str().unwrap_or("").contains("stopped restarting")), "{state}");
+        let notices = std::fs::read_to_string(&server.state.paths.pill_events).unwrap();
+        assert!(notices.contains("llama.cpp restarted once"), "{notices}");
+        assert!(notices.contains("llama.cpp keeps crashing"), "{notices}");
     }
 
     #[test]
