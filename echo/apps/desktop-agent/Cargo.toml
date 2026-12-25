@@ -15,6 +15,7 @@ data-encoding = "=2.11.1"
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 ai-cli = { path = "../../../shared/crates/ai-cli" }
 settings = { path = "../../../shared/apps/settings" }
+jarvis-settings = { path = "../../../jarvis/apps/jarvis-settings" }
 jarvis-pill = { path = "../../../jarvis/apps/jarvis-pill" }
 notifications-core = { path = "../../../shared/apps/notifications" }
 resource-engine = { path = "../../../shared/apps/resource-engine" }

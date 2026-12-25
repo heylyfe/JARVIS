@@ -24,6 +24,10 @@ use resource_engine_bench::sensors::{SensorOptions, WindowsSensorSource};
 const SETTLES: Duration = Duration::from_millis(500);
 
 pub fn load_config(path: Option<&Path>) -> Result<EchoConfig, String> {
+    if let Some(mut backend) = crate::settings::jarvis_backend_for(path)? {
+        return jarvis_pill::settings::echo_config_from_backend(&mut backend)
+            .map_err(|error| format!("could not read Echo indicator Settings: {error}"));
+    }
     let path = match path {
         Some(path) => path.to_path_buf(),
         None => PerUserConfigBackend::default_path().map_err(|error| error.to_string())?,
