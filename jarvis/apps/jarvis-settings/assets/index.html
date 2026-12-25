@@ -63,6 +63,7 @@
         <p>Live values from this PC and the running engine: context left, VRAM, power draw, RAM and the loaded model. When this PC or engine does not report a value, it says so instead of showing a guess.</p>
       </div>
       <div id="monitor-warnings" class="monitor-warnings" role="alert" hidden></div>
+      <p id="monitor-error" class="alert" role="alert" hidden></p>
       <div class="monitor-grid">
         <article class="card mon-tile" id="mon-context">
           <div class="label">Context left</div>
@@ -491,11 +492,12 @@
     <section id="about" class="section">
       <div class="section-head">
         <h2>About</h2>
-        <p>Version, commit, the engine and model in use, and where Jarvis keeps your settings and models.</p>
+        <p>Version, the release it came from, commit, the engine and model in use, and where Jarvis keeps your settings and models.</p>
       </div>
       <div class="card">
         <dl class="facts">
           <div><dt>Version</dt><dd id="about-version">…</dd></div>
+          <div><dt>Release</dt><dd id="about-release">…</dd></div>
           <div><dt>Commit</dt><dd><code id="about-commit">…</code></dd></div>
           <div><dt>Engine in use</dt><dd id="about-engine">…</dd></div>
           <div><dt>Model in use</dt><dd id="about-model">…</dd></div>

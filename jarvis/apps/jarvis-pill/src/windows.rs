@@ -34,13 +34,14 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    GetMessageExtraInfo, GetWindowLongPtrW, GetWindowRect, LoadCursorW, PeekMessageW,
-    RegisterClassExW, SetCursor, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT,
-    HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetMessageExtraInfo, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, LoadCursorW,
+    PeekMessageW, RegisterClassExW, SetCursor, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_EXSTYLE, HTCLIENT,
+    HTTRANSPARENT, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST,
+    WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::paint::{
@@ -189,9 +190,18 @@ impl Overlay {
             let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
             let mut info: MONITORINFO = zeroed();
             info.cbSize = size_of::<MONITORINFO>() as u32;
-            GetMonitorInfoW(monitor, &mut info);
+            if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+                eprintln!(
+                    "jarvis-pill: could not read the monitor work area ({}); using the primary screen",
+                    io::Error::last_os_error()
+                );
+                let width = GetSystemMetrics(SM_CXSCREEN).max(0);
+                let height = GetSystemMetrics(SM_CYSCREEN).max(0);
+                info.rcMonitor = RECT { left: 0, top: 0, right: width, bottom: height };
+                info.rcWork = RECT { left: 0, top: 0, right: width, bottom: height };
+            }
             let (mut dx, mut dy) = (96u32, 96u32);
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) != 0 {
+            if monitor.is_null() || GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) != 0 {
                 dx = 96;
             }
             Target {
@@ -327,7 +337,21 @@ fn update_layered(
     // object made here is released before returning.
     unsafe {
         let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("GetDC failed: {}", io::Error::last_os_error()),
+            ));
+        }
         let mem = CreateCompatibleDC(screen);
+        if mem.is_null() {
+            let error = io::Error::last_os_error();
+            ReleaseDC(null_mut(), screen);
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("CreateCompatibleDC failed: {error}"),
+            ));
+        }
         let mut bmi: BITMAPINFO = zeroed();
         bmi.bmiHeader = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,

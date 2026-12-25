@@ -141,6 +141,7 @@ impl SensorSource for WindowsSensorSource {
         match self.sample() {
             Ok(sample) => Ok(Some(sample)),
             Err(error) => {
+                eprintln!("resource-engine-bench: Windows sensor capture failed: {error}");
                 self.last_error = Some(error);
                 Err(SensorError::InvalidData("Windows sensor capture failed"))
             }

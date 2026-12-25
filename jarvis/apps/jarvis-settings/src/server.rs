@@ -166,15 +166,32 @@ impl AppState {
     pub fn publish_pill_text(&self, text: &str) {
         let path = &self.paths.pill_events;
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                eprintln!(
+                    "jarvis-settings: could not create the pill notices folder {}: {error}",
+                    parent.display()
+                );
+                return;
+            }
         }
         let line = json!({ "text": text }).to_string() + "\n";
-        if let Ok(mut file) = std::fs::OpenOptions::new()
+        match std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
         {
-            let _ = file.write_all(line.as_bytes());
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(line.as_bytes()) {
+                    eprintln!(
+                        "jarvis-settings: could not write the pill notice {}: {error}",
+                        path.display()
+                    );
+                }
+            }
+            Err(error) => eprintln!(
+                "jarvis-settings: could not open the pill notices file {}: {error}",
+                path.display()
+            ),
         }
     }
 
@@ -1609,11 +1626,16 @@ fn set_startup(state: &AppState, body: &[u8]) -> ApiResponse {
     }
     if let Err(error) = state.autostart.apply(enabled) {
         // Roll the saved value back so the switch matches the real entry.
-        let _ = update_settings(state, |settings| {
+        let message = match update_settings(state, |settings| {
             settings.startup.enabled = previous;
             Ok(())
-        });
-        return fail(500, format!("Could not update the Start-up entry: {error}"));
+        }) {
+            Ok(()) => format!("Could not update the Start-up entry: {error}"),
+            Err(rollback) => format!(
+                "Could not update the Start-up entry: {error}. The saved switch could not be put back: {rollback}"
+            ),
+        };
+        return fail(500, message);
     }
     let message = if enabled {
         "Jarvis will start when you sign in."
@@ -1687,8 +1709,10 @@ fn about_snapshot(state: &AppState) -> Value {
         )
     };
     let commit = option_env!("JARVIS_COMMIT").unwrap_or("unknown");
+    let release = option_env!("JARVIS_RELEASE").unwrap_or("local build (not from a release)");
     json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "release": release,
         "commit": commit,
         "engine": engine,
         "model": model,
@@ -3032,6 +3056,7 @@ mod tests {
             "id=\"engine-log\"",
             "id=\"monitor\"",
             "id=\"monitor-warnings\"",
+            "id=\"monitor-error\"",
             "id=\"monitor-unload-btn\"",
             "id=\"monitor-marks-form\"",
             "id=\"mon-speed\"",
@@ -3067,6 +3092,7 @@ mod tests {
             "id=\"startup-entry\"",
             "id=\"about\"",
             "id=\"about-version\"",
+            "id=\"about-release\"",
             "id=\"about-commit\"",
             "id=\"about-engine\"",
             "id=\"about-model\"",
@@ -4228,6 +4254,11 @@ os._exit(0)
         let (status, about) = call(&server.base, "GET", "/api/about", None);
         assert_eq!(status, 200, "{about}");
         assert_eq!(about["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            about["release"],
+            option_env!("JARVIS_RELEASE").unwrap_or("local build (not from a release)")
+        );
+        assert!(!about["release"].as_str().unwrap().is_empty());
         assert!(!about["commit"].as_str().unwrap().is_empty());
         assert_eq!(about["engine"], "llama.cpp (stopped)");
         assert!(about["model"].as_str().unwrap().contains("not loaded"), "{about}");

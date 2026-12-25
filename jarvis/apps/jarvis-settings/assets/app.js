@@ -126,9 +126,16 @@
       render();
       try {
         M = await api('/api/monitor');
+        const monitorError = $('monitor-error');
+        if (monitorError) monitorError.hidden = true;
         renderMonitor();
-      } catch (_) {
-        /* the next poll retries */
+      } catch (error) {
+        const monitorError = $('monitor-error');
+        if (monitorError) {
+          monitorError.textContent = 'Monitor did not answer: ' + (error.message || 'unknown error');
+          monitorError.hidden = false;
+        }
+        if (showErrors) note(error.message, 'error');
       }
     } catch (error) {
       if (showErrors) note(error.message, 'error');
@@ -266,6 +273,7 @@
     const about = S && S.about;
     if (!about) return;
     setText('about-version', about.version || '');
+    setText('about-release', about.release || '');
     setText('about-commit', about.commit || '');
     setText('about-engine', about.engine || '');
     setText('about-model', about.model || '');

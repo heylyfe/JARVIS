@@ -136,7 +136,9 @@ fn newest(address: &str) -> Option<String> {
 }
 
 fn installed(llama_server: Option<&Path>) -> Vec<Engine> {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
     let found = [
         ("llama.cpp", llama_server.and_then(llama_version), LLAMA_CPP),
         ("Strata", strata_version(), STRATA),

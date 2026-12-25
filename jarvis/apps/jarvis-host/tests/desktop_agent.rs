@@ -29,6 +29,7 @@ struct FakePort {
     cancel_on_run: bool,
     fail_stop: bool,
     fail_freeze: bool,
+    fail_resume: bool,
 }
 
 impl FakePort {
@@ -112,6 +113,9 @@ impl DesktopAgentPort for FakePort {
 
     fn resume(&self) -> CoreResult<bool> {
         self.state.lock().unwrap().calls.push("resume".into());
+        if self.fail_resume {
+            return Err(CoreError::ToolFailed("fake resume failed".into()));
+        }
         Ok(true)
     }
 
@@ -533,6 +537,43 @@ fn game_mode_waits_for_echo_then_stops_engine_unloads_and_pauses() {
     let notice = core.take_pill_notice().expect("game mode off pill notice");
     assert!(notice.contains("Game mode off"), "{notice}");
     assert!(notice.contains("engine starting"), "{notice}");
+}
+
+#[test]
+fn game_mode_says_why_when_echo_cannot_pause_or_resume() {
+    let port = Arc::new(FakePort {
+        fail_freeze: true,
+        ..FakePort::default()
+    });
+    let bridge = Arc::new(FakeBridge::default());
+    let mut core = HostCoreAdapter::with_desktop_agent(port).unwrap();
+    core.use_monitor_source(bridge.clone());
+    let on = handle(&core, 1, "game mode on");
+    assert!(on.contains("Game mode on"), "{on}");
+    assert!(on.contains("could not be paused"), "{on}");
+    assert!(on.contains("Echo is not connected to a session"), "{on}");
+    assert!(core.game_mode(), "the engine stopped, so game mode is on");
+    let notice = core.take_pill_notice().expect("game mode on pill notice");
+    assert!(notice.contains("Echo could not be paused"), "{notice}");
+
+    let port = Arc::new(FakePort {
+        fail_resume: true,
+        ..FakePort::default()
+    });
+    let bridge = Arc::new(FakeBridge::default());
+    let mut core = HostCoreAdapter::with_desktop_agent(port).unwrap();
+    core.use_monitor_source(bridge.clone());
+    let on = handle(&core, 1, "game mode on");
+    assert!(on.contains("Game mode on"), "{on}");
+    let _ = core.take_pill_notice();
+    let off = handle(&core, 2, "game mode off");
+    assert!(off.contains("Game mode off"), "{off}");
+    assert!(off.contains("could not be resumed"), "{off}");
+    assert!(off.contains("fake resume failed"), "{off}");
+    assert!(!core.game_mode());
+    assert_eq!(*bridge.engine_calls.lock().unwrap(), vec!["stop", "start"]);
+    let notice = core.take_pill_notice().expect("game mode off pill notice");
+    assert!(notice.contains("Echo could not be resumed"), "{notice}");
 }
 
 #[test]

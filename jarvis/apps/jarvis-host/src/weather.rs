@@ -124,6 +124,12 @@ pub(crate) fn answer(text: &str) -> Option<(String, Language)> {
 
 fn no_answer(error: &str, language: Language) -> String {
     eprintln!("jarvis-host: the weather did not come: {error}");
+    if error.contains("needs Windows") {
+        return match language {
+            French => "La météo n'est disponible que sous Windows.".into(),
+            _ => "The weather needs Windows.".into(),
+        };
+    }
     match language {
         French => "Je n'arrive pas à joindre la météo.".into(),
         _ => "I can't reach the weather service.".into(),

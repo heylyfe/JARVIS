@@ -297,7 +297,19 @@ impl HostCoreAdapter {
                     self.set_pill_notice("Game mode not on: engine did not stop");
                     return format!("I could not stop the engine: {error} Game mode is not on.");
                 }
-                let echo_paused = self.freeze_echo().unwrap_or(false);
+                let echo_paused = match self.freeze_echo() {
+                    Ok(paused) => paused,
+                    Err(error) => {
+                        let reason = error.to_string();
+                        self.set_game_mode(true);
+                        if reason.to_ascii_lowercase().contains("not running") {
+                            self.set_pill_notice("Game mode on: model unloaded, engine stopped, Echo not running");
+                            return "Game mode on. The model is unloaded and the engine is stopped. Echo was not running, so it is not paused.".to_string();
+                        }
+                        self.set_pill_notice("Game mode on: engine stopped, Echo could not be paused");
+                        return format!("Game mode on. The model is unloaded and the engine is stopped, but Echo could not be paused: {reason}");
+                    }
+                };
                 self.set_game_mode(true);
                 if echo_paused {
                     self.set_pill_notice("Game mode on: model unloaded, engine stopped, Echo paused");
@@ -321,7 +333,17 @@ impl HostCoreAdapter {
                     );
                 }
                 self.set_game_mode(false);
-                let echo_resumed = self.resume_echo().unwrap_or(false);
+                let echo_resumed = match self.resume_echo() {
+                    Ok(resumed) => resumed,
+                    Err(error) => {
+                        let reason = error.to_string();
+                        if !reason.to_ascii_lowercase().contains("not running") {
+                            self.set_pill_notice("Game mode off: engine starting, Echo could not be resumed");
+                            return format!("Game mode off. The engine is starting with your saved settings, but Echo could not be resumed: {reason}");
+                        }
+                        false
+                    }
+                };
                 if echo_resumed {
                     self.set_pill_notice("Game mode off: engine starting, Echo resumed");
                     "Game mode off. The engine is starting with your saved settings, and Echo can go on.".to_string()
