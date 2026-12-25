@@ -925,21 +925,25 @@
     const pet = S.pet;
     const enabled = $('pet-enabled');
     const size = $('pet-size');
+    const reactions = $('pet-reactions');
     if (!petPopulated) {
       petPopulated = true;
       enabled.checked = !!pet.enabled;
       size.value = String(pet.size || 2);
+      reactions.checked = pet.reactions !== false;
     }
     if (!petSaving && document.activeElement !== enabled) enabled.checked = !!pet.enabled;
     if (!petSaving && document.activeElement !== size) size.value = String(pet.size || 2);
+    if (!petSaving && document.activeElement !== reactions) reactions.checked = pet.reactions !== false;
     const pill = $('pet-pill');
     pill.textContent = pet.enabled ? 'On' : 'Off';
     pill.className = 'pill' + (pet.enabled ? ' accent' : '');
     const name = pet.pet === 'none' ? 'no pet' : (petName(pet.pet) || pet.pet);
     const sizeText = ({ 1: 'small', 2: 'medium', 3: 'large' })[pet.size] || 'medium';
-    $('pet-note').textContent = pet.enabled
+    const reactionsText = pet.reactions !== false ? 'Reactions on: sleeps when idle, looks up on wake, hops once when a task or download finishes.' : 'Reactions off: the pet stays still.';
+    $('pet-note').textContent = (pet.enabled
       ? 'On: ' + name + ', ' + sizeText + ' size. On Windows it sits at the left of the wake pill and is also the tray icon. On Linux the settings are saved for jarvis-host, but the floating pill overlay and tray icon are Windows-only.'
-      : 'Off: the wake pill shows its status dot only and the tray keeps the Jarvis logo. On Linux the floating pill overlay and tray icon are Windows-only.';
+      : 'Off: the wake pill shows its status dot only and the tray keeps the Jarvis logo. On Linux the floating pill overlay and tray icon are Windows-only.') + ' ' + reactionsText;
     if (changed('pet-choices', { pets: S.pets, pet: pet.pet })) {
       const html = S.pets.map((item) => {
         const checked = item.id === pet.pet ? ' checked' : '';
@@ -967,7 +971,8 @@
     const wanted = {
       enabled: !!enabledBox.checked,
       pet: radio ? radio.value : ((S && S.pet && S.pet.pet) || 'sunset'),
-      size: parseInt($('pet-size').value, 10) || 2
+      size: parseInt($('pet-size').value, 10) || 2,
+      reactions: !!$('pet-reactions').checked
     };
     petSaving = true;
     $('pet-save').disabled = true;

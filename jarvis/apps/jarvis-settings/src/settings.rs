@@ -92,6 +92,9 @@ pub struct PetConfig {
     pub pet: String,
     /// Pet pixel size: 1 = small (16 DIP), 2 = medium (32 DIP), 3 = large (48 DIP).
     pub size: u8,
+    /// Pet reactions: sleeps when idle, looks up on wake, hops once when a
+    /// task or download finishes. On by default; the switch turns it off.
+    pub reactions: bool,
 }
 
 impl Default for PetConfig {
@@ -100,6 +103,7 @@ impl Default for PetConfig {
             enabled: true,
             pet: design_tokens::pets::DEFAULT.to_string(),
             size: PET_SIZE_DEFAULT,
+            reactions: true,
         }
     }
 }

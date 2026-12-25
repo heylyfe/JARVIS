@@ -202,6 +202,10 @@
               <input id="pet-enabled" type="checkbox" role="switch">
               <span class="switch-label">Show the pixel pet</span>
             </label>
+            <label class="switch-row" for="pet-reactions">
+              <input id="pet-reactions" type="checkbox" role="switch">
+              <span class="switch-label">Pet reacts (sleeps when idle, looks up on wake, hops once when a task or download finishes)</span>
+            </label>
             <p class="hint" id="pet-note"></p>
           </div>
           <div class="btn-row"><span id="pet-pill" class="pill">On</span></div>
@@ -222,7 +226,7 @@
             </select>
           </label>
         </div>
-        <p class="hint">Saved as <code>pet.enabled</code>, <code>pet.pet</code> and <code>pet.size</code> in Jarvis's settings file. The tray icon updates at once; restart <code>jarvis-host</code> to apply a change to the wake pill. Linux has no tray icon here and the floating pill overlay is Windows-only.</p>
+        <p class="hint">Saved as <code>pet.enabled</code>, <code>pet.pet</code>, <code>pet.size</code> and <code>pet.reactions</code> in Jarvis's settings file. Reactions use only the two pet pictures: closed eyes while idle, a small look-up on wake, and one hop when a task or download finishes. No animation runs when nothing changes. The tray icon updates at once; restart <code>jarvis-host</code> to apply a change to the wake pill. Linux has no tray icon here and the floating pill overlay is Windows-only.</p>
         <div class="btn-row">
           <button id="pet-save" class="btn primary" type="button">Save pet settings</button>
         </div>

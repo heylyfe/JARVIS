@@ -28,7 +28,7 @@ pub use echo::{
 };
 pub use model::{
     ease_standard, PetPose, PillConfig, PillFrame, PillInput, PillModel, PillState, Shape,
-    GUEST_WIDTH,
+    GUEST_WIDTH, NOTICE_HOLD, PET_LOOK_UP, PET_SLEEP_AFTER,
 };
 pub use paint::{paint, Canvas, Colors, EchoRenderer, PillRenderer};
 pub use send_card::{paint_send_card, CardLayout, SendCard, ECHO_INPUT, SEND};

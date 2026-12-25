@@ -601,10 +601,16 @@ fn pet_settings(state: &AppState, body: &[u8]) -> ApiResponse {
     if !(u64::from(crate::settings::PET_SIZE_MIN)..=u64::from(crate::settings::PET_SIZE_MAX)).contains(&size) {
         return fail(400, "size must be 1 (small), 2 (medium) or 3 (large).");
     }
+    let reactions = match body.get("reactions") {
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return fail(400, "reactions must be true or false."),
+        None => state.pet_settings().reactions,
+    };
     let config = PetConfig {
         enabled,
         pet,
         size: size as u8,
+        reactions,
     };
     if let Err(error) = config.validate() {
         return fail(400, error);
@@ -625,7 +631,10 @@ fn pet_settings(state: &AppState, body: &[u8]) -> ApiResponse {
             "ok": true,
             "pet": state.settings_snapshot().pet,
             "message": if config.enabled {
-                format!("Pet saved: {name}, {size_label} size. The tray updates now; restart Jarvis host to apply it to the wake pill.")
+                format!(
+                    "Pet saved: {name}, {size_label} size, reactions {}. The tray updates now; restart Jarvis host to apply it to the wake pill.",
+                    if config.reactions { "on" } else { "off" }
+                )
             } else {
                 "Pet saved: off. The tray updates now; restart Jarvis host to apply it to the wake pill.".to_string()
             },

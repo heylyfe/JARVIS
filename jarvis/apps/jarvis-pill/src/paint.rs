@@ -118,6 +118,38 @@ fn content_left(frame: &PillFrame) -> f32 {
 
 /// The guest's name, which the platform draws over [`paint`]'s canvas. That
 /// canvas must then be painted at full opacity.
+pub fn pill_notice_text(frame: &PillFrame, scale: f32, colors: &Colors) -> Option<TextRun> {
+    let notice = frame
+        .notice
+        .as_deref()
+        .filter(|_| frame.state == PillState::Done)?;
+    let total = canvas_size(scale).0 as f32;
+    let left = total / 2.0
+        + (content_left(frame) + frame.guest.map_or(0.0, |_| GUEST_WIDTH) - frame.shape.width / 2.0)
+            * scale;
+    let right = total / 2.0 + (frame.shape.width / 2.0 - 14.0) * scale;
+    let shown = frame.content_opacity.clamp(0.0, 1.0);
+    let mix = |from: u8, to: u8| (from as f32 + (to as f32 - from as f32) * shown).round() as u8;
+    let (from, to) = (colors.surface, colors.glyph);
+    Some(TextRun {
+        text: notice.to_string(),
+        rect: [
+            left,
+            TOP_MARGIN * scale,
+            right,
+            (TOP_MARGIN + frame.shape.height) * scale,
+        ]
+        .map(|edge| edge.round() as i32),
+        height: 13.0,
+        color: Rgb {
+            r: mix(from.r, to.r),
+            g: mix(from.g, to.g),
+            b: mix(from.b, to.b),
+        },
+        center: true,
+    })
+}
+
 pub fn pill_text(frame: &PillFrame, scale: f32, colors: &Colors) -> Option<TextRun> {
     let name = frame.guest.filter(|_| frame.state != PillState::Hidden)?;
     let left =
@@ -252,16 +284,18 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
             }
         }
         PillState::Done => {
-            let w = u(1.4);
-            let (p0, p1, p2) = (
-                (mid - u(6.0), cy),
-                (mid - u(2.0), cy + u(4.0)),
-                (mid + u(6.0), cy - u(5.0)),
-            );
-            c.fill(colors.done, a, |x, y| {
-                capsule(x, y, p0.0, p0.1, p1.0, p1.1, w)
-                    .min(capsule(x, y, p1.0, p1.1, p2.0, p2.1, w))
-            });
+            if frame.notice.is_none() {
+                let w = u(1.4);
+                let (p0, p1, p2) = (
+                    (mid - u(6.0), cy),
+                    (mid - u(2.0), cy + u(4.0)),
+                    (mid + u(6.0), cy - u(5.0)),
+                );
+                c.fill(colors.done, a, |x, y| {
+                    capsule(x, y, p0.0, p0.1, p1.0, p1.1, w)
+                        .min(capsule(x, y, p1.0, p1.1, p2.0, p2.1, w))
+                });
+            }
         }
         PillState::Error => {
             let w = u(1.5);
@@ -386,14 +420,21 @@ impl Canvas {
         let half = (SIZE as u32 * px) as f32 / 2.0;
         let slot = pet_px as f32 * SIZE as f32 * scale;
         let room = (slot - 2.0 * half) / 2.0;
-        let hop = if pose.hop { 2.0 * scale } else { 0.0 };
+        let lift = if pose.hop {
+            2.0 * scale
+        } else if pose.look_up {
+            1.5 * scale
+        } else {
+            0.0
+        };
+        let closed_eyes = pose.moving || pose.sleeping;
         let (x0, y0) = (
             (left + room).max(0.0).round() as u32,
-            (cy - half - hop).max(0.0).round() as u32,
+            (cy - half - lift).max(0.0).round() as u32,
         );
         for y in 0..SIZE {
             for x in 0..SIZE {
-                let Some(color) = pose.pet.pixel(pose.moving, x, y) else {
+                let Some(color) = pose.pet.pixel(closed_eyes, x, y) else {
                     continue;
                 };
                 let (x, y) = (x0 + x as u32 * px, y0 + y as u32 * px);

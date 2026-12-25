@@ -5,7 +5,7 @@ use design_tokens::pets;
 use jarvis_pill::paint::canvas_size;
 use jarvis_pill::{
     apply_voice_event, ease_standard, input_from_voice, paint, Colors, PillConfig, PillInput,
-    PillModel, PillState, Shape,
+    PillModel, PillState, Shape, NOTICE_HOLD, PET_LOOK_UP, PET_SLEEP_AFTER,
 };
 use lyfe_voice::contract::{
     AudioOutputEvent, Language, Transcription, VoiceEvent, VoiceInputEvent, WakeWordEvent,
@@ -419,6 +419,66 @@ fn pet_moves_while_jarvis_works_and_hops_once_when_done() {
     let hop = [6_100, 6_200, 6_400, 6_800].map(|n| pose(&m, n).hop);
     assert_eq!(hop, [false, true, false, false]);
     assert_eq!(m.next_wakeup(t0 + ms(6_400)), Some(t0 + ms(6_900)));
+}
+
+#[test]
+fn pet_sleeps_when_idle_looks_up_on_wake_and_hops_once_for_notices() {
+    let (mut m, t0) = model(PillConfig::default());
+    assert!(!m.is_sleeping(t0 + ms(1_000)));
+    assert!(m.is_sleeping(t0 + PET_SLEEP_AFTER), "idle pet sleeps");
+    assert_eq!(m.next_wakeup(t0 + PET_SLEEP_AFTER), None, "no loop while asleep or hidden");
+
+    let woke = t0 + PET_SLEEP_AFTER + ms(10);
+    m.apply(PillInput::Woken, woke);
+    assert!(!m.is_sleeping(woke), "a wake word wakes the pet");
+    let looking = m.frame(woke + ms(100)).unwrap().pet.unwrap();
+    assert!(looking.look_up, "pet looks up after the wake word");
+    assert!(!looking.hop);
+    let settled = m.frame(woke + PET_LOOK_UP).unwrap().pet.unwrap();
+    assert!(!settled.look_up, "look-up ends; no endless loop");
+
+    m.apply(PillInput::Cancelled, woke + ms(1_000));
+    let notice_at = woke + ms(2_000);
+    m.apply(
+        PillInput::Notice {
+            text: "Download finished".into(),
+        },
+        notice_at,
+    );
+    let frame = m.frame(notice_at + ms(300)).unwrap();
+    assert_eq!(frame.state, PillState::Done);
+    assert_eq!(frame.notice.as_deref(), Some("Download finished"));
+    assert!(frame.shape.width > Shape::for_state(PillState::Done).width,
+        "notice room fits the words");
+    let hops = [0, 100, 200, 400].map(|d| m.frame(notice_at + ms(d)).unwrap().pet.unwrap().hop);
+    assert_eq!(hops, [false, false, true, false], "one hop, then still");
+    let colors = Colors::from_tokens();
+    let text = jarvis_pill::paint::pill_notice_text(&frame, 1.0, &colors).unwrap();
+    assert_eq!(text.text, "Download finished");
+    m.tick(notice_at + NOTICE_HOLD);
+    assert_eq!(m.state(), PillState::Hidden);
+
+    // The switch turns every reaction off: no sleep, no look-up, no hop.
+    let (mut still, t0) = model(PillConfig {
+        pet_reactions: false,
+        ..PillConfig::default()
+    });
+    assert!(!still.is_sleeping(t0 + PET_SLEEP_AFTER + ms(10)));
+    still.apply(PillInput::Woken, t0 + ms(100));
+    let pose = still.frame(t0 + ms(150)).unwrap().pet.unwrap();
+    assert!(!pose.look_up && !pose.moving && !pose.hop);
+    still.apply(PillInput::Answered, t0 + ms(200));
+    let pose = still.frame(t0 + ms(300)).unwrap().pet.unwrap();
+    assert!(!pose.hop && !pose.moving, "no hop when reactions are off");
+
+    let key = jarvis_pill::settings::JARVIS_PILL_PET_REACTIONS;
+    assert!(PillConfig::default().pet_reactions);
+    let read = |value: SettingValue| {
+        let values = BTreeMap::from([(key.to_string(), value)]);
+        jarvis_pill::settings::config_from_values(&values).unwrap().pet_reactions
+    };
+    assert!(!read(SettingValue::Bool(false)));
+    assert!(read(SettingValue::Bool(true)));
 }
 
 #[test]

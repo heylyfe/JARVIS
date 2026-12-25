@@ -45,6 +45,16 @@ pub fn list() -> Vec<Value> {
 /// size setting (1 small = 16 px, 2 medium = 32 px, 3 large = 48 px), or
 /// `None` when the pet is off or unknown (the caller then keeps its own logo).
 pub fn tray_rgba(config: &PetConfig) -> Option<(Vec<u8>, u32, u32)> {
+    tray_rgba_pose(config, false)
+}
+
+/// The sleeping tray icon (eyes closed: the pet's second picture). Falls back
+/// to the normal idle picture when pet reactions are off.
+pub fn tray_rgba_sleeping(config: &PetConfig) -> Option<(Vec<u8>, u32, u32)> {
+    tray_rgba_pose(config, config.reactions)
+}
+
+fn tray_rgba_pose(config: &PetConfig, sleeping: bool) -> Option<(Vec<u8>, u32, u32)> {
     if !config.enabled || config.pet == pets::NONE {
         return None;
     }
@@ -57,7 +67,7 @@ pub fn tray_rgba(config: &PetConfig) -> Option<(Vec<u8>, u32, u32)> {
     let mut rgba = vec![0u8; side * side * 4];
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let Some(color) = pet.pixel(false, x, y) else {
+            let Some(color) = pet.pixel(sleeping, x, y) else {
                 continue;
             };
             for dy in 0..cell {
@@ -98,6 +108,7 @@ mod tests {
             enabled: true,
             pet: "cat".to_string(),
             size: 2,
+            reactions: true,
         };
         let (rgba, width, height) = tray_rgba(&config).unwrap();
         assert_eq!((width, height), (32, 32));
@@ -117,6 +128,11 @@ mod tests {
         }
         assert!(tray_rgba(&PetConfig { enabled: false, ..config.clone() }).is_none());
         assert!(tray_rgba(&PetConfig { pet: pets::NONE.to_string(), ..config.clone() }).is_none());
-        assert!(tray_rgba(&PetConfig { pet: "dinosaur".to_string(), ..config }).is_none());
+        assert!(tray_rgba(&PetConfig { pet: "dinosaur".to_string(), ..config.clone() }).is_none());
+        let awake = tray_rgba(&config).unwrap().0;
+        let asleep = tray_rgba_sleeping(&config).unwrap().0;
+        assert_ne!(awake, asleep, "sleeping uses the closed-eyes picture");
+        let off = PetConfig { reactions: false, ..config };
+        assert_eq!(tray_rgba_sleeping(&off).unwrap().0, tray_rgba(&off).unwrap().0);
     }
 }

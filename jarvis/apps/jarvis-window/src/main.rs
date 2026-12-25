@@ -16,6 +16,8 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use jarvis_settings::app::{self, Args};
 use jarvis_settings::server::{self, AppState};
@@ -33,6 +35,9 @@ const MENU_START_ENGINE: &str = "start-engine";
 const MENU_STOP_ENGINE: &str = "stop-engine";
 const MENU_UNLOAD_MODEL: &str = "unload-model";
 const MENU_QUIT: &str = "quit";
+/// Idle time before the tray pet sleeps (eyes closed), matching the pill.
+#[cfg_attr(not(windows), allow(dead_code))]
+const TRAY_SLEEP_AFTER: Duration = Duration::from_secs(15);
 
 #[cfg_attr(not(windows), allow(dead_code))]
 const MENU_ITEMS: [(&str, &str); 5] = [
@@ -71,6 +76,8 @@ enum UserEvent {
     #[cfg_attr(not(windows), allow(dead_code))]
     TrayMenu(String),
     TrayActionDone(Result<String, String>),
+    /// Periodic check: the tray pet sleeps after a while with no activity.
+    SleepCheck,
 }
 
 fn main() -> ExitCode {
@@ -157,6 +164,20 @@ fn run(args: Args) -> Result<(), String> {
     let mut tray_available = false;
     #[cfg(windows)]
     let mut quitting = false;
+    #[cfg(windows)]
+    let mut tray_awake_at = Instant::now();
+    #[cfg(windows)]
+    let mut tray_sleeping = false;
+    #[cfg(windows)]
+    {
+        let sleep_proxy = proxy.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if sleep_proxy.send_event(UserEvent::SleepCheck).is_err() {
+                break;
+            }
+        });
+    }
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -164,7 +185,7 @@ fn run(args: Args) -> Result<(), String> {
             Event::NewEvents(StartCause::Init) => {
                 #[cfg(windows)]
                 {
-                    match create_tray(proxy.clone(), &state.pet_settings()) {
+                    match create_tray(proxy.clone(), &state.pet_settings(), false) {
                         Ok(handle) => {
                             tray = Some(handle);
                             tray_available = true;
@@ -210,8 +231,30 @@ fn run(args: Args) -> Result<(), String> {
             Event::UserEvent(UserEvent::SettingsChanged) => {
                 #[cfg(windows)]
                 {
+                    tray_awake_at = Instant::now();
+                    tray_sleeping = false;
                     if let Some(handle) = tray.as_ref() {
-                        refresh_tray_icon(handle, &state.pet_settings());
+                        refresh_tray_icon(handle, &state.pet_settings(), false);
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = &state;
+                }
+            }
+            Event::UserEvent(UserEvent::SleepCheck) => {
+                #[cfg(windows)]
+                {
+                    let pet = state.pet_settings();
+                    let asleep = pet.enabled
+                        && pet.reactions
+                        && pet.pet != "none"
+                        && tray_awake_at.elapsed() >= TRAY_SLEEP_AFTER;
+                    if asleep != tray_sleeping {
+                        tray_sleeping = asleep;
+                        if let Some(handle) = tray.as_ref() {
+                            refresh_tray_icon(handle, &pet, asleep);
+                        }
                     }
                 }
                 #[cfg(not(windows))]
@@ -220,7 +263,19 @@ fn run(args: Args) -> Result<(), String> {
                 }
             }
             Event::UserEvent(UserEvent::TrayMenu(id)) => match tray_action(&id) {
-                Some(TrayAction::OpenSettings) => focus_window(&window),
+                Some(TrayAction::OpenSettings) => {
+                    focus_window(&window);
+                    #[cfg(windows)]
+                    {
+                        tray_awake_at = Instant::now();
+                        if tray_sleeping {
+                            tray_sleeping = false;
+                            if let Some(handle) = tray.as_ref() {
+                                refresh_tray_icon(handle, &state.pet_settings(), false);
+                            }
+                        }
+                    }
+                }
                 Some(TrayAction::Quit) => {
                     // Stop every running managed engine before exiting, so no
                     // engine process is left behind.
@@ -246,6 +301,16 @@ fn run(args: Args) -> Result<(), String> {
             },
             Event::UserEvent(UserEvent::TrayActionDone(result)) => match result {
                 Ok(message) => {
+                    #[cfg(windows)]
+                    {
+                        tray_awake_at = Instant::now();
+                        if tray_sleeping {
+                            tray_sleeping = false;
+                            if let Some(handle) = tray.as_ref() {
+                                refresh_tray_icon(handle, &state.pet_settings(), false);
+                            }
+                        }
+                    }
                     let script = format!(
                         "window.jarvisShowBanner && window.jarvisShowBanner({}, false);",
                         serde_json::to_string(&message).unwrap_or_else(|_| "\"\"".to_string())
@@ -394,6 +459,14 @@ fn tray_rgba_for(pet: &PetConfig) -> (Vec<u8>, u32, u32) {
     jarvis_settings::pet::tray_rgba(pet).unwrap_or_else(logo_rgba)
 }
 
+fn tray_rgba_for_pose(pet: &PetConfig, sleeping: bool) -> (Vec<u8>, u32, u32) {
+    if sleeping {
+        jarvis_settings::pet::tray_rgba_sleeping(pet).unwrap_or_else(logo_rgba)
+    } else {
+        tray_rgba_for(pet)
+    }
+}
+
 #[cfg(windows)]
 struct TrayHandle {
     icon: tray_icon::TrayIcon,
@@ -403,9 +476,9 @@ struct TrayHandle {
 
 #[cfg(windows)]
 impl TrayHandle {
-    fn update_icon(&self, pet: &PetConfig) {
+    fn update_icon(&self, pet: &PetConfig, sleeping: bool) {
         use tray_icon::Icon;
-        let (rgba, width, height) = tray_rgba_for(pet);
+        let (rgba, width, height) = tray_rgba_for_pose(pet, sleeping);
         match Icon::from_rgba(rgba, width, height) {
             Ok(icon) => {
                 if let Err(error) = self.icon.set_icon(Some(icon)) {
@@ -418,12 +491,16 @@ impl TrayHandle {
 }
 
 #[cfg(windows)]
-fn refresh_tray_icon(handle: &TrayHandle, pet: &PetConfig) {
-    handle.update_icon(pet);
+fn refresh_tray_icon(handle: &TrayHandle, pet: &PetConfig, sleeping: bool) {
+    handle.update_icon(pet, sleeping);
 }
 
 #[cfg(windows)]
-fn create_tray(proxy: EventLoopProxy<UserEvent>, pet: &PetConfig) -> Result<TrayHandle, String> {
+fn create_tray(
+    proxy: EventLoopProxy<UserEvent>,
+    pet: &PetConfig,
+    sleeping: bool,
+) -> Result<TrayHandle, String> {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIconBuilder};
 
@@ -448,7 +525,7 @@ fn create_tray(proxy: EventLoopProxy<UserEvent>, pet: &PetConfig) -> Result<Tray
         let _ = menu_proxy.send_event(UserEvent::TrayMenu(event.id.0));
     }));
 
-    let (rgba, width, height) = tray_rgba_for(pet);
+    let (rgba, width, height) = tray_rgba_for_pose(pet, sleeping);
     let icon = Icon::from_rgba(rgba, width, height).map_err(|error| error.to_string())?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu.clone()))
@@ -502,6 +579,7 @@ mod tests {
             enabled: true,
             pet: "cat".to_string(),
             size: 2,
+            reactions: true,
         };
         let (rgba, width, height) = tray_rgba_for(&pet);
         assert_eq!((width, height), (32, 32));
@@ -513,10 +591,13 @@ mod tests {
         for off in [
             PetConfig { enabled: false, ..pet.clone() },
             PetConfig { pet: "none".to_string(), ..pet.clone() },
-            PetConfig { pet: "dinosaur".to_string(), ..pet },
+            PetConfig { pet: "dinosaur".to_string(), ..pet.clone() },
         ] {
             assert_eq!(tray_rgba_for(&off).0, logo);
         }
+        assert_ne!(tray_rgba_for_pose(&pet, true).0, tray_rgba_for(&pet).0);
+        let steady = PetConfig { reactions: false, ..pet };
+        assert_eq!(tray_rgba_for_pose(&steady, true).0, tray_rgba_for(&steady).0);
     }
 
     #[test]

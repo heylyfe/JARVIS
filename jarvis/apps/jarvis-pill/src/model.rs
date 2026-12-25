@@ -46,6 +46,9 @@ pub enum PillInput {
     Failed {
         reason: String,
     },
+    /// A short notice such as a finished download or an engine restart. It
+    /// shows the done shape with this text and the pet hops once.
+    Notice { text: String },
 }
 
 /// Defaults are the choices noted in `docs/jarvis/WAKE-PILL.md`.
@@ -72,6 +75,9 @@ pub struct PillConfig {
     pub pet: Option<Arc<Pet>>,
     /// Pet size in DIP per picture pixel: 1 small, 2 medium, 3 large.
     pub pet_px: u8,
+    /// Pet reactions: sleeps when idle, looks up on wake, hops once when a
+    /// task or download finishes. Off keeps the pet still.
+    pub pet_reactions: bool,
 }
 
 impl Default for PillConfig {
@@ -87,6 +93,7 @@ impl Default for PillConfig {
             show_over_fullscreen: false,
             pet: pets::find(pets::DEFAULT),
             pet_px: 2,
+            pet_reactions: true,
         }
     }
 }
@@ -165,16 +172,26 @@ pub struct PillFrame {
     /// Another model the person called, such as Gemma. The pill then has
     /// another colour and carries this name.
     pub guest: Option<&'static str>,
+    /// Short notice shown in the done shape, such as "Download finished".
+    pub notice: Option<String>,
+    /// Quiet hours: draw the pill dimmer without changing its state.
+    pub dimmed: bool,
 }
 
 /// The pet and what it does right now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PetPose {
     pub pet: Arc<Pet>,
-    /// Which of its two pictures: `false` at rest.
+    /// Which of its two pictures: `false` at rest. The second picture is the
+    /// closed-eyes pose used for sleeping and errors.
     pub moving: bool,
     /// In the air, hopping because the answer is there.
     pub hop: bool,
+    /// Raised a little while listening after the wake word.
+    pub look_up: bool,
+    /// Eyes closed while idle. The pill hides when idle; the tray icon draws
+    /// this pose, and the pill reports it through [`PillModel::is_sleeping`].
+    pub sleeping: bool,
 }
 
 // Motion tokens (design-tokens.json): slow 300 ms, normal 200 ms.
@@ -186,6 +203,12 @@ const DOT_STEP: Duration = Duration::from_millis(600);
 const PET_WORK: Duration = Duration::from_millis(500);
 const PET_TALK: Duration = Duration::from_millis(250);
 const PET_HOP: Duration = Duration::from_millis(180);
+/// Idle time before the pet is asleep (eyes closed).
+pub const PET_SLEEP_AFTER: Duration = Duration::from_secs(15);
+/// How long the pet looks up after the wake word.
+pub const PET_LOOK_UP: Duration = Duration::from_millis(900);
+/// A notice stays long enough to read.
+pub const NOTICE_HOLD: Duration = Duration::from_millis(2_500);
 // 60 Hz while the outline moves, 24 Hz for decorative updates (token cap).
 const TRANSITION_FRAME: Duration = Duration::from_micros(16_667);
 const DECORATIVE_FRAME: Duration = Duration::from_micros(41_667);
@@ -210,7 +233,11 @@ pub struct PillModel {
     level_at: Option<Instant>,
     speak_duration: Option<Duration>,
     error: Option<String>,
+    notice: Option<String>,
+    /// When the last input or state change happened; idle sleep starts here.
+    last_active: Instant,
     suppressed: bool,
+    dimmed: bool,
     guest: Option<&'static str>,
 }
 
@@ -232,7 +259,10 @@ impl PillModel {
             level_at: None,
             speak_duration: None,
             error: None,
+            notice: None,
+            last_active: now,
             suppressed: false,
+            dimmed: false,
             guest: None,
         }
     }
@@ -287,7 +317,31 @@ impl PillModel {
             shape.height = 56.0;
             shape.width += 16.0;
         }
+        if state == PillState::Done {
+            if let Some(text) = &self.notice {
+                let left = if self.config.pet.is_some() {
+                    10.0 + self.config.pet_px.clamp(1, 3) as f32 * 16.0 + 6.0
+                } else {
+                    36.0
+                };
+                let wanted = left
+                    + text.chars().count() as f32 * 7.0
+                    + 24.0
+                    + if self.guest.is_some() { GUEST_WIDTH } else { 0.0 };
+                shape.width = shape.width.max(wanted.min(Shape::MAX.width - 2.0));
+            }
+        }
         shape
+    }
+
+    /// True when the pet has been idle long enough to sleep. Only with pet
+    /// reactions on; the tray icon uses the same timer.
+    pub fn is_sleeping(&self, now: Instant) -> bool {
+        self.config.pet_reactions
+            && self.config.pet.is_some()
+            && self.state == PillState::Hidden
+            && !self.transitioning(now)
+            && now.saturating_duration_since(self.last_active) >= PET_SLEEP_AFTER
     }
 
     pub fn set_reduced_motion(&mut self, reduced: bool) {
@@ -309,34 +363,55 @@ impl PillModel {
             return None;
         }
         self.tick(now);
+        self.last_active = now;
         let visible = self.state != PillState::Hidden;
         match input {
             PillInput::Woken => {
                 self.level = 0.0;
                 self.level_at = None;
                 self.speaking = false;
+                self.notice = None;
                 self.enter(PillState::Listening, now);
             }
             PillInput::SpeechStarted if self.state == PillState::Listening => {
                 self.speaking = true;
             }
-            PillInput::Heard if visible => self.enter(PillState::Thinking, now),
-            PillInput::Acting if visible => self.enter(PillState::Acting, now),
+            PillInput::Heard if visible => {
+                self.notice = None;
+                self.enter(PillState::Thinking, now)
+            }
+            PillInput::Acting if visible => {
+                self.notice = None;
+                self.enter(PillState::Acting, now)
+            }
             PillInput::SpeakingStarted { duration_ms } if visible => {
                 self.speak_duration = duration_ms.map(Duration::from_millis);
+                self.notice = None;
                 self.enter(PillState::Speaking, now);
             }
             PillInput::SpeakingFinished | PillInput::Answered if visible => {
+                self.notice = None;
                 self.enter(PillState::Done, now)
             }
-            PillInput::Cancelled if visible => self.enter(PillState::Hidden, now),
+            PillInput::Cancelled if visible => {
+                self.notice = None;
+                self.enter(PillState::Hidden, now)
+            }
             PillInput::Failed { reason } => {
+                self.notice = None;
                 if self.suppressed {
                     self.snap_hidden(now);
                     return Some(failure_notification(&reason));
                 }
                 self.error = Some(reason);
                 self.enter(PillState::Error, now);
+            }
+            PillInput::Notice { text } => {
+                // Downloads and engine notices can arrive while the pill is
+                // hidden; they still show the done shape and one hop.
+                self.error = None;
+                self.notice = Some(text);
+                self.enter(PillState::Done, now);
             }
             _ => {}
         }
@@ -372,7 +447,7 @@ impl PillModel {
                 self.error = Some("No answer".into());
                 self.enter(PillState::Error, now);
             }
-            PillState::Done if held >= self.config.done_hold => self.enter(PillState::Hidden, now),
+            PillState::Done if held >= self.done_hold() => self.enter(PillState::Hidden, now),
             PillState::Error if held >= self.config.error_hold => {
                 self.enter(PillState::Hidden, now)
             }
@@ -437,12 +512,27 @@ impl PillModel {
             pet: self.config.pet.clone().map(|pet| self.pose(pet, held)),
             pet_px: self.config.pet_px.clamp(1, 3),
             guest: self.guest,
+            notice: (self.state == PillState::Done)
+                .then(|| self.notice.clone())
+                .flatten(),
+            dimmed: self.dimmed,
         })
+    }
+
+    fn done_hold(&self) -> Duration {
+        if self.notice.is_some() {
+            NOTICE_HOLD
+        } else {
+            self.config.done_hold
+        }
     }
 
     /// How long the pet keeps each picture in this state.
     fn pet_step(&self) -> Option<Duration> {
-        if self.config.pet.is_none() || self.config.reduced_motion {
+        if self.config.pet.is_none()
+            || self.config.reduced_motion
+            || !self.config.pet_reactions
+        {
             return None;
         }
         match self.state {
@@ -454,10 +544,20 @@ impl PillModel {
     }
 
     fn pose(&self, pet: Arc<Pet>, held: Duration) -> PetPose {
+        if !self.config.pet_reactions || self.config.reduced_motion {
+            return PetPose {
+                pet,
+                moving: false,
+                hop: false,
+                look_up: false,
+                sleeping: false,
+            };
+        }
         let step = self
             .pet_step()
             .map_or(0, |step| held.as_millis() / step.as_millis());
         let hop = self.state == PillState::Done && step == 1;
+        let look_up = self.state == PillState::Listening && held < PET_LOOK_UP;
         PetPose {
             pet,
             moving: match self.state {
@@ -466,6 +566,8 @@ impl PillModel {
                 _ => step % 2 == 1,
             },
             hop,
+            look_up,
+            sleeping: false,
         }
     }
 
@@ -495,6 +597,14 @@ impl PillModel {
                 if !self.speaking {
                     at(self.entered + c.listen_timeout);
                 }
+                if c.pet_reactions
+                    && c.pet.is_some()
+                    && !reduced
+                    && now < self.entered + PET_LOOK_UP
+                {
+                    // One wake-up when the look-up pose ends; no loop after.
+                    at(self.entered + PET_LOOK_UP);
+                }
                 if !reduced {
                     at(now + DECORATIVE_FRAME); // mic meter
                 }
@@ -515,7 +625,7 @@ impl PillModel {
                     }
                 }
             }
-            PillState::Done => at(self.entered + c.done_hold),
+            PillState::Done => at(self.entered + self.done_hold()),
             PillState::Error => at(self.entered + c.error_hold),
         }
         next
@@ -535,6 +645,10 @@ impl PillModel {
         if state != PillState::Error {
             self.error = None;
         }
+        if state != PillState::Done {
+            self.notice = None;
+        }
+        self.last_active = now;
         self.state = state;
         self.entered = now;
         self.transition = Transition {
@@ -550,6 +664,8 @@ impl PillModel {
         self.state = PillState::Hidden;
         self.entered = now;
         self.error = None;
+        self.notice = None;
+        self.last_active = now;
         self.transition = Transition {
             from: hidden,
             to: hidden,

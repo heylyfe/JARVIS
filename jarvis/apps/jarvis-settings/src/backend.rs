@@ -110,6 +110,7 @@ impl JarvisBackend {
             // reads these two keys through this backend.
             "jarvis.pill.companion" => Some(SettingValue::String(self.settings.pet.companion())),
             "jarvis.pill.pet_size" => Some(SettingValue::Integer(self.settings.pet.size as i64)),
+            "jarvis.pill.pet_reactions" => Some(SettingValue::Bool(self.settings.pet.reactions)),
             _ => None,
         }
     }
@@ -327,11 +328,16 @@ mod tests {
             backend.read("jarvis.pill.pet_size").unwrap(),
             Some(SettingValue::Integer(2))
         );
+        assert_eq!(
+            backend.read("jarvis.pill.pet_reactions").unwrap(),
+            Some(SettingValue::Bool(true))
+        );
         let mut settings = backend.settings().clone();
         settings.pet = crate::settings::PetConfig {
             enabled: true,
             pet: "owl".to_string(),
             size: 3,
+            reactions: true,
         };
         let (mut backend, _dir) = temp_backend_from(settings);
         assert_eq!(
@@ -344,10 +350,15 @@ mod tests {
         );
         let mut settings = backend.settings().clone();
         settings.pet.enabled = false;
+        settings.pet.reactions = false;
         let (mut backend, _dir) = temp_backend_from(settings);
         assert_eq!(
             backend.read("jarvis.pill.companion").unwrap(),
             Some(SettingValue::String("none".into()))
+        );
+        assert_eq!(
+            backend.read("jarvis.pill.pet_reactions").unwrap(),
+            Some(SettingValue::Bool(false))
         );
     }
 
@@ -360,6 +371,7 @@ mod tests {
                 enabled: true,
                 pet: "panda".to_string(),
                 size: 3,
+                reactions: false,
             };
             settings.engine.port = 9966;
             Ok(())

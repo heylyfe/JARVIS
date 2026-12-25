@@ -11,6 +11,8 @@ use std::sync::Arc;
 /// Pet size written by the Jarvis settings page (1 small, 2 medium, 3 large).
 /// Kept local so the shared LyfeOS schema stays unchanged.
 pub const JARVIS_PILL_PET_SIZE: &str = "jarvis.pill.pet_size";
+/// Pet reactions on/off switch written by the Jarvis settings page.
+pub const JARVIS_PILL_PET_REACTIONS: &str = "jarvis.pill.pet_reactions";
 
 pub fn config_from_values(
     values: &BTreeMap<String, SettingValue>,
@@ -27,6 +29,7 @@ pub fn config_from_values(
             || flag(values, REDUCED_MOTION_SETTING, false)?,
         pet: pet(values, defaults.pet.clone())?,
         pet_px: pet_size(values, defaults.pet_px)?,
+        pet_reactions: flag(values, JARVIS_PILL_PET_REACTIONS, defaults.pet_reactions)?,
         ..defaults
     })
 }
@@ -75,6 +78,7 @@ pub fn config_from_backend(backend: &mut dyn SettingsBackend) -> Result<PillConf
     for key in [
         JARVIS_PILL_COMPANION,
         JARVIS_PILL_PET_SIZE,
+        JARVIS_PILL_PET_REACTIONS,
         JARVIS_PILL_ENABLED,
         JARVIS_PILL_SHOW_OVER_FULLSCREEN,
         JARVIS_PILL_REDUCED_MOTION,
