@@ -138,20 +138,221 @@ pub fn find_app(install_root: &Path, own_folder: &Path, app: &str) -> Option<Pat
 
 pub type Values = BTreeMap<String, serde_json::Value>;
 
-/// The values in the shared settings file. `None` when it is not readable as
-/// one, so a half-written or broken file never looks like a change.
-pub fn read_values(path: &Path) -> Option<Values> {
-    #[derive(Deserialize)]
-    struct File {
-        values: Values,
+/// LyfeOS keys Session keeps in the Jarvis file on the one-time import.
+/// Same list as the settings screen, which owns the full Jarvis file.
+const LEGACY_KEYS: &[&str] = &[
+    "echo.engine",
+    "echo.model",
+    "echo.engine_url",
+    "echo.big_engine",
+    "echo.big_model",
+    "echo.big_url",
+    "echo.words",
+    "jarvis.host.dflash2",
+    "jarvis.host.engine_updates",
+    "jarvis.host.push_to_talk_hotkey",
+    "appearance.theme",
+    "appearance.dark_when",
+    "appearance.dark_from",
+    "appearance.dark_until",
+    "gaming.mode",
+    "clipboard.hotkey",
+    "screenshot.hotkey",
+    "performance.mode",
+];
+
+/// The per-user Jarvis settings file: `APPDATA\\Jarvis\\settings.json` on
+/// Windows, `$XDG_CONFIG_HOME/jarvis/settings.json` or `~/.config/Jarvis`
+/// elsewhere. Same file the settings screen writes.
+pub fn jarvis_settings_path() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    Ok(base
+        .ok_or_else(|| "cannot determine the per-user configuration directory".to_string())?
+        .join("Jarvis")
+        .join("settings.json"))
+}
+
+fn jarvis_models_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share")));
+    Ok(base
+        .ok_or_else(|| "cannot determine the per-user data directory".to_string())?
+        .join("Jarvis")
+        .join("models"))
+}
+
+fn plain_value(value: &settings::SettingValue) -> serde_json::Value {
+    use serde_json::Value;
+    use settings::SettingValue;
+    match value {
+        SettingValue::Bool(value) => Value::Bool(*value),
+        SettingValue::Integer(value) => Value::from(*value),
+        SettingValue::String(value) => Value::String(value.clone()),
+        SettingValue::StringList(values) => {
+            Value::Array(values.iter().cloned().map(Value::String).collect())
+        }
     }
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<File>(&bytes)
-            .ok()
-            .map(|file| file.values),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Values::new()),
-        Err(_) => None,
+}
+
+/// Reads the LyfeOS v2 settings file once, read-only, using the LyfeOS
+/// `settings` crate validation. A v1 file is skipped.
+fn import_legacy_values(path: &Path) -> BTreeMap<String, serde_json::Value> {
+    use settings::{PerUserConfigBackend, SettingsBackend};
+    let mut out = BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return out;
+    };
+    if text.len() > 1024 * 1024 {
+        return out;
     }
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return out;
+    };
+    if raw.get("version").and_then(serde_json::Value::as_u64) != Some(2) {
+        return out;
+    }
+    let Some(values) = raw.get("values").and_then(serde_json::Value::as_object) else {
+        return out;
+    };
+    let keys: Vec<String> = values
+        .keys()
+        .filter(|key| {
+            LEGACY_KEYS.contains(&key.as_str())
+                || key.starts_with("echo.")
+                || key.starts_with("jarvis.")
+                || key.starts_with("hotkeys.")
+        })
+        .cloned()
+        .collect();
+    let mut backend = PerUserConfigBackend::new(path);
+    for key in keys {
+        if let Ok(Some(value)) = backend.read(&key) {
+            out.insert(key, plain_value(&value));
+        }
+    }
+    out
+}
+
+/// Makes the per-user Jarvis settings file if it is missing, with the same
+/// one-time read-only LyfeOS import as the settings screen. `true` when it
+/// created the file. An existing file is never changed.
+pub fn ensure_jarvis_settings(path: &Path) -> Result<bool, String> {
+    let legacy = settings::PerUserConfigBackend::default_path().ok();
+    ensure_jarvis_settings_at(path, legacy.as_deref())
+}
+
+fn ensure_jarvis_settings_at(path: &Path, legacy: Option<&Path>) -> Result<bool, String> {
+    if path.exists() {
+        return Ok(false);
+    }
+    let legacy_values = legacy.map(import_legacy_values).unwrap_or_default();
+    let models_dir = jarvis_models_dir()?;
+    // Keep the old brain choices when they match a catalogue model, the same
+    // mapping the settings screen makes on first run.
+    let mut main_brain = "lfm3-1.7b";
+    let mut bigger_brain = "gemma4-12b";
+    if let Some(name) = legacy_values.get("echo.model").and_then(serde_json::Value::as_str) {
+        if let Some(id) = catalog_model_for_text(name) {
+            main_brain = id;
+        }
+    }
+    if let Some(name) = legacy_values.get("echo.big_model").and_then(serde_json::Value::as_str) {
+        if let Some(id) = catalog_model_for_text(name) {
+            bigger_brain = id;
+        }
+    }
+    let file = serde_json::json!({
+        "version": 1,
+        "main_brain": main_brain,
+        "bigger_brain": bigger_brain,
+        "models_dir": models_dir,
+        "legacy_lyfeos": legacy_values,
+    });
+    let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|error| format!("cannot write {}: {error}", tmp.display()))?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(true),
+        Err(first) => {
+            if path.exists() {
+                std::fs::remove_file(path)
+                    .and_then(|()| std::fs::rename(&tmp, path))
+                    .map(|()| true)
+                    .map_err(|error| format!("cannot write {}: {error}", path.display()))
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+                Err(format!("cannot write {}: {first}", path.display()))
+            }
+        }
+    }
+}
+
+/// The same model keywords the settings catalogue uses for an old model name.
+fn catalog_model_for_text(text: &str) -> Option<&'static str> {
+    const MODELS: &[(&str, &[&str])] = &[
+        ("lfm3-1.7b", &["lfm3", "lfm-3", "lfm+1.7b"]),
+        ("gemma4-12b", &["gemma+12b"]),
+        ("qwen3-1.7b", &["qwen3+1.7b", "qwen-3-1.7b"]),
+        ("granite-4.0-1b", &["granite+1b", "granite-4.0-1b"]),
+        ("smollm2-1.7b", &["smollm2"]),
+        ("qwen3-0.6b", &["qwen3+0.6b", "qwen-3-0.6b"]),
+    ];
+    let text = text.to_ascii_lowercase();
+    MODELS.iter().find_map(|(id, keywords)| {
+        keywords
+            .iter()
+            .any(|keyword| match keyword.split_once('+') {
+                Some((a, b)) => text.contains(a) && text.contains(b),
+                None => text.contains(keyword),
+            })
+            .then_some(*id)
+    })
+}
+
+/// The values in the Jarvis settings file, in the shape `Performance::of`,
+/// `Mode::of` and the evening reader expect: `{"value": ...}` for each key.
+/// With no path it uses the per-user Jarvis file (created on first run with
+/// the one-time read-only LyfeOS import). `None` when the file is not readable
+/// as a Jarvis settings file, so a broken file never looks like a change.
+pub fn read_settings(path: Option<&Path>) -> Option<Values> {
+    let file = match path {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let file = jarvis_settings_path().ok()?;
+            ensure_jarvis_settings(&file).ok()?;
+            file
+        }
+    };
+    let text = std::fs::read_to_string(&file).ok()?;
+    let raw: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let object = raw.as_object()?;
+    if object.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        return None;
+    }
+    let legacy = object
+        .get("legacy_lyfeos")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    Some(
+        legacy
+            .into_iter()
+            .map(|(key, value)| (key, serde_json::json!({ "value": value })))
+            .collect(),
+    )
 }
 
 /// The keys added, removed or given another value.
@@ -227,24 +428,52 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_change_names_its_keys_and_a_broken_file_is_no_change() {
+    fn settings_come_from_the_jarvis_file_with_a_read_only_legacy_import() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("config.json");
-        let nothing = read_values(&path).unwrap();
-        assert!(nothing.is_empty());
+        let legacy = folder.path().join("LyfeOS/Settings/config.json");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let original = json!({
+            "version": 2,
+            "values": {
+                "performance.mode": {"type": "string", "value": "gaming"},
+                "gaming.mode": {"type": "string", "value": "off"},
+                "echo.model": {"type": "string", "value": "Qwen3 1.7B"}
+            }
+        })
+        .to_string();
+        std::fs::write(&legacy, &original).unwrap();
+        let file = folder.path().join("Jarvis/settings.json");
 
-        let save = |values| {
-            let file = json!({"version": 2, "values": values});
-            std::fs::write(&path, file.to_string()).unwrap();
-            read_values(&path).unwrap()
-        };
-        let first = save(json!({"a": 1, "b": "x", "c": true}));
-        assert_eq!(changed_keys(&nothing, &first), ["a", "b", "c"]);
-        let second = save(json!({"a": 1, "b": "y", "d": []}));
-        assert_eq!(changed_keys(&first, &second), ["b", "c", "d"]);
+        // First run makes the Jarvis file with the one-time import.
+        assert!(ensure_jarvis_settings_at(&file, Some(&legacy)).unwrap());
+        let first = read_settings(Some(&file)).unwrap();
+        assert_eq!(crate::Performance::of(&first), crate::Performance::Gaming);
+        assert_eq!(first["gaming.mode"]["value"], "off");
+        assert_eq!(first["performance.mode"]["value"], "gaming");
+        // The LyfeOS file is read once and never written.
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), original);
+        // The old brain choice is mapped to the catalogue id, like the screen.
+        let created: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(created["main_brain"], "qwen3-1.7b");
+        assert_eq!(created["legacy_lyfeos"]["echo.model"], "Qwen3 1.7B");
+        // A second ensure keeps the existing Jarvis file.
+        assert!(!ensure_jarvis_settings_at(&file, Some(&legacy)).unwrap());
+
+        // A change in the Jarvis file is seen, and names its key.
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        raw["legacy_lyfeos"]["performance.mode"] = json!("saver");
+        std::fs::write(&file, raw.to_string()).unwrap();
+        let second = read_settings(Some(&file)).unwrap();
+        assert_eq!(crate::Performance::of(&second), crate::Performance::Saver);
+        assert_eq!(changed_keys(&first, &second), ["performance.mode"]);
         assert!(changed_keys(&second, &second).is_empty());
 
-        std::fs::write(&path, r#"{"version": 2, "val"#).unwrap();
-        assert_eq!(read_values(&path), None);
+        // A broken or foreign file never looks like a change.
+        std::fs::write(&file, r#"{"version": 1, "val"#).unwrap();
+        assert_eq!(read_settings(Some(&file)), None);
+        std::fs::write(&file, r#"{"version": 2, "values": {}}"#).unwrap();
+        assert_eq!(read_settings(Some(&file)), None);
     }
 }

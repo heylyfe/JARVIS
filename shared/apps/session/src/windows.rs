@@ -8,7 +8,7 @@ use crate::front::Front;
 use crate::gaming::STATE;
 use crate::performance;
 use crate::{
-    apply_mode, changed_keys, find_app, read_values, valid_app, Ask, Dwell, Event, Gaming, Hub,
+    apply_mode, changed_keys, find_app, read_settings, valid_app, Ask, Dwell, Event, Gaming, Hub,
     Mode, Next, Pc, Performance, Reply, Request, Undo, MAX_LINE, PROTOCOL,
 };
 use design_tokens::ui::{motion, win32};
@@ -104,10 +104,13 @@ pub struct Config {
 impl Config {
     pub fn for_user() -> Result<Self, String> {
         let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
+        // Make the Jarvis file once: on first run this creates it and does
+        // the one-time read-only LyfeOS import, the same as the settings screen.
+        let settings_file = crate::jarvis_settings_path()?;
+        crate::ensure_jarvis_settings(&settings_file)?;
         Ok(Self {
             pipe: default_pipe()?,
-            settings_file: settings::PerUserConfigBackend::default_path()
-                .map_err(|error| error.to_string())?,
+            settings_file,
             undo_file: PathBuf::from(&local).join(r"LyfeOS\Session\mode-undo.json"),
             install_root: PathBuf::from(local).join("Programs\\LyfeOS"),
             own_folder: std::env::current_exe()
@@ -358,7 +361,7 @@ impl Session {
 /// Follows `appearance.dark_when`. Windows changes only when the evening or the
 /// morning begins, so light or dark chosen by hand stays until then.
 fn follow_evening(settings_file: &Path) {
-    let read = |key: &str| read_values(settings_file)?.remove(key);
+    let read = |key: &str| read_settings(Some(settings_file))?.remove(key);
     let word = |key: &str| read(key)?["value"].as_str().map(str::to_owned);
     let number = |key: &str, default| {
         read(key)
@@ -661,7 +664,7 @@ fn watch_settings(file: PathBuf, session: Arc<Session>) -> Result<(), String> {
     let folder = file.parent().ok_or("no settings folder")?.to_path_buf();
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let mut news = Some(FolderNews::of(&folder).ok_or("could not watch the settings")?);
-    let mut values = read_values(&file).unwrap_or_default();
+    let mut values = read_settings(Some(&file)).unwrap_or_default();
     session.read_modes(&values);
     start_thread("settings", move || loop {
         if !news.as_mut().is_some_and(FolderNews::wait) {
@@ -672,7 +675,7 @@ fn watch_settings(file: PathBuf, session: Arc<Session>) -> Result<(), String> {
         }
         // One save is several changes: a new file, its content, its name.
         thread::sleep(Duration::from_millis(100));
-        let Some(now) = read_values(&file) else {
+        let Some(now) = read_settings(Some(&file)) else {
             continue;
         };
         let keys = changed_keys(&values, &now);
