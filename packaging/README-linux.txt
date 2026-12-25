@@ -25,7 +25,8 @@ Files in this zip:
                               Jarvis settings; Echo is off by default).
   ECHO-LICENSE                Echo licence (MIT).
   ECHO-GATE-LICENSE           Vendored echo-gate licence (MIT).
-  THIRD_PARTY.md              Licence and Apache-2.0 notes (no model shipped).
+  THIRD_PARTY.md              Licence, model, Echo and voice notes (no Echo or
+                              LLM model is shipped; this Linux zip has no voice files).
   ECHO.md                     Short guide for the Echo desktop agent.
   README.txt                  This file.
 

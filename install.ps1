@@ -109,7 +109,10 @@ $Extras = @(
     @{ Name = 'ECHO-LICENSE'; Candidates = @('ECHO-LICENSE', 'echo\ECHO-LICENSE') },
     @{ Name = 'ECHO-GATE-LICENSE'; Candidates = @('ECHO-GATE-LICENSE', 'echo\third_party\echo-gate\LICENSE') },
     @{ Name = 'THIRD_PARTY.md'; Candidates = @('THIRD_PARTY.md', 'docs\THIRD_PARTY.md') },
-    @{ Name = 'ECHO.md'; Candidates = @('ECHO.md', 'packaging\ECHO.md') }
+    @{ Name = 'ECHO.md'; Candidates = @('ECHO.md', 'packaging\ECHO.md') },
+    @{ Name = 'TINYASR-LICENSE'; Candidates = @('TINYASR-LICENSE', 'packaging\licenses\TINYASR-LICENSE') },
+    @{ Name = 'ESPEAK-NG-LICENSE'; Candidates = @('ESPEAK-NG-LICENSE', 'packaging\licenses\ESPEAK-NG-LICENSE') },
+    @{ Name = 'SILERO-VAD-LICENSE'; Candidates = @('SILERO-VAD-LICENSE', 'packaging\licenses\SILERO-VAD-LICENSE') }
 )
 foreach ($extra in $Extras) {
     $name = $extra.Name
@@ -122,6 +125,24 @@ foreach ($extra in $Extras) {
     $to = Join-Path $InstallDir $name
     if ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to)) {
         Copy-Item -LiteralPath $from -Destination $to -Force
+    }
+}
+
+# The release zip carries the voice workers and English TinyASR model under
+# voice\. Copy them beside the programs so jarvis-host.exe can find them.
+$VoiceFiles = @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'en-ru-uk.tzf', 'silero_vad.onnx')
+$SourceVoice = Join-Path $SourceDir 'voice'
+if (Test-Path -LiteralPath $SourceVoice -PathType Container) {
+    $VoiceDir = Join-Path $InstallDir 'voice'
+    New-Item -ItemType Directory -Force -Path $VoiceDir | Out-Null
+    foreach ($name in $VoiceFiles) {
+        $from = Join-Path $SourceVoice $name
+        if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { continue }
+        $to = Join-Path $VoiceDir $name
+        if ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to)) {
+            Copy-Item -LiteralPath $from -Destination $to -Force
+        }
+        Write-Host "  installed $to"
     }
 }
 
@@ -148,6 +169,7 @@ Write-Host "  $(Quote-Arg (Join-Path $InstallDir 'jarvis-settings.exe'))"
 Write-Host 'For troubleshooting, add --open to use the default browser instead of the window.'
 Write-Host "Programs are in $InstallDir."
 Write-Host "Your settings and models stay in $env:APPDATA\Jarvis and $(Join-Path $InstallDir 'models')."
+Write-Host 'Voice host files (TinyASR/eSpeak workers and English model) are in the voice folder.'
 Write-Host 'Echo desktop agent is included and OFF by default.'
 Write-Host 'Turn on Settings -> Echo, pick a brain and download its model, then start:'
 Write-Host "  $(Quote-Arg (Join-Path $InstallDir 'desktop-agent.exe')) serve"

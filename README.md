@@ -38,13 +38,26 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 `install.ps1` copies the programs to `%LOCALAPPDATA%\Jarvis` and adds **Jarvis
 Settings** to the Start menu. In Settings, the first-run setup asks for an
 engine, a model and a quant, downloads what is missing and starts the engine.
-Start the voice host with `jarvis-host.exe run --enabled` plus the
-`--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad` and `--espeak-worker`
-paths (`jarvis-host --help` lists all options). The Windows release zip does
-not include the TinyASR/eSpeak workers or model files; build them from
-`jarvis\services\voice-tinyasr` and `jarvis\services\voice-espeak` and see
-[docs/TESTING-WINDOWS.md](docs/TESTING-WINDOWS.md) for the exact command and
-model link. Select **Start engine** in Settings or the tray, and turn on
+Start the voice host with the included voice files (the Windows release zip
+carries the TinyASR and eSpeak NG workers and the English TinyASR model in
+`voice\`; `install.ps1` copies them to `%LOCALAPPDATA%\Jarvis\voice`):
+
+```powershell
+$J = "$env:LOCALAPPDATA\Jarvis"
+& "$J\jarvis-host.exe" run --enabled `
+  --tinyasr-worker "$J\voice\tinyasr-worker.exe" `
+  --tinyasr-model "$J\voice\en-ru-uk.tzf" `
+  --tinyasr-vad "$J\voice\silero_vad.onnx" `
+  --espeak-worker "$J\voice\espeak-ng-worker.exe"
+```
+
+The included TinyASR model is English; French recognition needs the separate
+`fr-de.tzf` model with `--tinyasr-french-model` (not in the zip). The workers
+and TinyASR model are GPL-3.0-or-later; Silero VAD is MIT (see
+`THIRD_PARTY.md`, `TINYASR-LICENSE`, `ESPEAK-NG-LICENSE` and
+`SILERO-VAD-LICENSE`). See [docs/TESTING-WINDOWS.md](docs/TESTING-WINDOWS.md)
+for the checklist and [docs/JARVIS-VOICE-WINDOWS.md](docs/JARVIS-VOICE-WINDOWS.md)
+for model hashes. Select **Start engine** in Settings or the tray, and turn on
 **Settings → Echo** before running:
 
 ```powershell

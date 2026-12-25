@@ -22,18 +22,27 @@ Files in this zip:
                               engine, Stop engine, Unload model and Quit.
   jarvis-host.exe             JARVIS voice host: wake pill, timers, GPU
                               answer, game mode and Echo control. Start voice
-                              with "jarvis-host.exe run --enabled" plus the
-                              TinyASR/eSpeak worker and model paths (see
-                              --help). This zip does not include those workers
-                              or models. mic-test runs a scripted fake-audio
-                              check, not a real microphone.
+                              with "jarvis-host.exe run --enabled" plus the four
+                              voice paths shown below (see --help). mic-test
+                              runs a scripted fake-audio check, not a real
+                              microphone.
   jarvis-pill-demo.exe        Wake status pill demo and overlay (on Windows).
   desktop-agent.exe           Echo desktop agent (the shared brain/engine from
                               Jarvis settings; Echo is off by default).
+  voice\tinyasr-worker.exe    TinyASR speech recognition worker
+                              (GPL-3.0-or-later).
+  voice\espeak-ng-worker.exe  eSpeak NG speech synthesis worker
+                              (GPL-3.0-or-later).
+  voice\en-ru-uk.tzf          TinyASR English model (GPL-3.0-or-later).
+  voice\silero_vad.onnx       Silero VAD model (MIT).
   ECHO-LICENSE                Echo licence (MIT).
   ECHO-GATE-LICENSE           Vendored echo-gate licence (MIT).
-  THIRD_PARTY.md              Licence and Apache-2.0 notes (no model shipped).
-  ECHO.md                     Short guide: starting Echo, paths, env settings.
+  TINYASR-LICENSE             TinyASR worker/model licence (GPL-3.0-or-later).
+  ESPEAK-NG-LICENSE           eSpeak NG worker licence (GPL-3.0-or-later).
+  SILERO-VAD-LICENSE          Silero VAD licence (MIT).
+  THIRD_PARTY.md              Licence, model, Echo and voice notes (no Echo or
+                              LLM model is shipped; the voice model is listed).
+  ECHO.md                     Short guide: starting Echo and voice, paths, env.
   README.txt                  This file.
 
 The Linux zip's jarvis-host now runs without ALSA: it is console-only, prints
@@ -57,6 +66,27 @@ engine itself. Optional flags: --settings PATH, --config PATH, --port N.
 The control endpoint is %APPDATA%\Jarvis\control-8765.json. History and macros
 are in %APPDATA%\Jarvis\echo. See ECHO.md for the full short guide and the
 optional DESKTOP_AGENT_* / FREEFALL_PORT / ECHO_ENGINE_KEY environment list.
+
+Real voice (microphone and speaker)
+The zip includes the TinyASR and eSpeak NG workers and the English TinyASR
+model in voice\. install.ps1 copies them to %LOCALAPPDATA%\Jarvis\voice.
+Start the host from PowerShell:
+
+  $J = "$env:LOCALAPPDATA\Jarvis"
+  & "$J\jarvis-host.exe" run --enabled `
+    --tinyasr-worker "$J\voice\tinyasr-worker.exe" `
+    --tinyasr-model "$J\voice\en-ru-uk.tzf" `
+    --tinyasr-vad "$J\voice\silero_vad.onnx" `
+    --espeak-worker "$J\voice\espeak-ng-worker.exe"
+
+The included model is English. French speech recognition needs the separate
+fr-de.tzf model passed with --tinyasr-french-model PATH; it is not in this
+zip. eSpeak NG speaks English and French. The workers and the TinyASR model
+are separate GPL-3.0-or-later programs and model; Silero VAD is MIT; see
+TINYASR-LICENSE, ESPEAK-NG-LICENSE, SILERO-VAD-LICENSE and THIRD_PARTY.md.
+The host opens the default microphone when it starts. Type phrases at the
+host console and press Enter to try commands without speaking; q then Enter
+quits.
 
 Real voice phrases to try with jarvis-host:
   Timers and reminders:
@@ -103,12 +133,14 @@ Real voice phrases to try with jarvis-host:
 Settings are kept in %APPDATA%\Jarvis; models and engines are kept in
 %LOCALAPPDATA%\Jarvis\models.
 
-To remove the programs, Start menu shortcut, notices and runtime files
+To remove the programs, Start menu shortcut, notices, the voice folder
+(voice\ with the workers and English model) and runtime files
 (voice-timers.json, echo-jobs.json, desktop-agent.json, control-*.json and
 the echo folder; settings.json, your API key and models stay):
   powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Jarvis\uninstall.ps1"
 
-No extra DLLs are needed: the programs use the static C runtime, and the
+No extra DLLs are needed: the programs and voice workers use the static C
+runtime, and the
 settings page files are built into jarvis-settings.exe. The window uses the
 WebView2 Runtime that comes with Windows 10 and 11. jarvis-settings.exe and
 jarvis-settings-window.exe are no-console Windows GUI programs.

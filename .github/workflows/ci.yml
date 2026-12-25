@@ -214,6 +214,23 @@ jobs:
             echo "::endgroup::"
           done
 
+      # The release zip ships the two GPL voice workers and the English
+      # TinyASR/Silero models; build them and check the model download and
+      # SHA-256 script here before a release tag exists.
+      - name: Build Windows voice workers and verify model downloads
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo build --release --locked --manifest-path jarvis/services/voice-tinyasr/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "building tinyasr-worker failed ($LASTEXITCODE)" }
+          cargo build --release --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "building espeak-ng-worker failed ($LASTEXITCODE)" }
+          $models = Join-Path $env:RUNNER_TEMP 'jarvis-voice-models'
+          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/fetch-voice-models.ps1 -OutDir $models
+          if ($LASTEXITCODE -ne 0) { throw "fetch-voice-models.ps1 failed ($LASTEXITCODE)" }
+          Get-ChildItem -LiteralPath $models | Select-Object Name, Length
+
       # Runs the real install.ps1 and uninstall.ps1 from a folder with a space
       # in its name, using the Windows test programs built above.
       - name: Test Windows installer in a folder with spaces
@@ -228,14 +245,24 @@ jobs:
           foreach ($name in $binaries) {
             Copy-Item -LiteralPath "target/debug/$name" -Destination (Join-Path $stage $name) -Force
           }
-          $docs = @('README.txt', 'ECHO-LICENSE', 'ECHO-GATE-LICENSE', 'THIRD_PARTY.md', 'ECHO.md')
+          $docs = @('README.txt', 'ECHO-LICENSE', 'ECHO-GATE-LICENSE', 'THIRD_PARTY.md', 'ECHO.md',
+            'TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE')
           Copy-Item -LiteralPath 'install.ps1' -Destination (Join-Path $stage 'install.ps1') -Force
           Copy-Item -LiteralPath 'uninstall.ps1' -Destination (Join-Path $stage 'uninstall.ps1') -Force
           Copy-Item -LiteralPath 'packaging/README-windows.txt' -Destination (Join-Path $stage 'README.txt') -Force
           Copy-Item -LiteralPath 'echo/ECHO-LICENSE' -Destination (Join-Path $stage 'ECHO-LICENSE') -Force
           Copy-Item -LiteralPath 'echo/third_party/echo-gate/LICENSE' -Destination (Join-Path $stage 'ECHO-GATE-LICENSE') -Force
+          foreach ($name in @('TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE')) {
+            Copy-Item -LiteralPath "packaging/licenses/$name" -Destination (Join-Path $stage $name) -Force
+          }
           Copy-Item -LiteralPath 'docs/THIRD_PARTY.md' -Destination (Join-Path $stage 'THIRD_PARTY.md') -Force
           Copy-Item -LiteralPath 'packaging/ECHO.md' -Destination (Join-Path $stage 'ECHO.md') -Force
+          $voiceFiles = @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'en-ru-uk.tzf', 'silero_vad.onnx')
+          $voiceStage = Join-Path $stage 'voice'
+          New-Item -ItemType Directory -Force -Path $voiceStage | Out-Null
+          foreach ($name in $voiceFiles) {
+            Set-Content -LiteralPath (Join-Path $voiceStage $name) -Value 'placeholder'
+          }
 
           & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $stage 'install.ps1')
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed ($LASTEXITCODE)" }
@@ -247,6 +274,11 @@ jobs:
           foreach ($name in $docs) {
             $path = Join-Path $installDir $name
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "install.ps1 did not copy $path" }
+          }
+          $installedVoice = Join-Path $installDir 'voice'
+          foreach ($name in $voiceFiles) {
+            $path = Join-Path $installedVoice $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "install.ps1 did not copy voice\$name" }
           }
           if (-not (Test-Path -LiteralPath (Join-Path $installDir 'uninstall.ps1') -PathType Leaf)) { throw 'install.ps1 did not copy uninstall.ps1' }
           $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Jarvis Settings.lnk'
@@ -273,6 +305,10 @@ jobs:
           foreach ($name in $docs) {
             if (Test-Path -LiteralPath (Join-Path $installDir $name)) { throw "uninstall.ps1 left $name behind" }
           }
+          foreach ($name in $voiceFiles) {
+            if (Test-Path -LiteralPath (Join-Path $installedVoice $name)) { throw "uninstall.ps1 left voice\$name behind" }
+          }
+          if (Test-Path -LiteralPath $installedVoice) { throw 'uninstall.ps1 left the voice folder behind' }
           if (Test-Path -LiteralPath (Join-Path $installDir 'uninstall.ps1')) { throw 'uninstall.ps1 left itself behind' }
           if (Test-Path -LiteralPath $shortcutPath) { throw 'uninstall.ps1 left the shortcut behind' }
           foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json')) {

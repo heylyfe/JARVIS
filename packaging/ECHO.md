@@ -47,6 +47,29 @@ What you can try:
     and refuses with "cannot undo this one" when another window is in front.
   - First use of Drive asks for confirmation; Guide only points and tells you.
 
+Voice host (Windows zip)
+The Windows zip includes the TinyASR and eSpeak NG workers and the English
+TinyASR model in voice\. install.ps1 copies them to
+%LOCALAPPDATA%\Jarvis\voice. Start the host from PowerShell:
+
+  $J = "$env:LOCALAPPDATA\Jarvis"
+  & "$J\jarvis-host.exe" run --enabled `
+    --tinyasr-worker "$J\voice\tinyasr-worker.exe" `
+    --tinyasr-model "$J\voice\en-ru-uk.tzf" `
+    --tinyasr-vad "$J\voice\silero_vad.onnx" `
+    --espeak-worker "$J\voice\espeak-ng-worker.exe"
+
+The included TinyASR model is English; French recognition needs the separate
+fr-de.tzf model with --tinyasr-french-model PATH (not in this zip). eSpeak NG
+speaks English and French. The host opens the default microphone at startup.
+If you build from source instead of using the release zip, build the workers
+from jarvis\services\voice-tinyasr and jarvis\services\voice-espeak with
+cargo build --release --locked, and get en-ru-uk.tzf and silero_vad.onnx from
+https://huggingface.co/TelegramMessenger/TinyASR (hashes are in
+docs/JARVIS-VOICE-WINDOWS.md in the repository).
+
 Licences and notices are in ECHO-LICENSE (Echo, MIT), ECHO-GATE-LICENSE
-(vendored echo-gate, MIT) and THIRD_PARTY.md (including the Apache-2.0 notes
-for Echo models; no model is shipped in this zip).
+(vendored echo-gate, MIT), TINYASR-LICENSE and ESPEAK-NG-LICENSE
+(GPL-3.0-or-later), SILERO-VAD-LICENSE (MIT), and THIRD_PARTY.md (including
+the Apache-2.0 notes for Echo models; no Echo or LLM model is shipped in this
+zip, and the separate voice workers/model are listed there).

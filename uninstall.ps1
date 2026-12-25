@@ -9,7 +9,8 @@ $SettingsDir = Join-Path $env:APPDATA 'Jarvis'
 $Items = @(
     'jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe',
     'jarvis-pill-demo.exe', 'desktop-agent.exe',
-    'README.txt', 'ECHO-LICENSE', 'ECHO-GATE-LICENSE', 'THIRD_PARTY.md', 'ECHO.md'
+    'README.txt', 'ECHO-LICENSE', 'ECHO-GATE-LICENSE', 'THIRD_PARTY.md', 'ECHO.md',
+    'TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE'
 )
 foreach ($name in $Items) {
     $path = Join-Path $InstallDir $name
@@ -19,6 +20,14 @@ foreach ($name in $Items) {
     } else {
         Write-Host "Not installed: $path"
     }
+}
+
+$VoiceDir = Join-Path $InstallDir 'voice'
+if (Test-Path -LiteralPath $VoiceDir -PathType Container) {
+    Remove-Item -LiteralPath $VoiceDir -Recurse -Force
+    Write-Host "Removed $VoiceDir"
+} else {
+    Write-Host "Not installed: $VoiceDir"
 }
 
 $ProgramsDir = [Environment]::GetFolderPath('Programs')

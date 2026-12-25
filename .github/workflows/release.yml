@@ -53,6 +53,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked --manifest-path echo/apps/desktop-agent/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --manifest-path jarvis/services/voice-tinyasr/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Both settings programs must be GUI-subsystem exes (2), else Windows
           # opens a terminal window with them.
@@ -66,6 +70,12 @@ jobs:
             Write-Host "$name subsystem: $subsystem (Windows GUI, no console)"
           }
 
+      - name: Fetch verified voice models
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/fetch-voice-models.ps1 -OutDir dist/voice-models
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Make Windows zip
         shell: pwsh
         run: |
@@ -75,16 +85,27 @@ jobs:
           foreach ($name in @('jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe', 'desktop-agent.exe')) {
             Copy-Item -LiteralPath "target/release/$name" -Destination "$stage/$name" -Force
           }
+          New-Item -ItemType Directory -Force -Path "$stage/voice" | Out-Null
+          foreach ($name in @('tinyasr-worker.exe', 'espeak-ng-worker.exe')) {
+            Copy-Item -LiteralPath "target/release/$name" -Destination "$stage/voice/$name" -Force
+          }
+          foreach ($name in @('en-ru-uk.tzf', 'silero_vad.onnx')) {
+            Copy-Item -LiteralPath "dist/voice-models/$name" -Destination "$stage/voice/$name" -Force
+          }
           Copy-Item -LiteralPath 'install.ps1' -Destination "$stage/install.ps1" -Force
           Copy-Item -LiteralPath 'uninstall.ps1' -Destination "$stage/uninstall.ps1" -Force
           Copy-Item -LiteralPath 'packaging/README-windows.txt' -Destination "$stage/README.txt" -Force
           Copy-Item -LiteralPath 'echo/ECHO-LICENSE' -Destination "$stage/ECHO-LICENSE" -Force
           Copy-Item -LiteralPath 'echo/third_party/echo-gate/LICENSE' -Destination "$stage/ECHO-GATE-LICENSE" -Force
+          foreach ($name in @('TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE')) {
+            Copy-Item -LiteralPath "packaging/licenses/$name" -Destination "$stage/$name" -Force
+          }
           Copy-Item -LiteralPath 'docs/THIRD_PARTY.md' -Destination "$stage/THIRD_PARTY.md" -Force
           Copy-Item -LiteralPath 'packaging/ECHO.md' -Destination "$stage/ECHO.md" -Force
           New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/Jarvis-${{ github.ref_name }}-windows-x64.zip" -Force
           Get-ChildItem -LiteralPath $stage | Select-Object Name, Length
+          Get-ChildItem -LiteralPath "$stage/voice" | Select-Object Name, Length
 
       - name: Upload Windows zip
         uses: actions/upload-artifact@v4

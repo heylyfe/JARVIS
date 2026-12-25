@@ -13,15 +13,18 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 `install.ps1` copies `jarvis-settings.exe`, `jarvis-settings-window.exe`,
 `jarvis-host.exe`, `jarvis-pill-demo.exe` and `desktop-agent.exe` to
-`%LOCALAPPDATA%\Jarvis`, copies the readme, Echo notices and `ECHO.md` beside
-them, and adds **Jarvis Settings** to the Start menu. The settings screen opens in its
-own native window with the LyfeOS look, with a tray icon for Open settings,
-Start engine, Stop engine, Unload model and Quit. Closing the window hides it
-to the tray; Quit stops a running engine and exits. Add `--open` to
-`jarvis-settings.exe` to open the page in the default browser for debugging.
-After the first time, use the Start menu shortcut; it opens no terminal
-window. Both settings programs are GUI-subsystem programs, and engines are
-started headless with `CREATE_NO_WINDOW`.
+`%LOCALAPPDATA%\Jarvis`, copies the readme, Echo and voice notices and
+`ECHO.md` beside them, and copies the `voice\` folder (the TinyASR and
+eSpeak NG workers, `en-ru-uk.tzf` and `silero_vad.onnx`) to
+`%LOCALAPPDATA%\Jarvis\voice`. It also adds **Jarvis Settings** to the Start
+menu. The settings screen opens in its own native window with the LyfeOS look,
+with a tray icon for Open settings, Start engine, Stop engine, Unload model
+and Quit. Closing the window hides it to the tray; Quit stops a running engine
+and exits. Add `--open` to `jarvis-settings.exe` to open the page in the
+default browser for debugging. After the first time, use the Start menu
+shortcut; it opens no terminal window. Both settings programs are
+GUI-subsystem programs, and engines are started headless with
+`CREATE_NO_WINDOW`.
 
 No extra DLL or resource file is needed. The release programs use the static
 C runtime, and the settings page files are built into `jarvis-settings.exe`.
@@ -30,6 +33,30 @@ The native window uses the WebView2 Runtime that comes with Windows 10 and 11.
 If you run `install.ps1` from a source checkout instead of the release zip, it
 builds the programs with Cargo (Rust 1.85 or newer, stable MSVC toolchain).
 `install.ps1` is safe to run again.
+
+## Voice host
+
+The Windows zip includes the TinyASR and eSpeak NG workers and the English
+TinyASR model. After `install.ps1`, start the host from PowerShell:
+
+```powershell
+$J = "$env:LOCALAPPDATA\Jarvis"
+& "$J\jarvis-host.exe" run --enabled `
+  --tinyasr-worker "$J\voice\tinyasr-worker.exe" `
+  --tinyasr-model "$J\voice\en-ru-uk.tzf" `
+  --tinyasr-vad "$J\voice\silero_vad.onnx" `
+  --espeak-worker "$J\voice\espeak-ng-worker.exe"
+```
+
+The host opens the default microphone at startup. The included model is
+English; French recognition needs the separate `fr-de.tzf` model with
+`--tinyasr-french-model` (not in the zip). eSpeak NG speaks English and
+French. The workers and TinyASR model are GPL-3.0-or-later; Silero VAD is
+MIT; see `TINYASR-LICENSE`, `ESPEAK-NG-LICENSE`, `SILERO-VAD-LICENSE` and
+`THIRD_PARTY.md`. If you run `install.ps1` from a source checkout, it does not
+build or copy the voice files; build the workers from
+`jarvis\services\voice-tinyasr` and `jarvis\services\voice-espeak` and see
+`docs\JARVIS-VOICE-WINDOWS.md` for model files and hashes.
 
 ## Echo desktop agent
 
@@ -53,7 +80,10 @@ for the optional environment variables and what to try.
 - Programs: `%LOCALAPPDATA%\Jarvis\jarvis-settings.exe`,
   `jarvis-settings-window.exe`, `jarvis-host.exe`, `jarvis-pill-demo.exe`,
   `desktop-agent.exe`, `uninstall.ps1`, `README.txt`, `ECHO-LICENSE`,
-  `ECHO-GATE-LICENSE`, `THIRD_PARTY.md`, `ECHO.md`.
+  `ECHO-GATE-LICENSE`, `TINYASR-LICENSE`, `ESPEAK-NG-LICENSE`,
+  `SILERO-VAD-LICENSE`, `THIRD_PARTY.md`, `ECHO.md`.
+- Voice files: `%LOCALAPPDATA%\Jarvis\voice\tinyasr-worker.exe`,
+  `espeak-ng-worker.exe`, `en-ru-uk.tzf`, `silero_vad.onnx`.
 - Start menu shortcut: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Jarvis Settings.lnk`.
 - Settings: `%APPDATA%\Jarvis\settings.json`.
 - API key and engine logs: next to the settings file.
@@ -75,9 +105,10 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Jarvis\uninstall.ps1
 ```
 
 It removes all five programs (`jarvis-settings.exe`, `jarvis-settings-window.exe`,
-`jarvis-host.exe`, `jarvis-pill-demo.exe`, `desktop-agent.exe`), the readme and
-notices, the Start menu shortcut, `uninstall.ps1`, and the new runtime files
-(`voice-timers.json`, `echo-jobs.json`, `desktop-agent.json`,
+`jarvis-host.exe`, `jarvis-pill-demo.exe`, `desktop-agent.exe`), the `voice`
+folder (workers and English model), the readme and notices (including the
+voice licences), the Start menu shortcut, `uninstall.ps1`, and the new runtime
+files (`voice-timers.json`, `echo-jobs.json`, `desktop-agent.json`,
 `control-*.json` and the `echo` folder). It keeps your settings and API key in
 `%APPDATA%\Jarvis` and models in `%LOCALAPPDATA%\Jarvis\models`. Remove the
 Jarvis Start-up entry with the Start-up switch in Settings before uninstalling,
@@ -89,14 +120,19 @@ The GitHub Actions `windows` job builds and runs the tests on `windows-latest`
 for `jarvis-settings`, `jarvis-host`, `lyfe-voice`, `desktop-agent` and the
 shared crates. It also checks that both settings programs have the GUI
 subsystem, builds the native window and tray helper, runs the Start-up registry
-entry and read-only settings checks, and verifies the installer in a folder
-with spaces. The Linux job installs WebKitGTK development files, builds and
+entry and read-only settings checks, builds both voice workers with the static
+C runtime, downloads the voice models with SHA-256 checks, and verifies the
+installer in a folder with spaces (including the `voice` folder and voice
+licences). The Linux job installs WebKitGTK development files, builds and
 tests the native window helper, and tests the browser fallback line. The
 release workflow builds both zips and checks both GUI subsystems again.
 
 Not yet tested by a person on a Windows desktop: the actual WebView2 window,
-tray menu clicks, hiding to the tray, and the Start-up entry after sign-in.
-Those need a look on Nate's PC.
+tray menu clicks, hiding to the tray, the Start-up entry after sign-in, the
+Echo pill's click-through margins and buttons, multi-monitor and DPI changes
+while the pill is visible, and second launches of Jarvis Settings and the
+Echo agent. Those need a look on Nate's PC; see
+[TESTING-WINDOWS.md](TESTING-WINDOWS.md).
 
 Not yet tested on real Windows hardware: a real microphone and speaker, a real
 GPU with Strata, and a real model download in the settings dialog. Those need
