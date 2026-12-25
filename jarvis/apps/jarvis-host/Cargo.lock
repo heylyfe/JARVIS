@@ -534,7 +534,7 @@ dependencies = [
 [[package]]
 name = "freefall-client-core"
 version = "0.3.0"
-source = "git+https://github.com/deegolol/echo?rev=e0195b65d5f128a620db471ea1a7adeadbde3153#e0195b65d5f128a620db471ea1a7adeadbde3153"
+source = "git+https://github.com/deegolol/echo?rev=7b57c7d4aa9463981968cca895da0ef5b35f9e6d#7b57c7d4aa9463981968cca895da0ef5b35f9e6d"
 dependencies = [
  "data-encoding",
  "freefall-lines",
@@ -558,7 +558,7 @@ dependencies = [
 [[package]]
 name = "freefall-lines"
 version = "0.3.0"
-source = "git+https://github.com/deegolol/echo?rev=e0195b65d5f128a620db471ea1a7adeadbde3153#e0195b65d5f128a620db471ea1a7adeadbde3153"
+source = "git+https://github.com/deegolol/echo?rev=7b57c7d4aa9463981968cca895da0ef5b35f9e6d#7b57c7d4aa9463981968cca895da0ef5b35f9e6d"
 dependencies = [
  "freefall-pycompat",
  "serde_json",
@@ -567,7 +567,7 @@ dependencies = [
 [[package]]
 name = "freefall-protocol"
 version = "0.3.0"
-source = "git+https://github.com/deegolol/echo?rev=e0195b65d5f128a620db471ea1a7adeadbde3153#e0195b65d5f128a620db471ea1a7adeadbde3153"
+source = "git+https://github.com/deegolol/echo?rev=7b57c7d4aa9463981968cca895da0ef5b35f9e6d#7b57c7d4aa9463981968cca895da0ef5b35f9e6d"
 dependencies = [
  "serde",
  "serde_json",
@@ -576,7 +576,7 @@ dependencies = [
 [[package]]
 name = "freefall-pycompat"
 version = "0.3.0"
-source = "git+https://github.com/deegolol/echo?rev=e0195b65d5f128a620db471ea1a7adeadbde3153#e0195b65d5f128a620db471ea1a7adeadbde3153"
+source = "git+https://github.com/deegolol/echo?rev=7b57c7d4aa9463981968cca895da0ef5b35f9e6d#7b57c7d4aa9463981968cca895da0ef5b35f9e6d"
 dependencies = [
  "fancy-regex",
 ]

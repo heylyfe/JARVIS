@@ -39,6 +39,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - name: Fetch Echo gate parity fixture
+        shell: bash
+        run: |
+          mkdir -p echo/third_party/echo-gate/tests/fixtures
+          curl -fsSL --retry 3 -o echo/third_party/echo-gate/tests/fixtures/gate_cases.json \
+            "https://raw.githubusercontent.com/deegolol/echo/7b57c7d4aa9463981968cca895da0ef5b35f9e6d/clients/brain/gate/tests/fixtures/gate_cases.json"
+
       # The Jarvis/Echo crates (including the native window helper) plus every
       # shared crate that has tests.
       - name: Check and test crates
@@ -52,6 +59,7 @@ jobs:
             jarvis/apps/jarvis-pill
             jarvis/services/voice
             echo/apps/desktop-agent
+            echo/third_party/echo-gate
             shared/apps/audio
             shared/apps/automation/macros
             shared/apps/backgrounds
@@ -120,6 +128,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - name: Fetch Echo gate parity fixture
+        shell: bash
+        run: |
+          mkdir -p echo/third_party/echo-gate/tests/fixtures
+          curl -fsSL --retry 3 -o echo/third_party/echo-gate/tests/fixtures/gate_cases.json \
+            "https://raw.githubusercontent.com/deegolol/echo/7b57c7d4aa9463981968cca895da0ef5b35f9e6d/clients/brain/gate/tests/fixtures/gate_cases.json"
+
       # No crate is skipped: the Linux-only audio path is the optional
       # `native-audio` feature (cpal + ALSA), and these default-feature
       # commands do not enable it. lyfe-voice and jarvis-host build and test
@@ -136,6 +151,7 @@ jobs:
             jarvis/apps/jarvis-pill
             jarvis/services/voice
             echo/apps/desktop-agent
+            echo/third_party/echo-gate
             shared/apps/audio
             shared/apps/automation/macros
             shared/apps/backgrounds

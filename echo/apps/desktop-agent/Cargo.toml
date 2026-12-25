@@ -19,12 +19,12 @@ jarvis-settings = { path = "../../../jarvis/apps/jarvis-settings" }
 jarvis-pill = { path = "../../../jarvis/apps/jarvis-pill" }
 notifications-core = { path = "../../../shared/apps/notifications" }
 resource-engine = { path = "../../../shared/apps/resource-engine" }
-freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
+freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "7b57c7d4aa9463981968cca895da0ef5b35f9e6d" }
 # Echo's own Rust brain crates (MIT), pinned to one audited commit.
 # https://github.com/deegolol/echo clients/brain/lines; the gate is vendored
-# in third_party/echo-gate (upstream misses one file at this commit).
+# in third_party/echo-gate from the same revision.
 freefall-gate = { path = "../../third_party/echo-gate" }
-freefall-lines = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
+freefall-lines = { git = "https://github.com/deegolol/echo", rev = "7b57c7d4aa9463981968cca895da0ef5b35f9e6d" }
 
 [target.'cfg(windows)'.dependencies]
 resource-engine-bench = { path = "../../../shared/apps/resource-engine-bench" }

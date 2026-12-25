@@ -183,12 +183,16 @@ archives, or a real model download in the UI.
 ## Licences and attribution
 
 - **Echo** crates come from [deegolol/echo](https://github.com/deegolol/echo)
-  at pinned revision `e0195b65d5f128a620db471ea1a7adeadbde3153`, under the MIT
-  licence (Copyright (c) 2026 Freefall contributors; built on
+  at pinned revision `7b57c7d4aa9463981968cca895da0ef5b35f9e6d` (Echo 1.0.5, brain 0.3.0), under the MIT
+  licence (Copyright (c) 2026 Freefall contributors; Copyright (c) 2026
+  deegolol and Echo contributors; built on
   [freefall](https://github.com/walidboulanouar/freefall), MIT). See
   `echo/ECHO-LICENSE`, `echo/apps/desktop-agent/ECHO-LICENSE`, and
   `echo/third_party/echo-gate/LICENSE`. `third_party/echo-gate` is vendored from
-  that same revision; LyfeOS wrote its `src/agent.rs`.
+  that same revision; upstream now ships `src/agent.rs`, and every vendored
+  source file matches it. Echo's optional local planner model (Qwen4-35B-A3B)
+  and Echo Vision 1 are Apache-2.0; neither model is downloaded or shipped here.
+  Apache-2.0 notices are in `docs/THIRD_PARTY.md`.
 - **JARVIS and LyfeOS** crates keep their own licence metadata and notices. See
   `jarvis/apps/jarvis/THIRD_PARTY.md`, `docs/THIRD_PARTY.md`,
   `jarvis/services/voice/notices/`, `jarvis/services/voice-transcribe/notices/`,

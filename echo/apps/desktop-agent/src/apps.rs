@@ -2,7 +2,9 @@
 //!
 //! Only names are read here. Echo's Windows client opens the app itself when
 //! it gets `open "Name"`. The Start menu listing follows Echo's
-//! `clients/windows/src/win/open.rs` at `e0195b6` (MIT, see ECHO-LICENSE).
+//! `clients/windows/src/win/open.rs` at `e0195b6` (MIT, see ECHO-LICENSE); the
+//! 7b57c7d core adds `match_start_app` and shortcut-name matching, which
+//! `freefall_client_core::open` now provides underneath this list.
 
 use freefall_client_core::open::{bare_web_address, known_folder, known_website, match_app};
 

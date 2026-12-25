@@ -1,13 +1,13 @@
 # Desktop Agent: Echo in Rust, no Python
 
-Goal: everything Echo (https://github.com/deegolol/echo, MIT, commit `e0195b6`) does, with no Python runtime. Local model first (LFM 3 1.7B), cloud optional.
+Goal: everything Echo (https://github.com/deegolol/echo, MIT, commit `7b57c7d4aa`, Echo 1.0.5) does, with no Python runtime. Local model first (LFM 3 1.7B), cloud optional.
 
 ## What Echo is today
 
 | Part | Language | Lines (approx.) | Port plan |
 |---|---|---|---|
 | Windows client: screen capture, UI Automation, mouse/keyboard input, overlay orb, companion cursor, Echo.exe bar | Rust (`clients/windows`, `clients/core`, `clients/protocol`) | ~25k | **Reuse as is.** Already Rust. |
-| Brain safety gate and command-line parser | Rust (`clients/brain/gate`, `lines`, `pycompat`) | ~6k | **Reuse.** Gate vendored in `third_party/echo-gate` (upstream misses `agent.rs`; LyfeOS wrote it, parity-tested). |
+| Brain safety gate and command-line parser | Rust (`clients/brain/gate`, `lines`, `pycompat`) | ~6k | **Reuse.** Gate vendored in `third_party/echo-gate` from upstream 7b57c7d (upstream now ships `agent.rs`; parity-tested). |
 | Brain: session, planner loop, prompts, UIA resolver, replay, instant commands, early start | Python (`src/freefall`) | ~35k | **Port** (phases 1 to 6). |
 | Bridge, service manager, first run, updater | Python (`bridge/`) | ~2.5k | Replace with LyfeOS Setup and Updater. |
 | Speech: Parakeet v3 STT, Kokoro TTS | Python (`local-ai/`) | ~1k | Reuse LyfeOS JARVIS voice instead. |
@@ -24,6 +24,14 @@ Goal: everything Echo (https://github.com/deegolol/echo, MIT, commit `e0195b6`) 
 7. **Voice control (this PR).** With `echo.voice_drive` on (default off), a task spoken with the talk key starts at once in Drive. Risky lines still ask. Common commands skip the model, and the engine and model can be chosen in Settings. See [VOICE-CONTROL.md](VOICE-CONTROL.md).
 
 After phase 3 Echo runs with no Python for typed tasks; after phase 5 for voice too.
+
+## Echo 1.0.5 upgrade notes (2026-12-25)
+
+- Pin moved from `e0195b6` to `7b57c7d` (Echo 1.0.5, brain 0.3.0). No new registry crates: the three lock files only change the Echo git revision. `third_party/echo-gate` was re-vendored from the same revision (upstream now ships `src/agent.rs`) and its parity suite passes.
+- Our integration behaviour is unchanged: shared Jarvis brain/engine, Echo off by default, the acting indicator, and Echo's settings file. Upstream's `prompt.py` is unchanged between these revisions, so our prompt stays current.
+- Upstream's gate now skips its confirmation for `Ctrl+Alt+...` shortcuts whose Ctrl chord matches a close or send shortcut. Our `risk.rs` layer keeps the earlier ask so upgrading does not silently remove a confirmation; the vendored gate remains identical to upstream.
+- From the Rust client/core this bump brings monitor follow for the front window, wait-and-click/drag timing, 80 ms key holds, text cards and drawings in the overlay, English matching for built-in Windows apps, and the safer `open` fallback. Our planner still uses the existing command-line grammar and draw commands.
+- Echo 1.0.4/1.0.5's main speed results (live screen stream, smaller vision-screen model, planner work measured at 25 s -> 9.6 s average in upstream's 1.0.4 README) and its Python-brain-only features (app maps, long-job planner, one-key planner setup, the optional Qwen4 local planner, and the new `screen.draw`/`note.show`/`fill` line forms) are not ported by this bump. Existing draw commands, Guide steps and settings continue to behave as before.
 
 ## Rules kept
 

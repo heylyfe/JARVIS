@@ -1,11 +1,11 @@
 //! Echo planner prompt, ported from `src/freefall/brain/prompt.py` at
-//! `e0195b65d5f128a620db471ea1a7adeadbde3153` in
+//! `7b57c7d4aa9463981968cca895da0ef5b35f9e6d` in
 //! <https://github.com/deegolol/echo>.
 //!
 //! This is the default Windows `_TEMPLATE` with `_WINDOWS_SHORTCUTS`,
 //! `DRAW_SECTION`, and `DRAW_IN_APP`; optional client-specific prompts are not
 //! enabled in this phase. The `open` lines and the misheard-word line are ours. Echo is MIT, Copyright (c) 2026 Freefall
-//! contributors. The complete notice is in `ECHO-LICENSE` beside this crate's
+//! contributors; Copyright (c) 2026 deegolol and Echo contributors. The complete notice is in `ECHO-LICENSE` beside this crate's
 //! manifest and in `third_party/echo-gate/LICENSE`.
 
 pub const SYSTEM_PROMPT: &str = r##"You are Freefall, an agent that operates a Windows computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.

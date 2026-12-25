@@ -35,7 +35,7 @@ resource-engine-bench = { path = "../../../shared/apps/resource-engine-bench" }
 windows = { version = "=0.101.0", features = ["Media_Control", "Win32_System_Power", "Win32_System_Shutdown"] }
 
 [dev-dependencies]
-freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
+freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "7b57c7d4aa9463981968cca895da0ef5b35f9e6d" }
 tempfile = "=3.27.0"
 
 [[bin]]

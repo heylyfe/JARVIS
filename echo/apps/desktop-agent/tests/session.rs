@@ -199,7 +199,9 @@ impl Overlay for RecordingOverlay {
     }
 
     fn label(&mut self, _label: &str, _detail: Option<&str>) {}
-    fn fly_to(&mut self, _x: f64, _y: f64) {}
+    fn fly_to(&mut self, _x: f64, _y: f64) -> Duration {
+        Duration::ZERO
+    }
     fn say(&mut self, _text: &str) {}
     fn finish(&mut self, _ok: bool) {}
 }
