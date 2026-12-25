@@ -1,4 +1,6 @@
-use jarvis_core::llama_server::{LlamaServerConfig, LlamaServerProvider};
+use jarvis_core::llama_server::{
+    LlamaServerConfig, LlamaServerProvider, ENGINE_STARTING_MESSAGE,
+};
 use jarvis_core::model::mock::ScriptedProvider;
 use jarvis_core::model::{ModelProvider, ModelRequest, ModelRole, ModelSpec};
 use jarvis_core::ResourceUsage;
@@ -86,6 +88,31 @@ fn the_model_stays_loaded_and_rests_while_the_pc_needs_its_memory() {
 
     adapter.rest_model(false);
     until("the model to come back", || model.is_loaded());
+}
+
+#[test]
+fn a_warmup_race_is_answered_with_plain_words_not_server_json() {
+    let (provider, model) = ScriptedProvider::from_results(vec![
+        Ok("ready".to_string()),
+        Err(CoreError::ModelUnavailable(ENGINE_STARTING_MESSAGE.to_string())),
+        Ok(reply("Ready.")),
+    ]);
+    let adapter = adapter(provider);
+    adapter.rest_model(false);
+    until("the warm-up", || model.complete_count() == 1);
+
+    let (early, said) = ask(&adapter, "What is the capital of France?");
+    assert!(early.is_empty(), "{early:?}");
+    assert_eq!(
+        said,
+        "One moment, the engine is starting. Please try again shortly."
+    );
+    assert!(!said.contains("503") && !said.contains("shutting down"), "{said}");
+    assert_eq!(
+        adapter.take_pill_notice().as_deref(),
+        Some("Engine is starting, try again in a moment")
+    );
+    assert_eq!(ask(&adapter, "What is the capital of France?").1, "Ready.");
 }
 
 /// Writes its answer in two halves and waits for a go in between.

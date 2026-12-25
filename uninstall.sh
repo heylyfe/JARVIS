@@ -38,8 +38,9 @@ for doc in README.txt ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md ECHO.md; do
 done
 rmdir "$DOC_DIR" 2>/dev/null || true
 
-# Runtime files written by timers, Echo job cards, the agent and its control port.
-for file in voice-timers.json echo-jobs.json desktop-agent.json; do
+# Runtime files written by timers, the pill, the engine, Echo job cards, the
+# agent and its control port. An empty settings.json.lock is a stale lock file.
+for file in voice-timers.json echo-jobs.json desktop-agent.json pill-events.jsonl engine.log settings.json.lock; do
   if [[ -e "$SETTINGS_DIR/$file" || -L "$SETTINGS_DIR/$file" ]]; then
     rm -f "$SETTINGS_DIR/$file"
     echo "Removed $SETTINGS_DIR/$file"

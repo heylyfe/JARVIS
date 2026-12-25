@@ -678,6 +678,69 @@ fn readiness_retries_loading_response() {
     );
 }
 
+fn shutting_down() -> Result<HttpResponse> {
+    response(
+        503,
+        json!({
+            "error": {
+                "code": 503,
+                "message": "server is shutting down",
+                "type": "unavailable_error"
+            }
+        }),
+    )
+}
+
+#[test]
+fn a_command_waits_briefly_for_a_starting_engine() {
+    let mut fixture = make_ready_fixture(vec![
+        shutting_down(),
+        completion("{\"type\":\"response\",\"text\":\"Hello\"}"),
+        metrics(),
+    ]);
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    let raw = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect("the 503 must be retried");
+    assert_eq!(raw, "{\"type\":\"response\",\"text\":\"Hello\"}");
+    assert!(fixture.provider.is_loaded());
+    assert_eq!(fixture.process.lock().expect("process state").kills, 0);
+    let http = fixture.http.lock().expect("http state");
+    assert_eq!(
+        http.requests
+            .iter()
+            .filter(|request| request.path == "/v1/chat/completions")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_starting_engine_that_never_answers_gets_plain_words() {
+    let mut fixture = make_ready_fixture(Vec::new());
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    fixture.provider.config.load_timeout = Duration::from_millis(10);
+    fixture.provider.config.retry_interval = Duration::from_millis(1);
+    fixture.http.lock().expect("http state").responses =
+        (0..100).map(|_| shutting_down()).collect::<Vec<_>>().into();
+    let error = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect_err("a starting engine must not answer forever");
+    assert_eq!(error.to_string(), ENGINE_STARTING_MESSAGE);
+    assert!(!error.to_string().contains("503"), "{error}");
+    assert!(!error.to_string().contains("shutting down"), "{error}");
+    assert!(!fixture.provider.is_loaded());
+    assert_eq!(fixture.process.lock().expect("process state").kills, 1);
+}
+
 #[test]
 fn rejects_non_loopback_and_unmeasured_gpu_before_spawn() {
     let mut non_loopback = make_fixture(Vec::new());

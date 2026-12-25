@@ -31,6 +31,11 @@ use crate::{
 };
 
 pub const LLAMA_CPP_PIN: &str = "80d05b1e6341d6b2c40833417e9b9ce9ea82d3b7";
+/// Plain words for an engine that is still starting or shutting down. Raw
+/// HTTP 503 JSON from llama-server must never reach the host log or the pill.
+pub const ENGINE_STARTING_MESSAGE: &str = "the engine is starting";
+/// How long one request waits for a starting engine before saying so plainly.
+const ENGINE_START_WAIT: Duration = Duration::from_secs(3);
 const MAX_RESPONSE_BYTES: usize = 128 * 1024;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_LOG_BYTES: usize = 16 * 1024;
@@ -728,27 +733,64 @@ impl LlamaServerProvider {
             let cpu_started = pid.and_then(process_cpu_time);
             let started = Instant::now();
             let mut first_token = None;
-            let response = if streaming {
-                let mut reply = ReplyText::default();
-                let mut observe = |delta: &str| {
-                    first_token.get_or_insert_with(|| started.elapsed());
-                    if let Some(on_words) = on_words.as_mut() {
-                        if let Some(words) = reply.push(delta) {
-                            on_words(&words);
+            let engine_wait = self.config.load_timeout.min(ENGINE_START_WAIT);
+            let mut warmup_deadline: Option<Instant> = None;
+            let response_body = loop {
+                cancel.check()?;
+                let request_result = if streaming {
+                    let mut reply = ReplyText::default();
+                    let mut observe = |delta: &str| {
+                        first_token.get_or_insert_with(|| started.elapsed());
+                        if let Some(on_words) = on_words.as_mut() {
+                            if let Some(words) = reply.push(delta) {
+                                on_words(&words);
+                            }
                         }
-                    }
+                    };
+                    self.request_stream(
+                        "POST",
+                        "/v1/chat/completions",
+                        Some(&body),
+                        cancel,
+                        &mut observe,
+                    )
+                } else {
+                    self.request("POST", "/v1/chat/completions", Some(&body), cancel)
                 };
-                self.request_stream(
-                    "POST",
-                    "/v1/chat/completions",
-                    Some(&body),
-                    cancel,
-                    &mut observe,
-                )?
-            } else {
-                self.request("POST", "/v1/chat/completions", Some(&body), cancel)?
+                let response = match request_result {
+                    // 503 means the engine is loading or still shutting down.
+                    Ok(response) if response.status == 503 => {
+                        let deadline = *warmup_deadline
+                            .get_or_insert_with(|| Instant::now() + engine_wait);
+                        if Instant::now() >= deadline {
+                            return Err(CoreError::ModelUnavailable(
+                                ENGINE_STARTING_MESSAGE.to_string(),
+                            ));
+                        }
+                        thread::sleep(self.config.retry_interval);
+                        continue;
+                    }
+                    Ok(response) => response,
+                    // An attached engine may not be listening yet while it starts.
+                    // Once words are already spoken, do not repeat them.
+                    Err(_error)
+                        if first_token.is_none()
+                            && (self.attached || warmup_deadline.is_some()) =>
+                    {
+                        let deadline = *warmup_deadline
+                            .get_or_insert_with(|| Instant::now() + engine_wait);
+                        if Instant::now() >= deadline {
+                            return Err(CoreError::ModelUnavailable(
+                                ENGINE_STARTING_MESSAGE.to_string(),
+                            ));
+                        }
+                        thread::sleep(self.config.retry_interval);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                break expect_status(response, 200)?;
             };
-            let response_body = expect_status(response, 200)?;
             let value = if streaming {
                 parse_chat_stream(&response_body)?
             } else {
@@ -1364,6 +1406,11 @@ fn expect_status(response: HttpResponse, expected: u16) -> Result<Vec<u8>> {
     if matches!(response.status, 401 | 403) {
         return Err(CoreError::PermissionDenied(
             "llama-server rejected the configured API key".to_string(),
+        ));
+    }
+    if response.status == 503 {
+        return Err(CoreError::ModelUnavailable(
+            ENGINE_STARTING_MESSAGE.to_string(),
         ));
     }
     let detail = String::from_utf8_lossy(&response.body);

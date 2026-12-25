@@ -1,4 +1,4 @@
-Jarvis v0.3.2 for Linux (x64)
+Jarvis v0.3.3 for Linux (x64)
 
 Two commands, in a terminal in this folder:
 
@@ -66,6 +66,11 @@ Settings are kept in ~/.config/Jarvis; models and engines are kept in
 ~/.local/share/Jarvis/models.
 
 To remove the programs, menu entry, notices and runtime files (voice-timers.json,
-echo-jobs.json, desktop-agent.json, control-*.json and the echo folder; settings
-and models stay):
+echo-jobs.json, desktop-agent.json, control-*.json, pill-events.jsonl,
+engine.log, a stale empty settings.json.lock and the echo folder; settings.json,
+llama-api-key.txt, models and engines stay):
   bash ./uninstall.sh
+
+If a command arrives while the engine is starting or shutting down, the host
+waits briefly and then says plainly that the engine is starting instead of
+printing raw HTTP 503 JSON.

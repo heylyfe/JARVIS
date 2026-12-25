@@ -3082,6 +3082,10 @@ mod tests {
         let html = ureq::get(&url).call().unwrap().into_string().unwrap();
         for id in [
             "id=\"brain\"",
+            "id=\"voice-language\"",
+            "French speech works",
+            "French listening does not work unless the French model pack is added",
+            "fr-de.tzf",
             "id=\"echo\"",
             "id=\"echo-enabled\"",
             "id=\"echo-jobs\"",
@@ -4341,15 +4345,36 @@ os._exit(0)
         }
 
         assert_eq!(
-            check_about_identity("0.2.0", "v0.3.2", "08a9755"),
-            Err("release \"v0.3.2\" does not match crate version \"0.2.0\" (expected \"v0.2.0\")".to_string())
+            check_about_identity("0.2.0", "v0.3.3", "08a9755"),
+            Err("release \"v0.3.3\" does not match crate version \"0.2.0\" (expected \"v0.2.0\")".to_string())
         );
-        assert_eq!(check_about_identity("0.3.2", "v0.3.2", "08a9755"), Ok(()));
-        assert_eq!(check_about_identity("0.3.2", LOCAL_BUILD_LABEL, "08a9755"), Ok(()));
-        assert_eq!(check_about_identity("0.3.2", LOCAL_BUILD_LABEL, "unknown"), Ok(()));
-        assert!(check_about_identity("0.3.2", "v0.3.1", "08a9755").is_err());
-        assert!(check_about_identity("0.3.2", "v0.3.2", "not-a-sha").is_err());
-        assert!(check_about_identity("0.3.2", LOCAL_BUILD_LABEL, "not-a-sha").is_err());
+        assert_eq!(check_about_identity("0.3.3", "v0.3.3", "08a9755"), Ok(()));
+        assert_eq!(check_about_identity("0.3.3", LOCAL_BUILD_LABEL, "08a9755"), Ok(()));
+        assert_eq!(check_about_identity("0.3.3", LOCAL_BUILD_LABEL, "unknown"), Ok(()));
+        assert!(check_about_identity("0.3.3", "v0.3.2", "08a9755").is_err());
+        assert!(check_about_identity("0.3.3", "v0.3.3", "not-a-sha").is_err());
+        assert!(check_about_identity("0.3.3", LOCAL_BUILD_LABEL, "not-a-sha").is_err());
+    }
+
+    #[test]
+    fn every_jarvis_app_crate_has_the_same_version() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let apps_dir = manifest_dir.parent().expect("apps directory");
+        let version = env!("CARGO_PKG_VERSION");
+        for app in ["jarvis-settings", "jarvis-window", "jarvis-host", "jarvis-pill"] {
+            let manifest = apps_dir.join(app).join("Cargo.toml");
+            let text = std::fs::read_to_string(&manifest)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", manifest.display()));
+            let line = text
+                .lines()
+                .find(|line| line.starts_with("version = "))
+                .unwrap_or_else(|| panic!("no package version in {}", manifest.display()));
+            assert_eq!(
+                line.trim(),
+                format!("version = \"{version}\""),
+                "{app} must match jarvis-settings"
+            );
+        }
     }
 
     #[test]

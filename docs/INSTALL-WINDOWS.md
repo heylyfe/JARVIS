@@ -2,7 +2,7 @@
 
 ## Install from the release zip
 
-1. Download `Jarvis-v0.3.2-windows-x64.zip` from the GitHub Releases page.
+1. Download `Jarvis-v0.3.3-windows-x64.zip` from the GitHub Releases page.
 2. Extract it to any folder (a folder with a space in its path is fine).
 3. Open PowerShell in that folder and run:
 
@@ -49,10 +49,11 @@ $J = "$env:LOCALAPPDATA\Jarvis"
 ```
 
 The host opens the default microphone at startup. The included model is
-English; French recognition needs the separate `fr-de.tzf` model with
-`--tinyasr-french-model` (not in the zip). eSpeak NG speaks English and
-French. The workers and TinyASR model are GPL-3.0-or-later; Silero VAD is
-MIT; see `TINYASR-LICENSE`, `ESPEAK-NG-LICENSE`, `SILERO-VAD-LICENSE` and
+English only. French speech works (eSpeak NG speaks French aloud), but French
+listening does not work unless the French pack is added: the zip does not
+include `fr-de.tzf`. Add the pack and pass it with `--tinyasr-french-model` to
+listen in French. The workers and TinyASR model are GPL-3.0-or-later; Silero
+VAD is MIT; see `TINYASR-LICENSE`, `ESPEAK-NG-LICENSE`, `SILERO-VAD-LICENSE` and
 `THIRD_PARTY.md`. If you run `install.ps1` from a source checkout, it does not
 build or copy the voice files; build the workers from
 `jarvis\services\voice-tinyasr` and `jarvis\services\voice-espeak` and see
@@ -89,8 +90,9 @@ for the optional environment variables and what to try.
 - API key and engine logs: next to the settings file.
 - Runtime files in `%APPDATA%\Jarvis`: `voice-timers.json` (timers and
   reminders), `echo-jobs.json` (Echo job cards), optional `desktop-agent.json`,
-  `control-*.json` while the agent runs, and the `echo` folder (history and
-  macros).
+  `control-*.json` while the agent runs, `pill-events.jsonl`, and the `echo`
+  folder (history and macros). `engine.log` and `settings.json.lock` also live
+  there; an empty lock file left behind is stale.
 - Models and downloaded engines: `%LOCALAPPDATA%\Jarvis\models`.
 
 On first start with no `%APPDATA%\Jarvis\settings.json`, the settings screen
@@ -109,8 +111,10 @@ It removes all five programs (`jarvis-settings.exe`, `jarvis-settings-window.exe
 folder (workers and English model), the readme and notices (including the
 voice licences), the Start menu shortcut, `uninstall.ps1`, and the new runtime
 files (`voice-timers.json`, `echo-jobs.json`, `desktop-agent.json`,
-`control-*.json` and the `echo` folder). It keeps your settings and API key in
-`%APPDATA%\Jarvis` and models in `%LOCALAPPDATA%\Jarvis\models`. Remove the
+`control-*.json`, `pill-events.jsonl`, `engine.log`, `settings.json.lock` and
+the `echo` folder). It keeps `settings.json` and `llama-api-key.txt` in
+`%APPDATA%\Jarvis`, and models and engines in `%LOCALAPPDATA%\Jarvis\models`.
+Remove the
 Jarvis Start-up entry with the Start-up switch in Settings before uninstalling,
 or with `reg delete` later.
 
@@ -124,9 +128,12 @@ entry and read-only settings checks, builds both voice workers with the static
 C runtime, downloads the voice models with SHA-256 checks, checks the fetch
 script's failure messages with local fixtures, and verifies the installer in a
 folder with spaces (including the `voice` folder and voice licences, missing or
-corrupt voice files, repeated install, repair and repeated uninstall). The Linux job installs WebKitGTK development files, builds and
-tests the native window helper, and tests the browser fallback line. The
-release workflow builds both zips and checks both GUI subsystems again.
+corrupt voice files, repeated install, repair and repeated uninstall with
+runtime files removed and settings, API key, models and engines kept). The Linux
+job installs WebKitGTK development files, builds and tests the native window
+helper, tests the browser fallback line, and runs the Linux uninstall cleanup
+test. The release workflow builds both zips and checks both GUI subsystems
+again.
 
 Not yet tested by a person on a Windows desktop: the actual WebView2 window,
 tray menu clicks, hiding to the tray, the Start-up entry after sign-in, the

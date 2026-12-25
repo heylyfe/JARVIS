@@ -2,7 +2,7 @@
 
 For the quick install script, desktop entry and removal, see [INSTALL-LINUX.md](INSTALL-LINUX.md).
 
-Jarvis runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), the host in console mode, the voice bridge library and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
+Jarvis v0.3.3 runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), the host in console mode, the voice bridge library and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
 
 ## Install Rust
 
@@ -54,7 +54,15 @@ cargo run --locked                      # prints usage, starts nothing
 cargo run --locked -- mic-test          # scripted audio check, console pill states
 ```
 
-The host reads the same Jarvis settings file. Without `--llama-*` flags it starts llama.cpp with the model and engine saved in Settings. On Linux the default build is console-only: `jarvis-host run --enabled` needs no workers and no audio library. Type Core commands at the prompt (for example `set a timer for 2 minutes`, `game mode on`, `game mode off`); answers print as `Jarvis: ...` and timers, game mode and quiet hours work. A microphone build uses `--features native-audio` and the TinyASR and eSpeak worker paths (`--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad`, `--espeak-worker`). The Windows app shortcuts (Notepad, Snipping Tool, ...) are skipped on Linux.
+The host reads the same Jarvis settings file. Without `--llama-*` flags it attaches to the engine saved in Settings. On Linux the default build is console-only: `jarvis-host run --enabled` needs no workers and no audio library. Type Core commands at the prompt (for example `set a timer for 2 minutes`, `game mode on`, `game mode off`); answers print as `Jarvis: ...` and timers, game mode and quiet hours work. If a command arrives while the engine is still starting or shutting down, the host waits briefly for it; if it is still not ready it prints and shows the plain notice that the engine is starting, never the raw HTTP 503 JSON. A microphone build uses `--features native-audio` and the TinyASR and eSpeak worker paths (`--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad`, `--espeak-worker`). The Windows app shortcuts (Notepad, Snipping Tool, ...) are skipped on Linux.
+
+## Remove
+
+`uninstall.sh` removes the programs, desktop entry, installed notices, stored
+runtime files (timers, Echo job cards, `pill-events.jsonl`, `engine.log`, a
+stale empty `settings.json.lock`, `control-*.json` and `echo/`) and the build
+cache. It keeps `settings.json`, `llama-api-key.txt`, models and downloaded
+engines. Running it twice is safe. See [INSTALL-LINUX.md](INSTALL-LINUX.md).
 
 ## Engines that work on Linux
 

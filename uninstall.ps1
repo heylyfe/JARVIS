@@ -53,7 +53,7 @@ if (Test-Path -LiteralPath $ShortcutPath) {
 }
 
 # Runtime files written by the new features in the Jarvis settings folder.
-foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json')) {
+foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'pill-events.jsonl', 'engine.log', 'settings.json.lock')) {
     $path = Join-Path $SettingsDir $name
     if (Test-Path -LiteralPath $path) {
         Remove-Item -LiteralPath $path -Force

@@ -119,6 +119,10 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Test uninstall.sh cleanup
+        shell: bash
+        run: bash packaging/test-uninstall.sh
+
   windows:
     name: Windows
     runs-on: windows-latest
@@ -366,10 +370,15 @@ jobs:
           $settingsDir = Join-Path $env:APPDATA 'Jarvis'
           New-Item -ItemType Directory -Force -Path (Join-Path $settingsDir 'echo') | Out-Null
           Set-Content -LiteralPath (Join-Path $settingsDir 'settings.json') -Value '{"echo":{"enabled":false}}'
-          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json')) {
+          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'engine.log')) {
             Set-Content -LiteralPath (Join-Path $settingsDir $name) -Value '{}'
           }
+          [IO.File]::WriteAllText((Join-Path $settingsDir 'settings.json.lock'), '')
+          Set-Content -LiteralPath (Join-Path $settingsDir 'llama-api-key.txt') -Value 'secret-key'
           Set-Content -LiteralPath (Join-Path $settingsDir 'echo\history.json') -Value '{}'
+          New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'models\engines\llama.cpp\b1') | Out-Null
+          Set-Content -LiteralPath (Join-Path $installDir 'models\keep.gguf') -Value 'gguf'
+          Set-Content -LiteralPath (Join-Path $installDir 'models\engines\llama.cpp\b1\llama-server.exe') -Value 'engine'
 
           & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $installDir 'uninstall.ps1')
           if ($LASTEXITCODE -ne 0) { throw "uninstall.ps1 failed ($LASTEXITCODE)" }
@@ -385,15 +394,21 @@ jobs:
           if (Test-Path -LiteralPath $installedVoice) { throw 'uninstall.ps1 left the voice folder behind' }
           if (Test-Path -LiteralPath (Join-Path $installDir 'uninstall.ps1')) { throw 'uninstall.ps1 left itself behind' }
           if (Test-Path -LiteralPath $shortcutPath) { throw 'uninstall.ps1 left the shortcut behind' }
-          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json')) {
+          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'engine.log', 'settings.json.lock')) {
             if (Test-Path -LiteralPath (Join-Path $settingsDir $name)) { throw "uninstall.ps1 left $name behind" }
           }
           if (Test-Path -LiteralPath (Join-Path $settingsDir 'echo')) { throw 'uninstall.ps1 left the echo folder behind' }
           if (-not (Test-Path -LiteralPath (Join-Path $settingsDir 'settings.json') -PathType Leaf)) { throw 'uninstall.ps1 removed settings.json' }
+          if (-not (Test-Path -LiteralPath (Join-Path $settingsDir 'llama-api-key.txt') -PathType Leaf)) { throw 'uninstall.ps1 removed llama-api-key.txt' }
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir 'models\keep.gguf') -PathType Leaf)) { throw 'uninstall.ps1 removed models' }
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir 'models\engines\llama.cpp\b1\llama-server.exe') -PathType Leaf)) { throw 'uninstall.ps1 removed the engine' }
 
           # A second uninstall from the release folder is safe and keeps user data.
           $again = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $stage 'uninstall.ps1') 2>&1 | Out-String
           if ($LASTEXITCODE -ne 0) { throw "second uninstall.ps1 run failed ($LASTEXITCODE)`n$again" }
           if ($again -notlike '*Not installed:*') { throw "second uninstall.ps1 run did not say Not installed:`n$again" }
           if (-not (Test-Path -LiteralPath (Join-Path $settingsDir 'settings.json') -PathType Leaf)) { throw 'second uninstall.ps1 removed settings.json' }
+          if (-not (Test-Path -LiteralPath (Join-Path $settingsDir 'llama-api-key.txt') -PathType Leaf)) { throw 'second uninstall.ps1 removed llama-api-key.txt' }
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir 'models\keep.gguf') -PathType Leaf)) { throw 'second uninstall.ps1 removed models' }
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir 'models\engines\llama.cpp\b1\llama-server.exe') -PathType Leaf)) { throw 'second uninstall.ps1 removed the engine' }
           Write-Host "install.ps1 and uninstall.ps1 passed from $stage"

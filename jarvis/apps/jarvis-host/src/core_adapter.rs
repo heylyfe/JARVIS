@@ -17,6 +17,7 @@ use crate::{sound_control, timers, weather};
 use chrono::{DateTime, Local};
 use daily_core::time::{system_now, system_zone};
 use jarvis_core::adapters::LauncherPort;
+use jarvis_core::llama_server::ENGINE_STARTING_MESSAGE;
 use jarvis_core::macros::LocalMacros;
 use jarvis_core::model::{Guest, ModelProvider, ModelSpec};
 use jarvis_core::setups::LocalSetups;
@@ -1185,6 +1186,53 @@ impl CoreAdapter for HostCoreAdapter {
                             gemma::Line::Lost
                                 .text(to_voice_language(fallback_language))
                                 .to_string(),
+                            language,
+                            fallback_language,
+                            transcription.segment_id,
+                            &self.next_request_id,
+                        ));
+                    }
+                    // A command that arrives while the engine is still starting or
+                    // shutting down gets plain words, never raw 503 JSON.
+                    Err(CoreError::ModelUnavailable(reason)) => {
+                        let starting = reason.contains(ENGINE_STARTING_MESSAGE);
+                        let (said, notice, log) = if starting {
+                            match fallback_language {
+                                CoreLanguage::French => (
+                                    "Un instant, le moteur démarre. Réessayez dans un moment."
+                                        .to_string(),
+                                    "Le moteur démarre, réessayez dans un instant".to_string(),
+                                    "the engine is starting; try again in a moment.".to_string(),
+                                ),
+                                _ => (
+                                    "One moment, the engine is starting. Please try again shortly."
+                                        .to_string(),
+                                    "Engine is starting, try again in a moment".to_string(),
+                                    "the engine is starting; try again in a moment.".to_string(),
+                                ),
+                            }
+                        } else {
+                            match fallback_language {
+                                CoreLanguage::French => (
+                                    "JARVIS n'est pas encore prêt. Vérifiez que le moteur est démarré dans les réglages."
+                                        .to_string(),
+                                    "JARVIS n'est pas prêt".to_string(),
+                                    "the language model is not ready; check the engine in Jarvis Settings."
+                                        .to_string(),
+                                ),
+                                _ => (
+                                    "JARVIS isn't ready yet. Check that the engine is running in Jarvis Settings."
+                                        .to_string(),
+                                    "JARVIS isn't ready".to_string(),
+                                    "the language model is not ready; check the engine in Jarvis Settings."
+                                        .to_string(),
+                                ),
+                            }
+                        };
+                        self.set_pill_notice(&notice);
+                        eprintln!("jarvis-host: {log}");
+                        return Ok(speech_response_directive(
+                            said,
                             language,
                             fallback_language,
                             transcription.segment_id,

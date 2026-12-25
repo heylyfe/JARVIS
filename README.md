@@ -17,7 +17,7 @@ Linux `desktop-agent serve` starts from the same settings folder but those
 actions are gated.
 
 Settings → About shows the app **Version**, the **Release** it came from (for
-example `v0.3.2`, or `local build (not from a release)`), the source commit,
+example `v0.3.3`, or `local build (not from a release)`), the source commit,
 and the exact settings file and models folder in use.
 
 ## Install
@@ -51,9 +51,11 @@ $J = "$env:LOCALAPPDATA\Jarvis"
   --espeak-worker "$J\voice\espeak-ng-worker.exe"
 ```
 
-The included TinyASR model is English; French recognition needs the separate
-`fr-de.tzf` model with `--tinyasr-french-model` (not in the zip). The workers
-and TinyASR model are GPL-3.0-or-later; Silero VAD is MIT (see
+French speech works (eSpeak NG speaks French aloud), but French listening does
+not work unless the French pack is added: the included TinyASR model is
+English only. Add the separate `fr-de.tzf` pack and pass it with
+`--tinyasr-french-model` to listen in French (the pack is not in the zip). The
+workers and TinyASR model are GPL-3.0-or-later; Silero VAD is MIT (see
 `THIRD_PARTY.md`, `TINYASR-LICENSE`, `ESPEAK-NG-LICENSE` and
 `SILERO-VAD-LICENSE`). See [docs/TESTING-WINDOWS.md](docs/TESTING-WINDOWS.md)
 for the checklist and [docs/JARVIS-VOICE-WINDOWS.md](docs/JARVIS-VOICE-WINDOWS.md)
@@ -109,6 +111,10 @@ remove the programs while keeping settings and models:
 bash ./uninstall.sh
 ```
 
+`uninstall.sh` also removes runtime files such as timers, Echo job cards,
+`pill-events.jsonl`, `engine.log` and a stale `settings.json.lock`, while
+keeping `settings.json`, `llama-api-key.txt`, models and engines.
+
 ## Voice phrases
 
 These are real phrases handled by `jarvis-host` (say them on Windows with the
@@ -139,7 +145,10 @@ voice host; type them in the Linux console host):
 
   Game mode waits while Echo is working. On unloads the model, stops the
   managed engine and pauses Echo; off starts the engine with saved settings
-  and resumes Echo. If the engine will not start, game mode stays on.
+  and resumes Echo. If the engine will not start, game mode stays on. A command
+  sent while the engine is starting or stopping waits briefly; if it is still
+  not ready, Jarvis says plainly that the engine is starting instead of
+  showing an HTTP 503 error.
 - **Any question** goes to the local model, for example "what is 2 plus 2".
 - **Echo:** turn Echo on in Settings → Echo, pick a main brain and download
   its model, then start `desktop-agent serve`. Long Echo jobs leave a card in

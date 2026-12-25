@@ -1,4 +1,4 @@
-Jarvis v0.3.2 for Windows (64-bit)
+Jarvis v0.3.3 for Windows (64-bit)
 
 Two commands, in PowerShell in this folder:
 
@@ -79,10 +79,12 @@ Start the host from PowerShell:
     --tinyasr-vad "$J\voice\silero_vad.onnx" `
     --espeak-worker "$J\voice\espeak-ng-worker.exe"
 
-The included model is English. French speech recognition needs the separate
-fr-de.tzf model passed with --tinyasr-french-model PATH; it is not in this
-zip. eSpeak NG speaks English and French. The workers and the TinyASR model
-are separate GPL-3.0-or-later programs and model; Silero VAD is MIT; see
+French speech works: eSpeak NG reads answers aloud in French. French listening
+does not work unless the French pack is added: the included model is English
+only, and fr-de.tzf is not in this zip. Add the pack and pass it with
+--tinyasr-french-model PATH to listen in French. English listening works with
+the included model. The workers and the TinyASR model are separate
+GPL-3.0-or-later programs and model; Silero VAD is MIT; see
 TINYASR-LICENSE, ESPEAK-NG-LICENSE, SILERO-VAD-LICENSE and THIRD_PARTY.md.
 The host opens the default microphone when it starts. Type phrases at the
 host console and press Enter to try commands without speaking; q then Enter
@@ -114,7 +116,9 @@ Real voice phrases to try with jarvis-host:
     "game mode off"       (also "turn game mode off", "stop game mode")
     Game mode waits/refuses while Echo is working. On stops the managed
     engine and pauses Echo; off starts the engine with saved settings and
-    resumes Echo. If the engine will not start, game mode stays on.
+    resumes Echo. If the engine will not start, game mode stays on. A command
+    sent while the engine is starting or stopping waits briefly; if it is still
+    not ready, the host says plainly that the engine is starting.
   Echo panic key:
     Ctrl+Alt+Shift+E
 
@@ -135,8 +139,9 @@ Settings are kept in %APPDATA%\Jarvis; models and engines are kept in
 
 To remove the programs, Start menu shortcut, notices, the voice folder
 (voice\ with the workers and English model) and runtime files
-(voice-timers.json, echo-jobs.json, desktop-agent.json, control-*.json and
-the echo folder; settings.json, your API key and models stay):
+(voice-timers.json, echo-jobs.json, desktop-agent.json, control-*.json,
+pill-events.jsonl, engine.log, settings.json.lock and the echo folder;
+settings.json, llama-api-key.txt, models and engines stay):
   powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Jarvis\uninstall.ps1"
 
 No extra DLLs are needed: the programs and voice workers use the static C
