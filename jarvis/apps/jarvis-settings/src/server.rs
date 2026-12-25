@@ -2985,16 +2985,6 @@ mod tests {
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["engine_settings"]["profile"], profile.display().to_string());
         assert_eq!(value["engine_settings"]["engine"], "mock");
-        // Clearing both explicitly still works.
-        let (status, value) = call(
-            &server.base,
-            "POST",
-            "/api/engines/strata/settings",
-            Some(json!({"port": 18080, "profile": "", "engine": ""})),
-        );
-        assert_eq!(status, 200, "{value}");
-        assert!(value["engine_settings"]["profile"].is_null());
-        assert!(value["engine_settings"]["engine"].is_null());
         let (status, error) = call(
             &server.base,
             "POST",
@@ -3051,6 +3041,16 @@ mod tests {
             .iter()
             .any(|line| line.as_str().unwrap().contains("Engine stopped")));
         assert!(server.state.paths.engine_log_for("strata").is_file());
+        // Clearing both fields explicitly still works after the start check.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engines/strata/settings",
+            Some(json!({"port": 18080, "profile": "", "engine": ""})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert!(value["engine_settings"]["profile"].is_null());
+        assert!(value["engine_settings"]["engine"].is_null());
 
         let (status, value) = call(&server.base, "POST", "/api/engines/magnitude/start", None);
         assert_eq!(status, 200, "{value}");
