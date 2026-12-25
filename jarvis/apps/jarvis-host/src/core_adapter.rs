@@ -8,6 +8,7 @@ use crate::media_control;
 use crate::model_keeper::ModelKeeper;
 use crate::notes::{parse_note_command, NoteVault};
 use crate::pc_control::{self, sorry};
+use crate::game_mode;
 use crate::gpu_answer;
 use crate::quick_answers;
 use crate::settings_bridge::{MonitorSource, SettingsMonitor};
@@ -54,8 +55,13 @@ pub struct HostCoreAdapter {
     desktop: Option<DesktopContext>,
     /// Voice timers saved beside Jarvis's settings file, when configured.
     timers: Mutex<Option<VoiceTimers>>,
-    /// Reads the Monitor snapshot from the local settings server.
+    /// Reads the Monitor snapshot and controls the managed engine through the
+    /// local settings server.
     monitor: Arc<dyn MonitorSource>,
+    /// True from "game mode on" until "game mode off".
+    game_mode: AtomicBool,
+    /// Short words for the pill, shown by the host loop after the answer.
+    pill_notice: Mutex<Option<String>>,
     /// False while a game, a full-screen app or the lock screen is in front.
     screen_free: AtomicBool,
     /// Echo works, so a spoken "stop" ends it, also without the talk key.
@@ -168,6 +174,8 @@ impl HostCoreAdapter {
             desktop: None,
             timers: Mutex::new(None),
             monitor: Arc::new(SettingsMonitor),
+            game_mode: AtomicBool::new(false),
+            pill_notice: Mutex::new(None),
             screen_free: AtomicBool::new(false),
             stoppable: AtomicBool::new(false),
             screen_watcher: None,
@@ -223,6 +231,99 @@ impl HostCoreAdapter {
     /// Replaces the Monitor reader, for tests.
     pub fn use_monitor_source(&mut self, monitor: Arc<dyn MonitorSource>) {
         self.monitor = monitor;
+    }
+
+    /// True while game mode keeps the model unloaded.
+    pub fn game_mode(&self) -> bool {
+        self.game_mode.load(Ordering::Acquire)
+    }
+
+    /// The pill notice left by the last answer, if any.
+    pub fn take_pill_notice(&self) -> Option<String> {
+        self.pill_notice.lock().ok().and_then(|mut notice| notice.take())
+    }
+
+    fn set_pill_notice(&self, text: &str) {
+        if let Ok(mut notice) = self.pill_notice.lock() {
+            *notice = Some(text.to_string());
+        }
+    }
+
+    fn set_game_mode(&self, on: bool) {
+        self.game_mode.store(on, Ordering::Release);
+        self.rest_model(on);
+    }
+
+    fn echo_job_running(&self) -> Result<bool, String> {
+        let local_open = match self.look_at_desktop_task() {
+            Ok(Some(task)) => task.is_open(),
+            Ok(None) => false,
+            Err(error) if error.to_string().contains("not running") => false,
+            Err(error) => return Err(error.to_string()),
+        };
+        if local_open {
+            return Ok(true);
+        }
+        let Some(context) = self.desktop.as_ref() else {
+            return Ok(false);
+        };
+        match context.port.active_task() {
+            Ok(running) => Ok(running),
+            Err(error) if error.to_string().contains("not running") => Ok(false),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn game_mode_answer(&self, intent: game_mode::Intent) -> String {
+        match intent {
+            game_mode::Intent::On => {
+                let running = match self.echo_job_running() {
+                    Ok(running) => running,
+                    Err(error) => {
+                        self.set_pill_notice("Game mode not on: Echo could not be checked");
+                        return format!(
+                            "I could not check whether Echo is working: {error} Game mode is not on."
+                        );
+                    }
+                };
+                if running {
+                    self.set_pill_notice("Game mode waits: Echo is still working");
+                    return "Echo is still working on a job. I will not unload the model while it runs. Wait for it to finish or stop it first.".to_string();
+                }
+                if let Err(error) = self.monitor.engine_stop() {
+                    self.set_pill_notice("Game mode not on: engine did not stop");
+                    return format!("I could not stop the engine: {error} Game mode is not on.");
+                }
+                let echo_paused = self.freeze_echo().unwrap_or(false);
+                self.set_game_mode(true);
+                if echo_paused {
+                    self.set_pill_notice("Game mode on: model unloaded, engine stopped, Echo paused");
+                    "Game mode on. The model is unloaded, the engine is stopped, and Echo is paused.".to_string()
+                } else {
+                    self.set_pill_notice("Game mode on: model unloaded, engine stopped, Echo not running");
+                    "Game mode on. The model is unloaded and the engine is stopped. Echo was not running, so it is not paused.".to_string()
+                }
+            }
+            game_mode::Intent::Off => {
+                if let Err(error) = self.monitor.engine_start() {
+                    if self.game_mode() {
+                        self.set_pill_notice("Game mode stays on: engine did not start");
+                    }
+                    return format!(
+                        "I could not start the engine: {error} Game mode is still on."
+                    );
+                }
+                self.set_game_mode(false);
+                let echo_resumed = self.resume_echo().unwrap_or(false);
+                if echo_resumed {
+                    self.set_pill_notice("Game mode off: engine starting, Echo resumed");
+                    "Game mode off. The engine is starting with your saved settings, and Echo can go on.".to_string()
+                } else {
+                    self.set_pill_notice("Game mode off: engine starting");
+                    "Game mode off. The engine is starting with your saved settings.".to_string()
+                }
+            }
+        }
     }
 
     /// Files beside the Jarvis settings file: voice timers live in the same
@@ -471,6 +572,9 @@ impl HostCoreAdapter {
 
     /// What JARVIS can say or do itself, without the language model.
     fn quick_answer(&self, text: &str, heard: CoreLanguage) -> Option<(String, Language)> {
+        if let Some(intent) = game_mode::parse(text) {
+            return Some((self.game_mode_answer(intent), Language::English));
+        }
         if gpu_answer::is_question(text) {
             return Some((
                 gpu_answer::answer(self.monitor.monitor().as_ref()),

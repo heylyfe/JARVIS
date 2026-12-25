@@ -1,7 +1,7 @@
 use jarvis_core::{CancelToken, CoreError, Result as CoreResult};
 use jarvis_host::{
     run_host, DesktopAgentPort, DesktopTask, FixedActivity, HostControl, HostCoreAdapter,
-    HostRenderer, NoopHotkey, VoiceHost,
+    HostRenderer, MonitorSource, NoopHotkey, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame, PillState};
 use lyfe_voice::asr::MockAsrProvider;
@@ -103,8 +103,52 @@ impl DesktopAgentPort for FakePort {
         Ok(true)
     }
 
+    fn resume(&self) -> CoreResult<bool> {
+        self.state.lock().unwrap().calls.push("resume".into());
+        Ok(true)
+    }
+
+    fn active_task(&self) -> CoreResult<bool> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .status
+            .as_ref()
+            .is_some_and(|task| task.state == "running" || task.state == "paused"))
+    }
+
     fn is_synthetic(&self) -> bool {
         true
+    }
+}
+
+#[derive(Default)]
+struct FakeBridge {
+    engine_calls: Mutex<Vec<String>>,
+    fail_stop: Mutex<Option<String>>,
+    fail_start: Mutex<Option<String>>,
+}
+
+impl MonitorSource for FakeBridge {
+    fn monitor(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    fn engine_stop(&self) -> Result<(), String> {
+        self.engine_calls.lock().unwrap().push("stop".into());
+        match self.fail_stop.lock().unwrap().clone() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn engine_start(&self) -> Result<(), String> {
+        self.engine_calls.lock().unwrap().push("start".into());
+        match self.fail_start.lock().unwrap().clone() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -442,4 +486,66 @@ fn panic_key_freezes_echo_and_says_what_it_does_not_do() {
         notices.iter().any(|notice| notice == expected),
         "panic stop notice is shown: {notices:?}"
     );
+}
+
+#[test]
+fn game_mode_waits_for_echo_then_stops_engine_unloads_and_pauses() {
+    let port = Arc::new(FakePort::default());
+    let bridge = Arc::new(FakeBridge::default());
+    let mut core = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    core.use_monitor_source(bridge.clone());
+    start_confirmed_task(&core);
+
+    let refused = handle(&core, 10, "game mode on");
+    assert!(refused.contains("still working"), "{refused}");
+    assert!(!core.game_mode());
+    assert!(bridge.engine_calls.lock().unwrap().is_empty());
+    assert!(!port.calls().iter().any(|call| call == "freeze"));
+    assert!(!port.calls().iter().any(|call| call == "stop"));
+
+    port.finish();
+    let answer = handle(&core, 11, "Jarvis, game mode on please");
+    assert!(answer.contains("Game mode on"), "{answer}");
+    assert!(answer.contains("unloaded"), "{answer}");
+    assert!(answer.contains("engine is stopped"), "{answer}");
+    assert!(answer.contains("Echo is paused"), "{answer}");
+    assert!(core.game_mode());
+    assert_eq!(*bridge.engine_calls.lock().unwrap(), vec!["stop"]);
+    assert!(port.calls().iter().any(|call| call == "freeze"));
+    let notice = core.take_pill_notice().expect("game mode pill notice");
+    assert!(notice.contains("Game mode on"), "{notice}");
+    assert!(notice.contains("engine stopped"), "{notice}");
+    assert!(notice.contains("Echo paused"), "{notice}");
+
+    let off = handle(&core, 12, "game mode off");
+    assert!(off.contains("Game mode off"), "{off}");
+    assert!(off.contains("saved settings"), "{off}");
+    assert!(!core.game_mode());
+    assert_eq!(*bridge.engine_calls.lock().unwrap(), vec!["stop", "start"]);
+    assert!(port.calls().iter().any(|call| call == "resume"));
+    let notice = core.take_pill_notice().expect("game mode off pill notice");
+    assert!(notice.contains("Game mode off"), "{notice}");
+    assert!(notice.contains("engine starting"), "{notice}");
+}
+
+#[test]
+fn game_mode_reports_engine_errors_and_stays_on_when_start_fails() {
+    let port = Arc::new(FakePort::default());
+    let bridge = Arc::new(FakeBridge::default());
+    *bridge.fail_stop.lock().unwrap() = Some("The settings server is not answering.".into());
+    let mut core = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    core.use_monitor_source(bridge.clone());
+    let answer = handle(&core, 1, "game mode on");
+    assert!(answer.contains("could not stop the engine"), "{answer}");
+    assert!(!core.game_mode());
+    assert!(!port.calls().iter().any(|call| call == "freeze"));
+
+    *bridge.fail_stop.lock().unwrap() = None;
+    let on = handle(&core, 2, "game mode on");
+    assert!(on.contains("Game mode on"), "{on}");
+    *bridge.fail_start.lock().unwrap() = Some("No model file was found.".into());
+    let off = handle(&core, 3, "game mode off");
+    assert!(off.contains("could not start the engine"), "{off}");
+    assert!(off.contains("still on"), "{off}");
+    assert!(core.game_mode(), "failed start leaves game mode on");
 }

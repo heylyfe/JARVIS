@@ -4,6 +4,7 @@ mod core_adapter;
 mod desktop_agent;
 mod early_speech;
 mod engine_updates;
+mod game_mode;
 mod gemma;
 mod gpu_answer;
 mod host;

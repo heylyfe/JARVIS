@@ -349,7 +349,7 @@ where
         model.set_presence(presence_state, activity_state);
         let screen_free =
             presence_state == SystemPresence::Available && activity_state != PolicyState::Gaming;
-        core.rest_model(activity_state != PolicyState::Normal);
+        core.rest_model(activity_state != PolicyState::Normal || core.game_mode());
         let now_ms = current_time_ms();
         let timer_alert_quiet = watch
             .as_ref()
@@ -470,6 +470,13 @@ where
                         pending_notice = Some(text);
                     }
                 }
+                if let Some(text) = core.take_pill_notice() {
+                    if matches!(model.state(), PillState::Done | PillState::Hidden) {
+                        let _ = model.apply(PillInput::Notice { text }, now);
+                    } else {
+                        pending_notice = Some(text);
+                    }
+                }
             }
         }
         let countdown = core.timer_countdown(now_ms);
@@ -510,6 +517,13 @@ where
                 );
                 if playback_finished {
                     if let Some(text) = pending_notice.take() {
+                        if matches!(model.state(), PillState::Done | PillState::Hidden) {
+                            let _ = model.apply(PillInput::Notice { text }, now);
+                        } else {
+                            pending_notice = Some(text);
+                        }
+                    }
+                    if let Some(text) = core.take_pill_notice() {
                         if matches!(model.state(), PillState::Done | PillState::Hidden) {
                             let _ = model.apply(PillInput::Notice { text }, now);
                         } else {

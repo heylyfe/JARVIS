@@ -101,6 +101,22 @@ impl ControlClient {
         self.call(json!({"op": "stop"}))
     }
 
+    /// True when Echo has a task that is running or waiting for the person.
+    pub fn active_task(&self) -> Result<bool, String> {
+        let value = self.call_with_timeout(
+            json!({"op": "tasks"}),
+            self.timeout.min(Duration::from_secs(1)),
+        )?;
+        Ok(value.as_array().is_some_and(|tasks| {
+            tasks.iter().any(|task| {
+                matches!(
+                    task.get("state").and_then(Value::as_str),
+                    Some("running" | "paused")
+                )
+            })
+        }))
+    }
+
     /// Stops every mouse and keyboard action at once.
     pub fn freeze(&self) -> Result<Value, String> {
         self.call(json!({"op": "freeze"}))

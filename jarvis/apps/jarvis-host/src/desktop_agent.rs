@@ -138,6 +138,11 @@ pub trait DesktopAgentPort: Send + Sync {
         Ok(false)
     }
 
+    /// True when Echo has a task that is running or waiting for the person.
+    fn active_task(&self) -> Result<bool> {
+        Ok(false)
+    }
+
     fn is_synthetic(&self) -> bool {
         false
     }
@@ -187,6 +192,10 @@ impl DesktopAgentPort for ControlClient {
 
     fn resume(&self) -> Result<bool> {
         self.resume().map(|_| true).map_err(agent_error)
+    }
+
+    fn active_task(&self) -> Result<bool> {
+        self.active_task().map_err(agent_error)
     }
 }
 
