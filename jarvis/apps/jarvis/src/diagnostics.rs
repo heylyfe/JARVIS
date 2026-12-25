@@ -481,7 +481,7 @@ fn platform_top_gpu_process() -> Option<GpuProcess> {
     impl Drop for Query {
         fn drop(&mut self) {
             // SAFETY: opened below and closed once.
-            unsafe { PdhCloseQuery(self.0) }
+            let _ = unsafe { PdhCloseQuery(self.0) };
         }
     }
 
