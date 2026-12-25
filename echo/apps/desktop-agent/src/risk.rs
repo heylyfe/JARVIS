@@ -209,6 +209,35 @@ fn is_return(command: &freefall_gate::Command) -> bool {
     }
 }
 
+/// Echo 1.0.5 stops asking before a Ctrl+Alt+... shortcut whose Ctrl key
+/// matches a close or send chord. Our gate keeps its earlier ask here so
+/// upgrading does not quietly make Echo act without a question.
+pub(crate) fn keep_ctrl_alt_ask(
+    command: &Command,
+    rules: &Rules,
+    ruled: Option<Verdict>,
+) -> Option<Verdict> {
+    if ruled.is_some() {
+        return ruled;
+    }
+    let gate = crate::gate_command(command);
+    let keys = rules.keys_down(&gate, &[]);
+    if let Some(reason) = rules.closes(&gate, &[]) {
+        return Some(Verdict {
+            action: Action::Confirm,
+            reason,
+        });
+    }
+    if keys.contains("control") && keys.contains("option") && keys.contains("return") {
+        let combo = keys.iter().map(String::as_str).collect::<Vec<_>>().join("+");
+        return Some(Verdict {
+            action: Action::Confirm,
+            reason: format!("sends: {combo}"),
+        });
+    }
+    None
+}
+
 /// What this task wrote in one field.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Typed {
@@ -267,7 +296,7 @@ impl LineGate {
     /// "confirm" or "deny" with the reason, or None to leave the line alone.
     pub(crate) fn check(&self, command: &Command, table: Option<&ElementTable>) -> Option<Verdict> {
         let gate = crate::gate_command(command);
-        let ruled = self.rules.rule_check(&gate, &[]);
+        let ruled = keep_ctrl_alt_ask(command, &self.rules, self.rules.rule_check(&gate, &[]));
         if ruled.as_ref().is_some_and(|v| v.action == Action::Deny) {
             return ruled;
         }

@@ -1135,6 +1135,42 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_alt_shortcuts_still_ask_like_before() {
+        for (line, expected) in [
+            ("press ctrl+alt+w", "confirm"),
+            ("press ctrl+alt+q", "confirm"),
+            ("press ctrl+alt+return", "confirm"),
+            ("press ctrl+alt+t", "allow"),
+        ] {
+            assert_eq!(verdict("", line), expected, "LineGate: {line}");
+            let checked = check_lines_with_context(line, None);
+            assert_eq!(checked.len(), 1, "{line}");
+            assert_eq!(checked[0].verdict, expected, "check_lines: {line}");
+        }
+        // Held modifiers through separate lines are the same chord.
+        let Some(Parsed::Command(hold)) = parse_line("hold ctrl", None, None, 0, None, true)
+        else {
+            panic!("hold ctrl is not a command");
+        };
+        let mut gate = LineGate::for_task("", None);
+        assert!(gate.check(&hold, None).is_none());
+        gate.note_ran(&hold, None);
+        let Some(Parsed::Command(hold)) = parse_line("hold alt", None, None, 0, None, true)
+        else {
+            panic!("hold alt is not a command");
+        };
+        assert!(gate.check(&hold, None).is_none());
+        gate.note_ran(&hold, None);
+        let Some(Parsed::Command(press)) = parse_line("press w", None, None, 0, None, true)
+        else {
+            panic!("press w is not a command");
+        };
+        let checked = gate.check(&press, None).expect("ctrl+alt+w still asks");
+        assert_eq!(checked.action, Action::Confirm);
+        assert_eq!(checked.reason, "quits or closes: control+option+w");
+    }
+
+    #[test]
     fn polite_words_and_punctuation_do_not_matter() {
         for text in [
             "Copy that.",

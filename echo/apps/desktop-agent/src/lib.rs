@@ -302,7 +302,8 @@ pub(crate) fn check_parsed(parsed: Parsed, rules: &Rules) -> Option<Checked> {
             reason: r.reason,
         }),
         Parsed::Command(c) => {
-            let (verdict, reason) = match rules.rule_check(&gate_command(&c), &[]) {
+            let ruled = rules.rule_check(&gate_command(&c), &[]);
+            let (verdict, reason) = match crate::risk::keep_ctrl_alt_ask(&c, rules, ruled) {
                 Some(v) => (v.action, v.reason),
                 None => (Action::Allow, String::new()),
             };
