@@ -68,10 +68,19 @@ impl JarvisBackend {
     fn derived(&self, key: &str) -> Option<SettingValue> {
         let engine_url = || format!("http://127.0.0.1:{}", self.settings.engine.port);
         match key {
-            "echo.model" => crate::catalog::model(&self.settings.main_brain)
-                .map(|model| SettingValue::String(model.name.to_string())),
-            "echo.big_model" => crate::catalog::model(&self.settings.bigger_brain)
-                .map(|model| SettingValue::String(model.name.to_string())),
+            "echo.enabled" => Some(SettingValue::Bool(self.settings.echo.enabled)),
+            // An empty or unknown brain always reads as an empty model, never
+            // as an old LyfeOS value left in legacy_lyfeos.
+            "echo.model" => Some(SettingValue::String(
+                crate::catalog::model(&self.settings.main_brain)
+                    .map(|model| model.name.to_string())
+                    .unwrap_or_default(),
+            )),
+            "echo.big_model" => Some(SettingValue::String(
+                crate::catalog::model(&self.settings.bigger_brain)
+                    .map(|model| model.name.to_string())
+                    .unwrap_or_default(),
+            )),
             "echo.engine" => Some(SettingValue::String(
                 self.legacy_string("echo.engine")
                     .filter(|value| !value.trim().is_empty())
@@ -245,6 +254,39 @@ mod tests {
         assert!(backend
             .hotkey_strings()
             .contains(&("clipboard.hotkey".to_string(), "Ctrl+Alt+V".to_string())));
+    }
+
+    #[test]
+    fn echo_is_off_by_default_and_an_empty_brain_never_falls_back_to_lyfeos() {
+        let (mut backend, _dir) = temp_backend(serde_json::json!({
+            "echo.model": "old model",
+            "echo.engine_url": "http://127.0.0.1:9999"
+        }));
+        assert_eq!(backend.read("echo.enabled").unwrap(), Some(SettingValue::Bool(false)));
+        let mut settings = backend.settings().clone();
+        settings.main_brain = String::new();
+        settings.bigger_brain = "not-a-model".to_string();
+        let (mut backend, _dir) = temp_backend_from(settings);
+        assert_eq!(
+            backend.read(ECHO_MODEL).unwrap(),
+            Some(SettingValue::String(String::new()))
+        );
+        assert_eq!(
+            backend.read(ECHO_BIG_MODEL).unwrap(),
+            Some(SettingValue::String(String::new()))
+        );
+    }
+
+    fn temp_backend_from(settings: JarvisSettings) -> (JarvisBackend, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::custom(
+            dir.path().join("Jarvis/settings.json"),
+            dir.path().join("Jarvis/models"),
+            None,
+        );
+        let backend = JarvisBackend::from_settings(settings, paths);
+        backend.save().unwrap();
+        (backend, dir)
     }
 
     #[test]

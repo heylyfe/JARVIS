@@ -31,6 +31,21 @@
     loading: false
   };
 
+  const setup = {
+    open: false,
+    step: 'picker', // picker | progress | done
+    selected: null,
+    started: false,
+    finished: false,
+    failed: false,
+    model: null,
+    engineInstalled: false,
+    modelReady: false,
+    runId: 0,
+    running: false
+  };
+  let echoSaving = false;
+
   async function api(path, options) {
     const opts = options || {};
     const init = { method: opts.method || 'GET', headers: {} };
@@ -105,6 +120,8 @@
   function render() {
     if (!S) return;
     renderMeta();
+    renderEcho();
+    setupOnState();
     renderBrain();
     renderEngines();
     populateOtherSettings();
@@ -635,6 +652,7 @@
       const needed = Number(dl.size_bytes) + reserve;
       const enough = free >= needed;
       const found = model.detected;
+      const importedOutside = !!(found && found.in_models_folder === false);
       const active = job && (job.phase === 'downloading' || job.phase === 'verifying' || job.phase === 'extracting' || job.phase === 'cancelling');
       const selected = model.selected === 'main' ? 'Main brain' : (model.selected === 'bigger' ? 'Bigger brain' : '');
       const selectedPill = selected
@@ -670,6 +688,8 @@
         if (job.phase !== 'cancelling') {
           button += ' <button type="button" class="btn ghost" data-action="model-download-cancel" data-model="' + esc(model.id) + '">Cancel</button>';
         }
+      } else if (importedOutside) {
+        button = '<button type="button" class="btn secondary" disabled>Already in the list</button><span class="hint">Imported from <code>' + esc(found.path) + '</code>. Forget it in the Model checker first to download a copy into the models folder.</span>';
       } else if (!enough) {
         button = '<button type="button" class="btn primary" disabled>Download</button>';
       } else {
@@ -694,6 +714,383 @@
       );
     }).join('');
     if (changed('model-downloads', html)) $('model-downloads').innerHTML = html;
+  }
+
+  /* ---------- Echo switch ---------- */
+
+  function renderEcho() {
+    if (!S.echo) return;
+    const checkbox = $('echo-enabled');
+    if (document.activeElement !== checkbox || !echoSaving) checkbox.checked = !!S.echo.enabled;
+    const pill = $('echo-pill');
+    pill.textContent = S.echo.enabled ? 'On' : 'Off';
+    pill.className = 'pill' + (S.echo.enabled ? ' accent' : '');
+    const main = modelById(S.brains.main);
+    const bigger = modelById(S.brains.bigger);
+    const ready = !!(main && main.detected);
+    $('echo-note').textContent = S.echo.enabled
+      ? (ready
+          ? 'Echo is on. The desktop agent uses the main brain below with the llama.cpp engine on the saved port.'
+          : 'Echo is on, but the main brain file is missing now. Download it again or turn Echo off.')
+      : 'Echo is off. The desktop agent will not use the Jarvis brain until you turn this switch on.';
+    const mainText = main ? (main.name + (ready ? '' : ' (model file not in the list yet)')) : 'none picked';
+    const biggerText = bigger ? (bigger.name + (bigger.detected ? '' : ' (model file not in the list yet)')) : 'none';
+    $('echo-uses').textContent = 'Main brain: ' + mainText + ' · bigger brain: ' + biggerText + ' · engine: llama.cpp at ' + S.echo.engine_url + '.';
+  }
+
+  async function onEchoToggle() {
+    const checkbox = $('echo-enabled');
+    const wanted = checkbox.checked;
+    checkbox.disabled = true;
+    echoSaving = true;
+    try {
+      const result = await api('/api/echo/settings', { method: 'POST', body: { enabled: wanted } });
+      note(result.message || (wanted ? 'Echo is on.' : 'Echo is off.'));
+    } catch (error) {
+      checkbox.checked = !wanted;
+      note(error.message, 'error');
+    } finally {
+      echoSaving = false;
+      checkbox.disabled = false;
+    }
+    await refresh(true);
+  }
+
+  /* ---------- first-run setup ---------- */
+
+  function setupDialogOpen() {
+    const dlg = $('setup-dialog');
+    if (!dlg.open) dlg.showModal();
+    setup.open = true;
+  }
+
+  function closeSetupDialog() {
+    const dlg = $('setup-dialog');
+    if (dlg.open) dlg.close();
+    setup.open = false;
+  }
+
+  function setupOnState() {
+    if (!S || !S.setup) return;
+    if (setup.open && !setup.started && !setup.finished && !S.setup.needed) {
+      // Another window started, skipped or finished setup first.
+      setup.finished = true;
+      closeSetupDialog();
+      note('Setup was already started or finished in another window.');
+      return;
+    }
+    if (!setup.open && S.setup.needed && !setup.finished) openSetupPicker();
+  }
+
+  function recommendedModels() {
+    return (S.models || []).filter((model) => String(model.tag || '').indexOf('Recommended') === 0);
+  }
+
+  function openSetupPicker() {
+    setup.step = 'picker';
+    setup.started = false;
+    setup.finished = false;
+    setup.failed = false;
+    setup.model = null;
+    setup.running = false;
+    setup.runId += 1;
+    const recommended = recommendedModels();
+    setup.selected = recommended.some((model) => model.id === S.brains.main)
+      ? S.brains.main
+      : (recommended[0] ? recommended[0].id : 'lfm3-1.7b');
+    $('setup-title').textContent = 'Welcome to Jarvis';
+    $('setup-subtitle').textContent = 'First run: pick a brain. Jarvis saves your choices in its own settings file.';
+    $('setup-picker').hidden = false;
+    $('setup-progress').hidden = true;
+    $('setup-done').hidden = true;
+    $('setup-error').hidden = true;
+    $('setup-job-error').hidden = true;
+    $('setup-start-error').hidden = true;
+    $('setup-running-note').hidden = true;
+    $('setup-skip').hidden = false;
+    $('setup-cancel').hidden = true;
+    $('setup-close').hidden = true;
+    const next = $('setup-next');
+    next.hidden = false;
+    next.disabled = false;
+    next.textContent = 'Continue';
+    renderSetupModels();
+    setupDialogOpen();
+  }
+
+  function renderSetupModels() {
+    const recommended = recommendedModels();
+    const html = recommended.map((model) => {
+      const checked = model.id === setup.selected ? ' checked' : '';
+      const selected = model.id === setup.selected ? ' selected' : '';
+      const tagClass = model.slot === 'bigger' ? 'lilac' : 'accent';
+      return (
+        '<label class="setup-model-card' + selected + '" data-setup-model="' + esc(model.id) + '">' +
+          '<input type="radio" name="setup-brain" value="' + esc(model.id) + '"' + checked + '>' +
+          '<div class="grow">' +
+            '<div class="model-title"><h3>' + esc(model.name) + '</h3>' + (model.tag ? '<span class="pill ' + tagClass + '">' + esc(model.tag) + '</span>' : '') + '</div>' +
+            '<p class="model-summary">' + esc(model.summary) + '</p>' +
+            '<div class="chips">' +
+              '<span class="chip">Size ' + esc(model.size_text) + '</span>' +
+              '<span class="chip">RAM ~' + gb(model.ram_gb) + ' GB</span>' +
+              '<span class="chip">VRAM ~' + gb(model.vram_gb) + ' GB</span>' +
+              '<span class="chip">' + esc(model.maker) + '</span>' +
+            '</div>' +
+            (model.detected ? '<p class="detected found">Already in the list: ' + esc(model.detected.name) + '</p>' : '') +
+          '</div>' +
+        '</label>'
+      );
+    }).join('');
+    $('setup-models').innerHTML = html;
+  }
+
+  function setupShowStep(step) {
+    setup.step = step;
+    $('setup-picker').hidden = step !== 'picker';
+    $('setup-progress').hidden = step !== 'progress';
+    $('setup-done').hidden = step !== 'done';
+    $('setup-skip').hidden = step !== 'picker';
+    $('setup-cancel').hidden = step !== 'progress';
+    $('setup-close').hidden = step !== 'done';
+    $('setup-next').hidden = step === 'progress' && !setup.failed;
+  }
+
+  function setSetupRow(which, state, label, note, percent) {
+    $('setup-' + which + '-pill').textContent = label;
+    $('setup-' + which + '-pill').className = 'pill' + (state === 'done' ? ' ok' : (state === 'error' ? ' danger' : (state === 'busy' ? ' accent' : '')));
+    $('setup-' + which + '-note').textContent = note || '';
+    $('setup-' + which + '-bar').style.width = Math.max(0, Math.min(100, Number(percent) || 0)).toFixed(1) + '%';
+  }
+
+  async function setupNext() {
+    if (setup.step === 'picker') {
+      const chosen = document.querySelector('input[name="setup-brain"]:checked');
+      const modelId = chosen ? chosen.value : setup.selected;
+      if (!modelId) { $('setup-error').textContent = 'Pick a brain first.'; $('setup-error').hidden = false; return; }
+      const next = $('setup-next');
+      next.disabled = true;
+      next.textContent = 'Starting…';
+      $('setup-error').hidden = true;
+      try {
+        const data = await api('/api/setup/start', { method: 'POST', body: { model: modelId } });
+        setup.started = true;
+        setup.model = data.model;
+        setup.engineInstalled = !!data.engine_installed;
+        setup.modelReady = !!data.model_ready;
+        setup.runId += 1;
+        $('setup-title').textContent = 'Setting up ' + data.model.name;
+        $('setup-subtitle').textContent = 'Jarvis saves the brain choice now, then gets the engine and model ready.';
+        $('setup-progress-note').textContent = 'This downloads only what is missing. You can cancel at any time; your brain choice stays saved.';
+        $('setup-job-error').hidden = true;
+        setSetupRow('engine', 'waiting', 'Waiting', 'Checking the engine…', 0);
+        setSetupRow('model', 'waiting', 'Waiting', 'Checking the model…', 0);
+        setup.failed = false;
+        setupShowStep('progress');
+        await refresh(true);
+        await beginSetupDownloads(setup.runId);
+      } catch (error) {
+        if (String(error.message || '').indexOf('already started') >= 0) {
+          setup.finished = true;
+          closeSetupDialog();
+          note(error.message, 'error');
+          await refresh(true);
+        } else {
+          $('setup-error').textContent = error.message;
+          $('setup-error').hidden = false;
+          next.disabled = false;
+          next.textContent = 'Continue';
+        }
+      }
+    } else if (setup.step === 'progress' && setup.failed) {
+      setup.failed = false;
+      setup.runId += 1;
+      $('setup-job-error').hidden = true;
+      setupShowStep('progress');
+      await beginSetupDownloads(setup.runId);
+    } else if (setup.step === 'done' && !setup.running) {
+      await startJarvisFromSetup();
+    }
+  }
+
+  function setupCancelled(runId) {
+    return runId !== setup.runId || setup.finished || !setup.open;
+  }
+
+  async function waitSetupJob(runId, which, match, label) {
+    const deadline = Date.now() + 2 * 60 * 60 * 1000;
+    while (Date.now() < deadline) {
+      if (setupCancelled(runId)) throw new Error('cancelled');
+      let data;
+      try { data = await api('/api/downloads'); } catch (_) { await new Promise((r) => setTimeout(r, 600)); continue; }
+      const job = ((data && data.jobs) || []).find(match);
+      if (job) {
+        if (job.phase === 'done') {
+          setSetupRow(which, 'done', 'Done', job.message || (label + ' ready.'), 100);
+          return job;
+        }
+        if (job.phase === 'error' || job.phase === 'cancelled') {
+          setSetupRow(which, 'error', 'Failed', job.message || (label + ' failed.'), Number(job.percent) || 0);
+          throw new Error(job.message || (label + ' failed.'));
+        }
+        const phaseText = job.phase === 'downloading'
+          ? 'Downloading ' + job.asset_name + ' — ' + Math.round(Number(job.percent) || 0) + '% (' + humanBytes(job.bytes) + ' of ' + humanBytes(job.total) + ')'
+          : (job.phase === 'cancelling' ? 'Cancelling…' : (job.message || 'Working…'));
+        setSetupRow(which, 'busy', job.phase === 'downloading' ? Math.round(Number(job.percent) || 0) + '%' : 'Working', phaseText, job.percent);
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    throw new Error(label + ' timed out.');
+  }
+
+  async function ensureSetupEngine(runId) {
+    if (setupCancelled(runId)) throw new Error('cancelled');
+    let engine = findEngine('llama.cpp');
+    if (engine && engine.installed) {
+      setSetupRow('engine', 'done', 'Already installed', engine.installed.path + (engine.installed.version ? ' (' + engine.installed.version + ')' : ''), 100);
+      return;
+    }
+    setSetupRow('engine', 'busy', 'Checking', 'Looking up the latest llama.cpp release…', 0);
+    const info = await api('/api/engines/llama.cpp/release');
+    const release = info.release;
+    const variant = release.variants.find((item) => item.recommended) || release.variants[0];
+    if (!variant) throw new Error('No llama.cpp download is available for this PC.');
+    setSetupRow('engine', 'busy', 'Starting', 'Downloading ' + variant.asset_name + ' (' + humanBytes(variant.size) + ')…', 0);
+    try {
+      await api('/api/engines/llama.cpp/download', { method: 'POST', body: { asset_name: variant.asset_name } });
+    } catch (error) {
+      if (String(error.message || '').indexOf('already downloading') < 0) throw error;
+    }
+    await waitSetupJob(runId, 'engine', (job) => job.kind === 'engine' && job.engine_id === 'llama.cpp', 'Engine download');
+    await refresh(true);
+    if (setupCancelled(runId)) throw new Error('cancelled');
+    engine = findEngine('llama.cpp');
+    if (!engine || !engine.installed) throw new Error('The engine download finished but llama.cpp was not found. Open Engines for details.');
+    setSetupRow('engine', 'done', 'Installed', engine.installed.path + (engine.installed.version ? ' (' + engine.installed.version + ')' : ''), 100);
+  }
+
+  async function ensureSetupModel(runId) {
+    if (setupCancelled(runId)) throw new Error('cancelled');
+    const modelId = setup.model ? setup.model.id : setup.selected;
+    let model = modelById(modelId);
+    if (model && model.detected) {
+      setSetupRow('model', 'done', 'Already in the list', model.name + ' — ' + model.detected.name + ' (' + model.detected.size_text + ')', 100);
+      return;
+    }
+    setSetupRow('model', 'busy', 'Starting', 'Starting download of ' + (model ? model.name : modelId) + '…', 0);
+    try {
+      await api('/api/models/' + encodeURIComponent(modelId) + '/download', { method: 'POST' });
+    } catch (error) {
+      const text = String(error.message || '');
+      if (text.indexOf('already downloading') < 0 && text.indexOf('already in your models list') < 0) throw error;
+      if (text.indexOf('already in your models list') >= 0) {
+        await refresh(true);
+        setSetupRow('model', 'done', 'Already in the list', text, 100);
+        return;
+      }
+    }
+    await waitSetupJob(runId, 'model', (job) => job.kind === 'model' && job.engine_id === modelId, 'Model download');
+    await refresh(true);
+    if (setupCancelled(runId)) throw new Error('cancelled');
+    model = modelById(modelId);
+    if (!model || !model.detected) throw new Error('The model download finished but the file was not found. Open Model checker for details.');
+    setSetupRow('model', 'done', 'Downloaded', model.name + ' — ' + model.detected.name + ' (' + model.detected.size_text + ')', 100);
+  }
+
+  async function beginSetupDownloads(runId) {
+    try {
+      await ensureSetupEngine(runId);
+      await ensureSetupModel(runId);
+      if (setupCancelled(runId)) return;
+      enterSetupDone();
+    } catch (error) {
+      if (setupCancelled(runId) || String(error.message || '') === 'cancelled') return;
+      setup.failed = true;
+      $('setup-job-error').textContent = error.message;
+      $('setup-job-error').hidden = false;
+      const next = $('setup-next');
+      next.hidden = false;
+      next.disabled = false;
+      next.textContent = 'Try again';
+      $('setup-cancel').hidden = false;
+    }
+  }
+
+  function enterSetupDone() {
+    setup.failed = false;
+    setupShowStep('done');
+    $('setup-title').textContent = 'Jarvis is ready';
+    $('setup-subtitle').textContent = 'Setup finished. Everything you picked is saved in Jarvis\'s settings file.';
+    $('setup-start-error').hidden = true;
+    $('setup-running-note').hidden = true;
+    const next = $('setup-next');
+    next.hidden = false;
+    next.disabled = false;
+    next.textContent = 'Start Jarvis';
+    $('setup-close').hidden = false;
+    const main = modelById(S.brains.main);
+    const engine = findEngine('llama.cpp');
+    $('setup-done-summary').textContent = 'Your main brain is ' + (main ? main.name : (setup.model ? setup.model.name : 'ready')) + '. Press Start Jarvis to start the llama.cpp engine with it.';
+    const facts = [
+      ['Main brain', main ? main.name : (setup.model ? setup.model.name : '')],
+      ['Model file', main && main.detected ? main.detected.path : 'in the models folder'],
+      ['Engine', engine && engine.installed ? engine.installed.path : 'llama.cpp installed'],
+      ['Endpoint', S.echo && S.echo.engine_url ? S.echo.engine_url : ''],
+      ['Settings file', S.paths.settings_file]
+    ];
+    $('setup-done-facts').innerHTML = facts.map((fact) => '<div><dt>' + esc(fact[0]) + '</dt><dd>' + esc(fact[1]) + '</dd></div>').join('');
+  }
+
+  async function startJarvisFromSetup() {
+    setup.running = true;
+    const next = $('setup-next');
+    next.disabled = true;
+    next.textContent = 'Starting…';
+    $('setup-start-error').hidden = true;
+    $('setup-running-note').hidden = true;
+    try {
+      const result = await api('/api/engine/start', { method: 'POST' });
+      const engine = result.engine || {};
+      next.textContent = 'Jarvis is running';
+      next.disabled = true;
+      const running = $('setup-running-note');
+      running.hidden = false;
+      running.textContent = 'Jarvis is running at ' + (engine.endpoint || (S.echo ? S.echo.engine_url : 'http://127.0.0.1:9931')) + '. You can close this window and start using Jarvis.';
+      note('Jarvis started with ' + (setup.model ? setup.model.name : 'your main brain') + '.');
+      await refresh(true);
+    } catch (error) {
+      next.disabled = false;
+      next.textContent = 'Start Jarvis';
+      $('setup-start-error').textContent = error.message;
+      $('setup-start-error').hidden = false;
+    } finally {
+      setup.running = false;
+    }
+  }
+
+  async function skipSetup() {
+    try {
+      await api('/api/setup/complete', { method: 'POST' });
+      note('Setup skipped. Jarvis keeps the default brain and settings; change them any time.');
+    } catch (error) {
+      note(error.message, 'error');
+    }
+    setup.finished = true;
+    setup.runId += 1;
+    closeSetupDialog();
+    await refresh(true);
+  }
+
+  async function cancelSetup() {
+    setup.runId += 1;
+    try {
+      const result = await api('/api/setup/cancel', { method: 'POST' });
+      note(result.message || 'Setup cancelled.');
+    } catch (error) {
+      note(error.message, 'error');
+    }
+    setup.finished = true;
+    closeSetupDialog();
+    await refresh(true);
   }
 
   /* ---------- engine download dialog ---------- */
@@ -1158,6 +1555,35 @@
     const job = dialog.engineId ? currentJob(dialog.engineId) : null;
     if (!job || job.phase !== 'error') setDialogButton('Download', 'download', diskAllowsSelected());
     else setDialogButton('Retry', 'download', diskAllowsSelected());
+  });
+
+  /* ---------- Echo and setup controls ---------- */
+
+  $('echo-enabled').addEventListener('change', onEchoToggle);
+  $('setup-models').addEventListener('change', (event) => {
+    const radio = event.target.closest ? event.target.closest('input[name="setup-brain"]') : null;
+    if (!radio) return;
+    setup.selected = radio.value;
+    document.querySelectorAll('.setup-model-card').forEach((card) => {
+      card.classList.toggle('selected', card.dataset.setupModel === setup.selected);
+    });
+  });
+  $('setup-next').addEventListener('click', setupNext);
+  $('setup-skip').addEventListener('click', skipSetup);
+  $('setup-cancel').addEventListener('click', cancelSetup);
+  $('setup-close').addEventListener('click', () => {
+    setup.finished = true;
+    closeSetupDialog();
+  });
+  $('setup-dialog').addEventListener('cancel', (event) => {
+    // Escape must not leave setup halfway without stopping its downloads.
+    event.preventDefault();
+    if (setup.step === 'progress') cancelSetup();
+    else if (setup.step === 'picker') skipSetup();
+    else if (setup.step === 'done') {
+      setup.finished = true;
+      closeSetupDialog();
+    }
   });
 
   /* ---------- start ---------- */

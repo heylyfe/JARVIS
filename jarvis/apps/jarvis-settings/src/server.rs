@@ -32,6 +32,16 @@ pub struct AppState {
     pub engines: EngineManager,
     pub monitor: MonitorService,
     pub platform: Platform,
+    /// Test-only hook: pauses llama.cpp start while the settings lock is held,
+    /// so a test can prove a settings save cannot slip into the middle of it.
+    #[cfg(test)]
+    pub(crate) start_pause: Mutex<Option<StartPause>>,
+}
+
+#[cfg(test)]
+pub(crate) struct StartPause {
+    pub entered: std::sync::mpsc::Sender<()>,
+    pub release: std::sync::mpsc::Receiver<()>,
 }
 
 impl AppState {
@@ -65,6 +75,8 @@ impl AppState {
             downloads,
             engines,
             monitor: MonitorService::system(),
+            #[cfg(test)]
+            start_pause: Mutex::new(None),
         }))
     }
 
@@ -239,6 +251,10 @@ fn route(state: &AppState, method: &str, path: &str, body: &[u8]) -> ApiResponse
         ("GET", ["api", "state"]) => ok(snapshot(state)),
         ("GET", ["api", "downloads"]) => ok(json!({ "jobs": state.downloads.jobs() })),
         ("POST", ["api", "downloads", "cancel"]) => download_cancel(state, body),
+        ("POST", ["api", "setup", "start"]) => setup_start(state, body),
+        ("POST", ["api", "setup", "complete"]) => setup_complete(state),
+        ("POST", ["api", "setup", "cancel"]) => setup_cancel(state),
+        ("POST", ["api", "echo", "settings"]) => set_echo(state, body),
         ("POST", ["api", "brain"]) => set_brain(state, body),
         ("POST", ["api", "models-dir"]) => set_models_dir(state, body),
         ("POST", ["api", "scan"]) => scan_folder(state, body),
@@ -355,6 +371,136 @@ fn set_brain(state: &AppState, body: &[u8]) -> ApiResponse {
         })),
         Err(error) => fail(400, error),
     }
+}
+
+/// First-run setup: pick the main brain and claim the wizard in one step.
+/// `setup.completed` turns true immediately, so a second window (or a reload)
+/// cannot open the wizard again while this one finishes the downloads.
+fn setup_start(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let model_id = match body_text(&body, "model") {
+        Ok(id) => id,
+        Err(error) => return fail(400, error),
+    };
+    let Some(choice) = catalog::model(&model_id) else {
+        return fail(400, format!("Unknown model: {model_id}"));
+    };
+    let mut guard = state.settings.lock().unwrap();
+    if guard.setup.completed {
+        return fail(
+            409,
+            "Jarvis setup was already started or finished in another window.",
+        );
+    }
+    let mut next = guard.clone();
+    next.main_brain = model_id.clone();
+    next.setup.completed = true;
+    if let Err(error) = next.save(&state.paths) {
+        return fail(500, error);
+    }
+    *guard = next;
+    let settings = guard.clone();
+    drop(guard);
+    let report = scanner::scan_models_folder(&settings.models_dir, &settings.imported_models, &settings.models_dir);
+    let findings = report.map(|report| report.findings).unwrap_or_default();
+    let model_ready = catalog::detect_model(&settings, choice, &findings).is_some();
+    let engine_installed = catalog::engine("llama.cpp").is_some_and(|llama| {
+        catalog::find_installed(llama, &settings.models_dir, settings.llama_server_path.as_deref()).is_some()
+    });
+    ok(json!({
+        "ok": true,
+        "model": { "id": choice.id, "name": choice.name, "size_text": human_bytes(choice.size_bytes), "ram_gb": choice.ram_gb, "vram_gb": choice.vram_gb },
+        "model_ready": model_ready,
+        "engine_installed": engine_installed,
+        "message": format!("Main brain set to {}. Setup is marked as started, so other windows will not open it again.", choice.name),
+    }))
+}
+
+/// Marks first-run setup as done (Skip, or Done after the last step).
+fn setup_complete(state: &AppState) -> ApiResponse {
+    match update_settings(state, |settings| {
+        settings.setup.completed = true;
+        Ok(())
+    }) {
+        Ok(()) => ok(json!({
+            "ok": true,
+            "setup": state.settings_snapshot().setup,
+            "message": "Setup closed. You can change brains and engines in Settings at any time.",
+        })),
+        Err(error) => fail(500, error),
+    }
+}
+
+/// Cancels first-run setup halfway: stops active downloads (removing partial
+/// files), keeps the saved brain choice, and closes setup for later runs.
+fn setup_cancel(state: &AppState) -> ApiResponse {
+    match update_settings(state, |settings| {
+        settings.setup.completed = true;
+        Ok(())
+    }) {
+        Ok(()) => {
+            let cancelled = state.downloads.cancel_active();
+            ok(json!({
+                "ok": true,
+                "setup": state.settings_snapshot().setup,
+                "cancelled": cancelled.len(),
+                "message": "Setup cancelled. Downloads that were running have been stopped. Your brain choice is saved; finish downloads later in Model checker or Engines.",
+            }))
+        }
+        Err(error) => fail(500, error),
+    }
+}
+
+/// Echo on/off switch. Echo needs a picked brain whose model file is present,
+/// so enabling without one fails clearly instead of starting a broken agent.
+fn set_echo(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let enabled = match body.get("enabled") {
+        Some(Value::Bool(value)) => *value,
+        _ => return fail(400, "enabled must be true or false."),
+    };
+    let mut guard = state.settings.lock().unwrap();
+    let mut next = guard.clone();
+    let mut message = "Echo is off.".to_string();
+    if enabled {
+        let Some(choice) = catalog::model(&next.main_brain) else {
+            return fail(
+                400,
+                "Echo cannot be turned on with no brain picked. Pick a main brain and download it first.",
+            );
+        };
+        let report = scanner::scan_models_folder(&next.models_dir, &next.imported_models, &next.models_dir);
+        let findings = report.map(|report| report.findings).unwrap_or_default();
+        if catalog::detect_model(&next, choice, &findings).is_none() {
+            return fail(
+                400,
+                format!(
+                    "Echo cannot be turned on yet: the main brain file for {} is not in the models folder. Download it first, then turn Echo on.",
+                    choice.name
+                ),
+            );
+        }
+        message = format!(
+            "Echo is on. It uses {} with llama.cpp on port {}. The desktop agent reads this file each time it starts.",
+            choice.name, next.engine.port
+        );
+    }
+    next.echo.enabled = enabled;
+    if let Err(error) = next.save(&state.paths) {
+        return fail(500, error);
+    }
+    *guard = next;
+    ok(json!({
+        "ok": true,
+        "echo": guard.echo,
+        "message": message,
+    }))
 }
 
 fn set_models_dir(state: &AppState, body: &[u8]) -> ApiResponse {
@@ -741,6 +887,7 @@ fn snapshot(state: &AppState) -> Value {
                     "detected".to_string(),
                     match detected {
                         Some((path, imported, size)) => json!({
+                            "in_models_folder": scanner::is_inside(Path::new(&path), &models_dir),
                             "path": path,
                             "name": Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
                             "imported": imported,
@@ -854,6 +1001,16 @@ fn snapshot(state: &AppState) -> Value {
             "legacy_lyfeos": state.paths.legacy_lyfeos,
         },
         "load_status": state.load_status,
+        "setup": {
+            "completed": settings.setup.completed,
+            "needed": state.load_status.created && !settings.setup.completed,
+        },
+        "echo": {
+            "enabled": settings.echo.enabled,
+            "brain_id": settings.main_brain,
+            "brain": catalog::model(&settings.main_brain).map(|choice| choice.name).unwrap_or(""),
+            "engine_url": format!("http://127.0.0.1:{}", settings.engine.port),
+        },
         "brains": { "main": settings.main_brain, "bigger": settings.bigger_brain },
         "models": models,
         "engines": engines,
@@ -873,6 +1030,8 @@ fn snapshot(state: &AppState) -> Value {
             "strata": settings.strata,
             "magnitude": settings.magnitude,
             "monitor": settings.monitor,
+            "echo": settings.echo,
+            "setup": settings.setup,
             "llama_server_path": settings.llama_server_path,
             "imported_count": settings.imported_models.len(),
             "legacy_keys": legacy_keys,
@@ -902,7 +1061,10 @@ fn engine_start(state: &AppState, engine_id: &str) -> ApiResponse {
 }
 
 fn engine_start_llama(state: &AppState) -> ApiResponse {
-    let settings = state.settings_snapshot();
+    // Hold the settings lock from snapshot through spawn, so a settings save
+    // cannot land between reading the port/model and starting the engine.
+    let settings_guard = state.settings.lock().unwrap();
+    let settings = settings_guard.clone();
     let models_dir = settings.models_dir.clone();
     let Some(llama) = catalog::engine("llama.cpp") else {
         return fail(500, "llama.cpp is missing from the engine catalogue.");
@@ -963,15 +1125,26 @@ fn engine_start_llama(state: &AppState) -> ApiResponse {
         settings.engine.threads,
         settings.engine.gpu_device.clone(),
     );
+    #[cfg(test)]
+    {
+        let mut pause = state.start_pause.lock().unwrap().take();
+        if let Some(pause) = pause.as_mut() {
+            let _ = pause.entered.send(());
+            let _ = pause.release.recv_timeout(Duration::from_secs(5));
+        }
+    }
     let engine = state.engines.llama();
-    match engine.start(request) {
+    let result = engine.start(request);
+    drop(settings_guard);
+    match result {
         Ok(()) => ok(json!({ "ok": true, "engine_id": "llama.cpp", "engine": engine.status() })),
         Err(error) => fail(400, error),
     }
 }
 
 fn engine_start_strata(state: &AppState) -> ApiResponse {
-    let settings = state.settings_snapshot();
+    let settings_guard = state.settings.lock().unwrap();
+    let settings = settings_guard.clone();
     let Some(choice) = catalog::engine("strata") else {
         return fail(500, "Strata is missing from the engine catalogue.");
     };
@@ -1016,14 +1189,17 @@ fn engine_start_strata(state: &AppState) -> ApiResponse {
         settings.strata.engine.clone(),
     );
     let engine = state.engines.strata();
-    match engine.start_launch(request) {
+    let result = engine.start_launch(request);
+    drop(settings_guard);
+    match result {
         Ok(()) => ok(json!({ "ok": true, "engine_id": "strata", "engine": engine.status() })),
         Err(error) => fail(400, error),
     }
 }
 
 fn engine_start_magnitude(state: &AppState) -> ApiResponse {
-    let settings = state.settings_snapshot();
+    let settings_guard = state.settings.lock().unwrap();
+    let settings = settings_guard.clone();
     let Some(choice) = catalog::engine("magnitude") else {
         return fail(500, "Magnitude is missing from the engine catalogue.");
     };
@@ -1035,7 +1211,9 @@ fn engine_start_magnitude(state: &AppState) -> ApiResponse {
     };
     let request = LaunchRequest::magnitude(found.path, settings.magnitude.port);
     let engine = state.engines.magnitude();
-    match engine.start_launch(request) {
+    let result = engine.start_launch(request);
+    drop(settings_guard);
+    match result {
         Ok(()) => ok(json!({ "ok": true, "engine_id": "magnitude", "engine": engine.status() })),
         Err(error) => fail(400, error),
     }
@@ -1427,9 +1605,8 @@ fn model_download(state: &AppState, model_id: &str) -> ApiResponse {
             return fail(status, error);
         }
     };
-    let target = state
-        .models_dir()
-        .join(catalog::safe_component(&request.asset_name));
+    let models_dir = state.models_dir();
+    let target = models_dir.join(catalog::safe_component(&request.asset_name));
     if let Some(engine_name) = loaded_model_engine(state, &target) {
         return fail(
             400,
@@ -1441,6 +1618,25 @@ fn model_download(state: &AppState, model_id: &str) -> ApiResponse {
             ),
         );
     }
+    // A model already in the list from another folder is not downloaded a
+    // second time into the models folder. That would make two copies.
+    let settings = state.settings_snapshot();
+    if let Some(choice) = catalog::model(model_id) {
+        let report = scanner::scan_models_folder(&settings.models_dir, &settings.imported_models, &settings.models_dir);
+        let findings = report.map(|report| report.findings).unwrap_or_default();
+        if let Some((path, _, _)) = catalog::detect_model(&settings, choice, &findings) {
+            if !scanner::is_inside(Path::new(&path), &models_dir) {
+                return fail(
+                    400,
+                    format!(
+                        "{} is already in your models list from {}. Forget it in the Model checker first if you want another copy in the models folder.",
+                        choice.name,
+                        path.display()
+                    ),
+                );
+            }
+        }
+    }
     match state.downloads.start(request) {
         Ok(job) => ok(json!({ "ok": true, "job": job })),
         Err(error) => fail(400, error),
@@ -1450,7 +1646,7 @@ fn model_download(state: &AppState, model_id: &str) -> ApiResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::download::{DownloadJob, DownloadKind};
+    use crate::download::{DownloadJob, DownloadKind, FetchError};
     use crate::release::{Asset, Release};
     use std::io;
 
@@ -1464,6 +1660,46 @@ mod tests {
                 "ggml-org/llama.cpp" => Ok(self.llama.clone()),
                 other => Err(format!("fake source has no releases for {other}")),
             }
+        }
+    }
+
+    /// Stays in the downloading phase until cancelled or five seconds pass.
+    struct SlowClient;
+
+    impl DownloadClient for SlowClient {
+        fn fetch(
+            &self,
+            _url: &str,
+            _expected_size: Option<u64>,
+            _sink: &mut dyn io::Write,
+            _progress: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<u64, String> {
+            Err("unused".to_string())
+        }
+
+        fn fetch_resume(
+            &self,
+            _url: &str,
+            expected_size: Option<u64>,
+            offset: u64,
+            sink: &mut dyn io::Write,
+            progress: &mut dyn FnMut(u64, Option<u64>),
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> Result<u64, FetchError> {
+            if offset > 0 {
+                return Err(FetchError::ResumeNotSupported);
+            }
+            let bytes = b"partial-bytes";
+            sink.write_all(bytes).map_err(|e| FetchError::Failed(e.to_string()))?;
+            progress(bytes.len() as u64, expected_size);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(FetchError::Cancelled);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(FetchError::Failed("slow test timed out".to_string()))
         }
     }
 
@@ -1538,6 +1774,10 @@ mod tests {
     }
 
     fn start_test_server(legacy: Option<&str>) -> TestServer {
+        start_test_server_with(Arc::new(FailingClient), legacy)
+    }
+
+    fn start_test_server_with(client: Arc<dyn DownloadClient>, legacy: Option<&str>) -> TestServer {
         let dir = tempfile::tempdir().unwrap();
         let legacy_path = dir.path().join("LyfeOS/Settings/config.json");
         if let Some(text) = legacy {
@@ -1554,7 +1794,7 @@ mod tests {
             Arc::new(FakeSource {
                 llama: fake_releases(),
             }),
-            Arc::new(FailingClient),
+            client,
         )
         .unwrap();
         let (base, _) = spawn_server(Arc::clone(&state), "127.0.0.1:0").unwrap();
@@ -2007,6 +2247,9 @@ mod tests {
         let html = ureq::get(&url).call().unwrap().into_string().unwrap();
         for id in [
             "id=\"brain\"",
+            "id=\"echo\"",
+            "id=\"echo-enabled\"",
+            "id=\"setup-dialog\"",
             "id=\"engines\"",
             "id=\"models-folder\"",
             "id=\"model-checker\"",
@@ -2467,5 +2710,220 @@ os._exit(0)
             assert!(std::time::Instant::now() < deadline, "engine still reported running: {state}");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn downloading_a_model_already_imported_from_another_folder_is_refused() {
+        let server = start_test_server(None);
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("LFM3-1.7B-Q4_K_M.gguf");
+        std::fs::write(&file, fake_gguf(2)).unwrap();
+        let body = json!({"folder": outside.path().display().to_string(), "paths": [file.display().to_string()]});
+        let (status, value) = call(&server.base, "POST", "/api/import", Some(body.clone()));
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["count"], 1);
+        // Importing the same file again does not make a second list entry.
+        let (status, again) = call(&server.base, "POST", "/api/import", Some(body));
+        assert_eq!(status, 200, "{again}");
+        assert_eq!(again["count"], 0);
+
+        let (status, error) = call(&server.base, "POST", "/api/models/lfm3-1.7b/download", None);
+        assert_eq!(status, 400, "{error}");
+        let text = error["error"].as_str().unwrap();
+        assert!(text.contains("already in your models list from"), "{text}");
+        assert!(text.contains("Forget it"), "{text}");
+        // No duplicate copy was started in the models folder.
+        let models_dir = server.state.models_dir();
+        assert!(!models_dir.join("LFM3-1.7B-Q4_K_M.gguf").exists());
+        let (_, jobs) = call(&server.base, "GET", "/api/downloads", None);
+        assert!(jobs["jobs"].as_array().unwrap().is_empty(), "{jobs}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        let lfm = state["models"].as_array().unwrap().iter().find(|m| m["id"] == "lfm3-1.7b").unwrap();
+        assert_eq!(lfm["detected"]["imported"], true);
+        assert_eq!(lfm["detected"]["in_models_folder"], false);
+    }
+
+    #[test]
+    fn first_run_setup_skip_keeps_defaults_and_never_reopens() {
+        let server = start_test_server(None);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["setup"]["needed"], true);
+        assert_eq!(state["setup"]["completed"], false);
+        assert_eq!(state["echo"]["enabled"], false);
+        assert_eq!(state["settings"]["echo"]["enabled"], false);
+        assert_eq!(state["brains"]["main"], "lfm3-1.7b");
+        assert_eq!(state["brains"]["bigger"], "gemma4-12b");
+        let fresh: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
+        assert_eq!(fresh["echo"]["enabled"], false);
+        assert_eq!(fresh["setup"]["completed"], false);
+
+        let (status, value) = call(&server.base, "POST", "/api/setup/complete", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["setup"]["completed"], true);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["setup"]["needed"], false);
+        assert_eq!(state["setup"]["completed"], true);
+        assert_eq!(state["brains"]["main"], "lfm3-1.7b");
+        assert_eq!(state["brains"]["bigger"], "gemma4-12b");
+        assert_eq!(state["echo"]["enabled"], false);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
+        assert_eq!(saved["setup"]["completed"], true);
+    }
+
+    #[test]
+    fn setup_start_claims_the_wizard_so_a_second_window_cannot_start_it() {
+        let server = start_test_server(None);
+        let (status, value) = call(&server.base, "POST", "/api/setup/start", Some(json!({"model": "lfm3-1.7b"})));
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["model"]["id"], "lfm3-1.7b");
+        assert_eq!(value["model_ready"], false);
+        assert_eq!(value["engine_installed"], false);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["setup"]["needed"], false);
+        assert_eq!(state["setup"]["completed"], true);
+        assert_eq!(state["brains"]["main"], "lfm3-1.7b");
+        // A second window sees setup is done and cannot overwrite the choice.
+        let (status, error) = call(&server.base, "POST", "/api/setup/start", Some(json!({"model": "gemma4-12b"})));
+        assert_eq!(status, 409, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("already started"), "{error}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["brains"]["main"], "lfm3-1.7b");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
+        assert_eq!(saved["main_brain"], "lfm3-1.7b");
+        assert_eq!(saved["setup"]["completed"], true);
+    }
+
+    #[test]
+    fn cancelling_setup_halfway_stops_the_download_and_removes_the_partial_file() {
+        let server = start_test_server_with(Arc::new(SlowClient), None);
+        let (status, value) = call(&server.base, "POST", "/api/setup/start", Some(json!({"model": "lfm3-1.7b"})));
+        assert_eq!(status, 200, "{value}");
+        let (status, value) = call(&server.base, "POST", "/api/models/lfm3-1.7b/download", None);
+        assert_eq!(status, 200, "{value}");
+        // Wait until the partial file is being written.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (_, jobs) = call(&server.base, "GET", "/api/downloads", None);
+            let job = jobs["jobs"].as_array().unwrap().iter().find(|j| j["engine_id"] == "lfm3-1.7b").cloned();
+            if let Some(job) = job {
+                if job["bytes"].as_u64().unwrap_or(0) > 0 {
+                    break;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "download never started: {jobs}");
+            thread::sleep(Duration::from_millis(15));
+        }
+        let (status, value) = call(&server.base, "POST", "/api/setup/cancel", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["cancelled"], 1, "{value}");
+        assert_eq!(value["setup"]["completed"], true);
+        let job = wait_job_done(&server.base, "lfm3-1.7b");
+        assert_eq!(job.phase, "cancelled", "{job:?}");
+        assert!(job.message.contains("partial file was removed"), "{}", job.message);
+        let downloads = server.state.models_dir().join("downloads");
+        let leftovers: Vec<_> = std::fs::read_dir(&downloads).map(|dir| dir.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["setup"]["needed"], false);
+        assert_eq!(state["brains"]["main"], "lfm3-1.7b");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
+        assert_eq!(saved["setup"]["completed"], true);
+        assert_eq!(saved["main_brain"], "lfm3-1.7b");
+    }
+
+    #[test]
+    fn echo_switch_is_off_by_default_and_requires_a_downloaded_main_brain() {
+        let server = start_test_server(None);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["echo"]["enabled"], false);
+        // The default brain has no model file yet.
+        let (status, error) = call(&server.base, "POST", "/api/echo/settings", Some(json!({"enabled": true})));
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("not in the models folder"), "{error}");
+        // No brain picked at all.
+        update_settings(&server.state, |settings| {
+            settings.main_brain = String::new();
+            Ok(())
+        })
+        .unwrap();
+        let (status, error) = call(&server.base, "POST", "/api/echo/settings", Some(json!({"enabled": true})));
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("no brain picked"), "{error}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["echo"]["enabled"], false);
+
+        update_settings(&server.state, |settings| {
+            settings.main_brain = "lfm3-1.7b".to_string();
+            Ok(())
+        })
+        .unwrap();
+        let models_dir = server.state.models_dir();
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::write(models_dir.join("LFM3-1.7B-Q4_K_M.gguf"), fake_gguf(2)).unwrap();
+        let (status, value) = call(&server.base, "POST", "/api/echo/settings", Some(json!({"enabled": true})));
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["echo"]["enabled"], true);
+        assert!(value["message"].as_str().unwrap().contains("LFM 3 1.7B"), "{value}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["echo"]["enabled"], true);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
+        assert_eq!(saved["echo"]["enabled"], true);
+        // Turning Echo off is always allowed, even if the file is gone.
+        std::fs::remove_file(models_dir.join("LFM3-1.7B-Q4_K_M.gguf")).unwrap();
+        let (status, value) = call(&server.base, "POST", "/api/echo/settings", Some(json!({"enabled": false})));
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["echo"]["enabled"], false);
+        let (status, error) = call(&server.base, "POST", "/api/echo/settings", Some(json!({"enabled": "yes"})));
+        assert_eq!(status, 400, "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_settings_while_an_engine_starts_waits_for_the_start() {
+        let server = start_test_server(None);
+        install_fake_llama(&server, "#!/bin/sh\nexec sleep 5\n");
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *server.state.start_pause.lock().unwrap() = Some(StartPause {
+            entered: entered_tx,
+            release: release_rx,
+        });
+        let base = server.base.clone();
+        let start_thread = thread::spawn(move || call(&base, "POST", "/api/engine/start", None));
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("start did not reach spawn");
+
+        // While start holds the settings lock, a save must wait instead of
+        // landing between the snapshot and the engine launch.
+        let base = server.base.clone();
+        let (saved_tx, saved_rx) = std::sync::mpsc::channel();
+        let save_thread = thread::spawn(move || {
+            let result = call(
+                &base,
+                "POST",
+                "/api/engine/settings",
+                Some(json!({"port": 9955, "context_tokens": 8192, "threads": null, "gpu_device": null})),
+            );
+            let _ = saved_tx.send(result);
+        });
+        assert!(
+            saved_rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "settings save finished while engine start held the settings lock"
+        );
+        release_tx.send(()).unwrap();
+        let (status, value) = start_thread.join().unwrap();
+        assert_eq!(status, 200, "{value}");
+        let (status, value) = saved_rx.recv_timeout(Duration::from_secs(5)).expect("save did not finish after start");
+        assert_eq!(status, 200, "{value}");
+        save_thread.join().unwrap();
+        wait_engine_running(&server.base);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["settings"]["engine"]["port"], 9955);
+        // The start that ran first uses the old port; the saved port applies
+        // to the next start. No half-old, half-new launch happened.
+        assert!(state["engine"]["endpoint"].as_str().unwrap().contains(":9931"), "{state}");
+        let log = state["engine"]["log_tail"].as_array().unwrap();
+        assert!(log.iter().any(|line| line.as_str().unwrap().contains("on 127.0.0.1:9931")), "{state}");
+        let (status, value) = call(&server.base, "POST", "/api/engine/stop", None);
+        assert_eq!(status, 200, "{value}");
     }
 }

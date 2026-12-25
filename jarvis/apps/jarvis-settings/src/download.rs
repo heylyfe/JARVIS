@@ -452,6 +452,26 @@ impl DownloadManager {
         Ok(job)
     }
 
+    /// Asks every running download to stop. Returns the jobs it touched.
+    /// Used when first-run setup is cancelled halfway.
+    pub fn cancel_active(&self) -> Vec<DownloadJob> {
+        let keys: Vec<String> = self
+            .jobs
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|job| job.active())
+            .map(|job| Self::job_key(job.kind, &job.engine_id))
+            .collect();
+        let mut touched = Vec::new();
+        for key in keys {
+            if let Ok(job) = self.cancel(&key) {
+                touched.push(job);
+            }
+        }
+        touched
+    }
+
     /// Asks a running download to stop. Safe to call when it already finished
     /// or was cancelled; it returns the current job.
     pub fn cancel(&self, key: &str) -> Result<DownloadJob, String> {

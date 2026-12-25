@@ -8,7 +8,7 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use jarvis_settings::server::{serve, AppState};
-use jarvis_settings::settings::{JarvisSettings, Paths};
+use jarvis_settings::settings::Paths;
 
 struct Args {
     host: String,
@@ -83,12 +83,9 @@ fn main() -> ExitCode {
         // Only a default for a new settings file; an existing file keeps its folder.
         paths.models_dir = models_dir;
     }
-    // Check the settings file before printing the address, so a broken file
-    // fails with a clear message instead of opening a page with no state.
-    if let Err(error) = JarvisSettings::load(&paths) {
-        eprintln!("jarvis-settings: {error}");
-        return ExitCode::from(1);
-    }
+    // AppState::new loads the settings file once before the address is printed,
+    // so a broken file fails with a clear message and a fresh file keeps its
+    // `created` status for the first-run setup screen.
     let state = match AppState::new(paths) {
         Ok(state) => state,
         Err(error) => {

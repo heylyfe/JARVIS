@@ -45,7 +45,9 @@ It removes the three binaries, `jarvis.desktop` and the default build cache. It 
 
 - Strata's downloaded package is the control (headless) bundle; it does not include Strata's GPU engine. With the engine installed and a Strata run config it starts normally. On a PC without that engine, Strata's built-in scripted engine can be selected for a smoke test with `POST /api/engines/strata/settings` and `{"port":8080,"profile":"/path/to/run.json","engine":"mock"}`; the run config needs `exe`, `tokenizer` and `args` fields. The Monitor then reads the model id and context limit that Strata reports.
 - Magnitude installs its own inference engine on its first `serve` start (about 336 MB) and answers on loopback.
-- `--features native-audio` builds and links when the ALSA development headers and library are available; on a machine without root they can be downloaded as `.deb` files and extracted. Real microphone/speaker capture still needs a test on a PC with audio hardware.
+- First run with no settings file opens the setup screen (LFM 3 1.7B or Gemma 4 12B, engine and model download, Start Jarvis); Skip keeps defaults and the flow does not open again. Echo has an off-by-default switch in the same settings file and uses the saved brain and engine.
+- `--features native-audio` builds and links when the ALSA development headers and library are available; on a machine without root they can be downloaded as `.deb` files and extracted. Capture was tested on Linux through a virtual ALSA device (the sandbox had no `/dev/snd`) and through the real TinyASR + llama.cpp + eSpeak voice bridge; a real microphone/speaker still needs a test on a PC with audio hardware.
+- Strata's GPU engine was not available on the CPU-only test machine (`strata update --check`: no engine for this PC, needs `cpu`). The mock engine starts and is read by the Monitor (model and context limit only, no current context use).
 
 ## Windows-only for now
 
@@ -54,4 +56,4 @@ It removes the three binaries, `jarvis.desktop` and the default build cache. It 
 - Game detection, Resource Engine sensors and Session.
 - Windows performance-mode switching, sound/media/lock/sleep and app launching through the Desktop Agent.
 - Windows per-process GPU memory counters; Linux reports system-wide VRAM from the driver instead.
-- Live microphone/speaker capture with `native-audio` still needs a real Linux audio test, even though the feature now builds and links.
+- Live microphone/speaker capture with a real audio device, and Strata's GPU engine with a real GGUF, still need a test on the owner's PC.

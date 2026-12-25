@@ -32,6 +32,7 @@
   <aside class="sidebar">
     <nav aria-label="Settings sections">
       <a href="#brain" class="nav-link active" data-nav="brain">Brain</a>
+      <a href="#echo" class="nav-link" data-nav="echo">Echo</a>
       <a href="#monitor" class="nav-link" data-nav="monitor">Monitor</a>
       <a href="#engines" class="nav-link" data-nav="engines">Engines</a>
       <a href="#models-folder" class="nav-link" data-nav="models-folder">Models folder</a>
@@ -130,6 +131,30 @@
       </div>
       <div class="slots" id="brain-slots"></div>
       <div class="card-list" id="model-list"></div>
+    </section>
+
+    <!-- Echo -->
+    <section id="echo" class="section">
+      <div class="section-head">
+        <h2>Echo</h2>
+        <p>Echo is the desktop agent that works with Jarvis's brain. Off by default. When Echo is on, its desktop agent reads the main brain and the llama.cpp port from this settings file, so Echo and Jarvis use one model choice.</p>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <div class="grow">
+            <label class="switch-row" for="echo-enabled">
+              <input id="echo-enabled" type="checkbox" role="switch">
+              <span class="switch-label">Echo is on</span>
+            </label>
+            <p class="hint" id="echo-note"></p>
+            <p class="hint" id="echo-uses"></p>
+          </div>
+          <div class="btn-row">
+            <span id="echo-pill" class="pill">Off</span>
+          </div>
+        </div>
+        <p class="hint">Echo needs a picked main brain whose model file is in the models folder. The switch is saved as <code>echo.enabled</code> in Jarvis's settings file.</p>
+      </div>
     </section>
 
     <!-- Engines -->
@@ -294,6 +319,53 @@
     <footer class="footer" id="footer"></footer>
   </main>
 </div>
+
+<!-- First-run setup -->
+<dialog id="setup-dialog" class="dialog setup-dialog" aria-labelledby="setup-title">
+  <div class="dialog-inner">
+    <div class="dialog-head">
+      <div>
+        <h3 id="setup-title">Welcome to Jarvis</h3>
+        <p class="hint" id="setup-subtitle">First run: pick a brain. Jarvis saves your choices in its own settings file.</p>
+      </div>
+    </div>
+
+    <div id="setup-picker">
+      <h4 class="setup-step-title">Pick your main brain</h4>
+      <div id="setup-models" class="card-list"></div>
+      <p class="hint" id="setup-picker-note">LFM 3 1.7B is the small default for most PCs. Gemma 4 12B is the bigger brain and needs much more memory. You can change this later in Brain.</p>
+      <div id="setup-error" class="alert" hidden></div>
+    </div>
+
+    <div id="setup-progress" hidden>
+      <p id="setup-progress-note" class="hint"></p>
+      <div class="setup-step">
+        <div class="row-between"><strong>1. Engine (llama.cpp)</strong><span class="pill" id="setup-engine-pill">Waiting</span></div>
+        <p class="hint" id="setup-engine-note"></p>
+        <div class="progress"><div class="bar" id="setup-engine-bar"></div></div>
+      </div>
+      <div class="setup-step">
+        <div class="row-between"><strong>2. Brain model</strong><span class="pill" id="setup-model-pill">Waiting</span></div>
+        <p class="hint" id="setup-model-note"></p>
+        <div class="progress"><div class="bar" id="setup-model-bar"></div></div>
+      </div>
+      <div id="setup-job-error" class="alert" hidden></div>
+    </div>
+
+    <div id="setup-done" hidden>
+      <p id="setup-done-summary"></p>
+      <dl class="facts" id="setup-done-facts"></dl>
+      <div id="setup-start-error" class="alert" hidden></div>
+      <p class="hint" id="setup-running-note" hidden></p>
+    </div>
+  </div>
+  <div class="dialog-actions" id="setup-actions">
+    <button id="setup-skip" class="btn ghost" type="button">Skip setup</button>
+    <button id="setup-cancel" class="btn ghost" type="button" hidden>Cancel setup</button>
+    <button id="setup-next" class="btn primary" type="button">Continue</button>
+    <button id="setup-close" class="btn ghost" type="button" hidden>Close</button>
+  </div>
+</dialog>
 
 <!-- Engine download pop-up -->
 <dialog id="engine-dialog" class="dialog" aria-labelledby="dlg-title">

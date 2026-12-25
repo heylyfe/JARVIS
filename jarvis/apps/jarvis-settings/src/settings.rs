@@ -129,6 +129,36 @@ impl Default for MagnitudeConfig {
     }
 }
 
+/// Echo keeps its own on/off switch in Jarvis's settings file. Off by default:
+/// Echo and its desktop agent do not use the Jarvis brain until the owner turns
+/// it on in Settings.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct EchoConfig {
+    pub enabled: bool,
+}
+
+impl Default for EchoConfig {
+    fn default() -> Self {
+        Self { enabled: false }
+    }
+}
+
+/// First-run setup state. `completed` turns true when the owner skips setup,
+/// picks a brain (which claims the wizard so a second window cannot open it),
+/// finishes setup, or cancels it halfway. Later runs never show the wizard.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SetupConfig {
+    pub completed: bool,
+}
+
+impl Default for SetupConfig {
+    fn default() -> Self {
+        Self { completed: false }
+    }
+}
+
 fn default_version() -> u32 {
     SETTINGS_VERSION
 }
@@ -159,6 +189,10 @@ pub struct JarvisSettings {
     pub magnitude: MagnitudeConfig,
     #[serde(default)]
     pub monitor: MonitorConfig,
+    #[serde(default)]
+    pub echo: EchoConfig,
+    #[serde(default)]
+    pub setup: SetupConfig,
     #[serde(default)]
     pub imported_models: Vec<crate::scanner::ImportedModel>,
     /// Explicit `llama-server` path. `None` finds the engine in the models folder or PATH.
@@ -268,6 +302,8 @@ impl JarvisSettings {
             strata: StrataConfig::default(),
             magnitude: MagnitudeConfig::default(),
             monitor: MonitorConfig::default(),
+            echo: EchoConfig::default(),
+            setup: SetupConfig::default(),
             imported_models: Vec::new(),
             llama_server_path: None,
             legacy_lyfeos: BTreeMap::new(),
