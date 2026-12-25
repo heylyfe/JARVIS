@@ -41,14 +41,18 @@ pub fn list() -> Vec<Value> {
         .collect()
 }
 
-/// The selected pet's idle picture on a transparent 32 by 32 RGBA icon, or
+/// The selected pet's idle picture on a transparent RGBA icon sized by the pet
+/// size setting (1 small = 16 px, 2 medium = 32 px, 3 large = 48 px), or
 /// `None` when the pet is off or unknown (the caller then keeps its own logo).
 pub fn tray_rgba(config: &PetConfig) -> Option<(Vec<u8>, u32, u32)> {
     if !config.enabled || config.pet == pets::NONE {
         return None;
     }
     let pet = pets::find(&config.pet)?;
-    let cell = 2usize; // 16 * 2 = 32, a tray icon size on Windows.
+    let cell = usize::from(config.size.clamp(
+        crate::settings::PET_SIZE_MIN,
+        crate::settings::PET_SIZE_MAX,
+    ));
     let side = SIZE * cell;
     let mut rgba = vec![0u8; side * side * 4];
     for y in 0..SIZE {
@@ -100,6 +104,17 @@ mod tests {
         assert_eq!(rgba.len(), 32 * 32 * 4);
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0], "corner stays see-through");
         assert!(rgba.chunks(4).any(|px| px[3] == 255), "pet must draw pixels");
+        for (size, side) in [(1u8, 16usize), (2, 32), (3, 48)] {
+            let sized = PetConfig {
+                size,
+                ..config.clone()
+            };
+            let (rgba, width, height) = tray_rgba(&sized).unwrap();
+            assert_eq!((width as usize, height as usize), (side, side), "size {size}");
+            assert_eq!(rgba.len(), side * side * 4);
+            assert_eq!(&rgba[0..4], &[0, 0, 0, 0], "corner stays see-through");
+            assert!(rgba.chunks(4).any(|px| px[3] == 255), "pet must draw pixels");
+        }
         assert!(tray_rgba(&PetConfig { enabled: false, ..config.clone() }).is_none());
         assert!(tray_rgba(&PetConfig { pet: pets::NONE.to_string(), ..config.clone() }).is_none());
         assert!(tray_rgba(&PetConfig { pet: "dinosaur".to_string(), ..config }).is_none());
