@@ -67,6 +67,7 @@ impl HardwareSource for SystemHardware {
                 Some("Power is not reported by this PC (no nvidia-smi or hwmon power reading).".to_string()),
             ),
         };
+        let has_vram_total = gpu.total_bytes.is_some();
         HardwareReadout {
             ram_used_bytes,
             ram_total_bytes,
@@ -75,7 +76,8 @@ impl HardwareSource for SystemHardware {
             vram_used_bytes: gpu.used_bytes,
             vram_total_bytes: gpu.total_bytes,
             vram_note: gpu.note.or_else(|| {
-                Some("GPU memory is not reported on this system.".to_string())
+                (!has_vram_total)
+                    .then(|| "GPU memory is not reported on this system.".to_string())
             }),
             power_watts,
             power_note,
@@ -152,27 +154,20 @@ pub fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
 
 #[cfg(windows)]
 fn gpu_reading() -> GpuReading {
-    use resource_engine_bench::sensors::{SensorOptions, WindowsSensorSource};
-
-    let (name, total, note) = match WindowsSensorSource::new(SensorOptions::default()) {
-        Ok(source) => match source.adapter() {
-            Some(adapter) => {
-                let total = (adapter.dedicated_video_memory_bytes > 0)
-                    .then_some(adapter.dedicated_video_memory_bytes);
-                let name = (!adapter.name.trim().is_empty()).then_some(adapter.name);
-                let note = if total.is_some() {
-                    None
-                } else {
-                    Some("The graphics adapter did not report dedicated VRAM.".to_string())
-                };
-                (name, total, note)
-            }
-            None => (
-                None,
-                None,
-                Some("Windows did not report a graphics adapter.".to_string()),
-            ),
-        },
+    // DXGI only: the Monitor reads this on every refresh, so do not open PDH
+    // queries or a low-memory handle just to learn the adapter total.
+    let (name, total, note) = match resource_engine_bench::sensors::probe_adapter(None, 0) {
+        Ok(adapter) => {
+            let total = (adapter.dedicated_video_memory_bytes > 0)
+                .then_some(adapter.dedicated_video_memory_bytes);
+            let name = (!adapter.name.trim().is_empty()).then_some(adapter.name);
+            let note = if total.is_some() {
+                None
+            } else {
+                Some("The graphics adapter did not report dedicated VRAM.".to_string())
+            };
+            (name, total, note)
+        }
         Err(error) => (
             None,
             None,
@@ -362,9 +357,21 @@ fn read_uevent_driver(path: &Path) -> Option<String> {
 
 /// Power draw in watts from `nvidia-smi` (Windows power path; Linux uses
 /// the single `nvidia-smi` GPU query).
+/// Runs `nvidia-smi` without opening a console window on Windows.
+fn nvidia_smi() -> Command {
+    let mut command = Command::new("nvidia-smi");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 fn nvidia_smi_watts() -> Option<f64> {
-    let output = Command::new("nvidia-smi")
+    let output = nvidia_smi()
         .args([
             "--query-gpu=power.draw",
             "--format=csv,noheader,nounits",
@@ -389,7 +396,7 @@ pub struct NvidiaGpu {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn nvidia_smi_gpu() -> Option<NvidiaGpu> {
-    let output = Command::new("nvidia-smi")
+    let output = nvidia_smi()
         .args([
             "--query-gpu=name,memory.used,memory.total,power.draw",
             "--format=csv,noheader,nounits",
@@ -571,7 +578,18 @@ mod tests {
         }
         if let Some(total) = readout.vram_total_bytes {
             assert!(total > 0);
+            #[cfg(not(windows))]
             assert!(readout.vram_used_bytes.is_some());
+            #[cfg(windows)]
+            assert_eq!(
+                readout.vram_used_bytes, None,
+                "Windows sums running engine usage in the Monitor"
+            );
+        } else {
+            assert!(
+                readout.vram_note.is_some(),
+                "a missing VRAM total needs a reason"
+            );
         }
         // A source with no value must carry the reason in its note.
         let empty = HardwareReadout::default();

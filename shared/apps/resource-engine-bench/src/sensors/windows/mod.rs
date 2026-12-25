@@ -21,7 +21,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
-use super::SensorOptions;
+use super::{pages_to_bytes, SensorOptions};
 use crate::model::{AdapterRecord, BenchRecord, MemoryRecord, PowerRecord, JSONL_SCHEMA_VERSION};
 use dxgi::DxgiSource;
 use pdh::PdhSource;
@@ -51,8 +51,12 @@ impl Drop for Handle {
 
 impl WindowsSensorSource {
     pub fn new(options: SensorOptions) -> Result<Self, String> {
-        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
-            .map_err(|error| format!("SetProcessDpiAwarenessContext failed: {error}"))?;
+        // A host may already have set DPI awareness (manifest or an earlier
+        // reader); Windows then returns ERROR_ACCESS_DENIED. Sensors do not
+        // draw, so keep going instead of failing every later reading.
+        let _ = unsafe {
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        };
         let low_memory = Handle(
             unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) }
                 .map_err(|error| format!("CreateMemoryResourceNotification failed: {error}"))?,
@@ -149,6 +153,13 @@ impl SensorSource for WindowsSensorSource {
     }
 }
 
+/// Reads the chosen graphics adapter through DXGI only. It does not change
+/// DPI awareness, open PDH queries or create a low-memory handle, so the
+/// settings Monitor can call it on every refresh.
+pub fn probe_adapter(adapter_index: Option<u32>, node_index: u32) -> Result<AdapterRecord, String> {
+    Ok(DxgiSource::new(adapter_index, node_index)?.adapter())
+}
+
 /// Physical RAM in use and installed, from the same GlobalMemoryStatusEx
 /// call as the memory sensor. Returns `(used_bytes, total_bytes)`.
 pub fn physical_memory() -> Result<(u64, u64), String> {
@@ -174,10 +185,11 @@ fn memory_sample(low_memory: &Handle) -> Result<MemoryRecord, String> {
     let mut low = BOOL::default();
     unsafe { QueryMemoryResourceNotification(low_memory.0, &mut low) }
         .map_err(|error| format!("QueryMemoryResourceNotification failed: {error}"))?;
+    let page_size = performance.PageSize;
     Ok(MemoryRecord {
-        commit_bytes: performance.CommitTotal as u64,
-        commit_limit_bytes: performance.CommitLimit as u64,
-        available_bytes: performance.PhysicalAvailable as u64,
+        commit_bytes: pages_to_bytes(performance.CommitTotal, page_size),
+        commit_limit_bytes: pages_to_bytes(performance.CommitLimit, page_size),
+        available_bytes: pages_to_bytes(performance.PhysicalAvailable, page_size),
         low_memory_event: low.as_bool(),
         global_available_bytes: Some(status.ullAvailPhys),
     })
