@@ -526,7 +526,10 @@ fn handshake(address: SocketAddr, origin: &str) -> String {
 
 #[test]
 fn a_web_page_cannot_open_the_session() {
-    let address = listen(None);
+    // Explicit legacy settings file: never pick up a real per-user Jarvis
+    // settings file (Echo off there refuses every session on a developer PC).
+    let path = std::env::temp_dir().join(format!("lyfeos-echo-origin-{}.json", std::process::id()));
+    let address = listen(Some(path));
     for origin in ["https://evil.example", "http://127.0.0.1:3000", "null"] {
         let reply = handshake(address, &format!("Origin: {origin}\r\n"));
         assert!(reply.starts_with("HTTP/1.1 403"), "{origin}: {reply}");
