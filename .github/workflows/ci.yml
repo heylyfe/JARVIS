@@ -84,14 +84,19 @@ jobs:
             shared/crates/syntax-highlight
           )
           run_crate() {
+            local log status detail
+            log="$(mktemp)"
             set +e
-            "$@"
-            local status=$?
+            "$@" 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
             set -e
             if [ "$status" -ne 0 ]; then
               echo "::error title=cargo failure::$* exited with status $status"
+              detail="$(tail -n 80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')"
+              echo "::error title=failure detail::$detail"
               exit "$status"
             fi
+            rm -f "$log"
           }
           for crate in "${crates[@]}"; do
             echo "::group::cargo check $crate"
@@ -186,14 +191,19 @@ jobs:
             shared/crates/syntax-highlight
           )
           run_crate() {
+            local log status detail
+            log="$(mktemp)"
             set +e
-            "$@"
-            local status=$?
+            "$@" 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
             set -e
             if [ "$status" -ne 0 ]; then
               echo "::error title=cargo failure::$* exited with status $status"
+              detail="$(tail -n 80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')"
+              echo "::error title=failure detail::$detail"
               exit "$status"
             fi
+            rm -f "$log"
           }
           for crate in "${crates[@]}"; do
             echo "::group::cargo check $crate"
