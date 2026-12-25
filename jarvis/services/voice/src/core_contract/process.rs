@@ -140,11 +140,12 @@ struct ProcessConnection {
 impl ProcessConnection {
     fn spawn(config: &WorkerProcessConfig) -> VoiceResult<Self> {
         let mut command = Command::new(&config.executable);
+        // stderr is inherited so a worker that dies at startup explains why on
+        // the host console instead of failing silently.
         command
             .args(&config.args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stdout(Stdio::piped());
         let mut child = ProcessTree::spawn(&mut command).map_err(|error| {
             VoiceError::Core(format!(
                 "failed to start voice worker {}: {error}",

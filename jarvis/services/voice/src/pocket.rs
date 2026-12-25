@@ -95,8 +95,8 @@ impl PocketTtsProvider {
             .env("HF_HOME", &self.home)
             .env("HF_HUB_OFFLINE", "1")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::null());
+        // stderr is inherited so a server that fails to start says why.
         let process = ProcessTree::spawn(&mut command).map_err(|error| {
             VoiceError::Tts(format!(
                 "could not start {}: {error}",

@@ -83,11 +83,12 @@ impl ServedAsrProvider {
 
     fn start(&self) -> VoiceResult<Worker> {
         let mut command = Command::new(&self.executable);
+        // stderr is inherited so a worker that dies at startup explains why on
+        // the host console instead of failing silently.
         command
             .args(&self.arguments)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stdout(Stdio::piped());
         let mut process = ProcessTree::spawn(&mut command).map_err(|error| {
             VoiceError::Asr(format!(
                 "could not start {}: {error}",
