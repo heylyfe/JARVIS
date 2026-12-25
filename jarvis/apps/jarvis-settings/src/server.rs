@@ -3247,11 +3247,20 @@ mod tests {
     #[test]
     fn monitor_drops_an_engine_that_exits_during_its_probe() {
         let server = start_test_server(None);
+        // Bind a port no other test uses, so the in-use check before starting
+        // another test's fake engine cannot see this probe server.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 19932, "context_tokens": 8192, "threads": null, "gpu_device": null})),
+        );
+        assert_eq!(status, 200, "{value}");
         let script = r#"#!/usr/bin/env python3
 import os, socket
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", 9931))
+s.bind(("127.0.0.1", 19932))
 s.listen(1)
 print("listening", flush=True)
 c, _ = s.accept()

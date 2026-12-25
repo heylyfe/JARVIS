@@ -1117,15 +1117,19 @@ mod tests {
             let status = engine.status();
             if status.state == "failed" {
                 assert_eq!(status.exit_code, Some(7));
-                let error = status.error.unwrap();
+                let error = status.error.as_deref().unwrap_or("");
                 assert!(error.contains("exited with code 7"), "{error}");
-                assert!(status
+                // The stderr reader thread can append its last line just after
+                // the process exit is noticed; wait for that line.
+                if status
                     .log_tail
                     .iter()
-                    .any(|line| line.contains("error: failed to load model")));
-                break;
+                    .any(|line| line.contains("error: failed to load model"))
+                {
+                    break;
+                }
             }
-            assert!(Instant::now() < deadline, "engine never failed: {status:?}");
+            assert!(Instant::now() < deadline, "engine never failed with its log: {status:?}");
             thread::sleep(Duration::from_millis(20));
         }
     }
