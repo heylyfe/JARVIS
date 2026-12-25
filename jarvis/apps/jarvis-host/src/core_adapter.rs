@@ -130,14 +130,18 @@ impl HostCoreAdapter {
         Self::with_native_apps_and_notes(apps, NoteVault::from_user())
     }
 
+    /// On Linux the Windows app shortcut table is empty. Live voice still
+    /// starts, with Core commands, notes, Echo tasks and answers working.
     #[cfg(not(windows))]
     pub fn with_native_apps_and_notes(
-        _apps: VoiceAppTable,
-        _notes: NoteVault,
+        apps: VoiceAppTable,
+        notes: NoteVault,
     ) -> VoiceResult<Self> {
-        Err(VoiceError::Core(
-            "native per-user app launching requires Windows".to_string(),
-        ))
+        let core = JarvisCore::builder()
+            .with_model_reload_cooldown(MODEL_RELOAD_COOLDOWN)
+            .build()
+            .map_err(|error| VoiceError::Core(error.to_string()))?;
+        Ok(Self::with_core_and_apps(core, apps, notes))
     }
 
     pub fn with_core(core: JarvisCore) -> Self {

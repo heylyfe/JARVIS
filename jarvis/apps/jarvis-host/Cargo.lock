@@ -408,6 +408,7 @@ dependencies = [
  "freefall-lines",
  "getrandom 0.3.4",
  "jarvis-pill",
+ "jarvis-settings",
  "notifications-core",
  "resource-engine",
  "resource-engine-bench",

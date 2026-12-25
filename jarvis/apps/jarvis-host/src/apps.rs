@@ -148,9 +148,12 @@ impl VoiceAppTable {
         Self::load_with_roots(Path::new(&system_root), Path::new(&local_app_data))
     }
 
+    /// On Linux and other non-Windows systems the Windows app shortcuts
+    /// (Notepad, Snipping Tool, ...) do not exist. The table is empty instead
+    /// of stopping live voice, so speech, Echo tasks and Core commands still work.
     #[cfg(not(windows))]
     pub fn load_system() -> Result<Self, String> {
-        Err("live voice app commands require Windows; tests use VoiceAppTable::load".to_string())
+        Ok(Self::default())
     }
 
     pub fn resolve(&self, text: &str) -> Option<&VoiceApp> {
@@ -169,5 +172,17 @@ impl VoiceAppTable {
 
     pub fn iter(&self) -> impl Iterator<Item = &VoiceApp> {
         self.apps.iter()
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_live_voice_starts_with_no_windows_app_shortcuts() {
+        let table = VoiceAppTable::load_system().expect("Linux live voice has no Windows app shortcuts");
+        assert!(table.resolve("open notepad").is_none());
+        assert_eq!(table.iter().count(), 0);
     }
 }
