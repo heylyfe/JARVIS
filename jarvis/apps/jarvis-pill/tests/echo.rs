@@ -1,11 +1,11 @@
 use design_tokens::TokenSet;
 use jarvis_pill::paint::{
-    echo_button, hit_rects, paint_echo, paint_echo_outline, visible_rects, Canvas, ECHO_PILL_HEIGHT,
-    TOP_MARGIN,
+    echo_button, hit_rects, hit_rects_at, paint_echo, paint_echo_outline, pill_hit_rects,
+    visible_rects, visible_rects_at, Canvas, ECHO_PILL_HEIGHT, TOP_MARGIN,
 };
 use jarvis_pill::{
-    paint_send_card, Colors, EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel,
-    EchoOutline, EchoRenderer, EchoState, SendCard, OUTLINE_THICKNESS_PX,
+    paint_send_card, ButtonPresses, Colors, EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode,
+    EchoModel, EchoOutline, EchoRenderer, EchoState, SendCard, OUTLINE_THICKNESS_PX,
 };
 use notifications_core::{PolicyState, SystemPresence};
 use settings::{
@@ -14,6 +14,7 @@ use settings::{
 };
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn ms(value: u64) -> Duration {
@@ -623,4 +624,147 @@ fn visible_rects_merge_adjacent_rows_and_skip_gaps() {
         visible_rects(&canvas),
         vec![[1, 0, 2, 2], [4, 0, 6, 2]]
     );
+}
+
+#[test]
+fn empty_hidden_or_faint_pills_catch_no_clicks_through_buttons() {
+    let button = [[4, 0, 6, 2]];
+    let empty = Canvas {
+        width: 0,
+        height: 0,
+        pixels: Vec::new(),
+    };
+    assert!(hit_rects(&empty, &button).is_empty());
+    assert!(hit_rects_at(&empty, &button, 1.0).is_empty());
+    let clear = Canvas {
+        width: 6,
+        height: 4,
+        pixels: vec![0; 6 * 4 * 4],
+    };
+    assert!(hit_rects(&clear, &button).is_empty(), "empty canvas with button rects");
+
+    let mut pixels = vec![0u8; 6 * 4 * 4];
+    for x in 1..3 {
+        pixels[(1 * 6 + x) * 4 + 3] = 255;
+    }
+    let canvas = Canvas {
+        width: 6,
+        height: 4,
+        pixels,
+    };
+    assert!(
+        pill_hit_rects(false, &canvas, &button, 1.0).is_empty(),
+        "a hidden pill catches no clicks"
+    );
+    let clipped = pill_hit_rects(true, &canvas, &[[-4, -4, 2, 2], [4, 0, 9, 9]], 1.0);
+    assert!(clipped.contains(&[0, 0, 2, 2]));
+    assert!(clipped.contains(&[4, 0, 6, 4]));
+    assert!(
+        clipped
+            .iter()
+            .all(|[left, top, right, bottom]| *left >= 0
+                && *top >= 0
+                && *right <= 6
+                && *bottom <= 4
+                && left < right
+                && top < bottom),
+        "button rects stay inside the canvas: {clipped:?}"
+    );
+    assert_eq!(
+        hit_rects_at(&canvas, &[[6, 0, 9, 2]], 1.0),
+        visible_rects(&canvas),
+        "a button outside the canvas is dropped"
+    );
+
+    // Alpha 255 times 0.001 rounds to 0, as finish_echo_pixels does; 0.003
+    // keeps one alpha step, so it is still visible and clickable.
+    assert!(visible_rects_at(&canvas, 0.001).is_empty());
+    assert!(hit_rects_at(&canvas, &[[4, 0, 6, 2]], 0.001).is_empty());
+    assert!(!visible_rects_at(&canvas, 0.003).is_empty());
+    assert!(hit_rects_at(&canvas, &[[4, 0, 6, 2]], 0.003).contains(&[4, 0, 6, 2]));
+}
+
+#[test]
+fn a_button_press_needs_the_same_button_from_mouse_down_to_mouse_up() {
+    let rect = [100, 20, 192, 52];
+    let keys = |key: &str| vec![key.to_string()];
+    let mut clicks = ButtonPresses::default();
+
+    // A redraw with the same buttons keeps a press that is under way.
+    clicks.set_buttons(&[rect], &keys("Paused:GoOn"));
+    clicks.mouse_down(120, 30, false);
+    clicks.set_buttons(&[rect], &keys("Paused:GoOn"));
+    clicks.mouse_up(120, 30, false);
+    assert_eq!(clicks.take_pressed(), Some(0));
+    assert_eq!(clicks.take_pressed(), None);
+
+    // A different button at the same place cancels the held press.
+    clicks.mouse_down(120, 30, false);
+    clicks.set_buttons(&[rect], &keys("Frozen:Resume"));
+    clicks.mouse_up(120, 30, false);
+    assert_eq!(clicks.take_pressed(), None, "stale press fired the new button");
+    clicks.mouse_down(120, 30, false);
+    clicks.mouse_up(120, 30, false);
+    assert_eq!(clicks.take_pressed(), Some(0), "the new button works normally");
+
+    // A button that leaves mid-click cannot fire when it comes back.
+    clicks.mouse_down(120, 30, false);
+    clicks.set_buttons(&[], &[]);
+    clicks.mouse_up(120, 30, false);
+    clicks.set_buttons(&[rect], &keys("Paused:GoOn"));
+    clicks.mouse_up(120, 30, false);
+    assert_eq!(clicks.take_pressed(), None);
+
+    // Presses outside the button, or carried by Echo's own input, do not count.
+    clicks.mouse_down(10, 10, false);
+    clicks.mouse_up(120, 30, false);
+    assert_eq!(clicks.take_pressed(), None);
+    clicks.mouse_down(120, 30, true);
+    clicks.mouse_up(120, 30, false);
+    assert_eq!(clicks.take_pressed(), None);
+    clicks.mouse_down(120, 30, false);
+    clicks.mouse_up(120, 30, true);
+    assert_eq!(clicks.take_pressed(), None);
+
+    // A change after the release clears a press that was not read yet, and
+    // clear() drops a held press as well.
+    clicks.mouse_down(120, 30, false);
+    clicks.mouse_up(120, 30, false);
+    clicks.set_buttons(&[rect], &keys("Frozen:Resume"));
+    assert_eq!(clicks.take_pressed(), None);
+    clicks.mouse_down(120, 30, false);
+    clicks.clear();
+    clicks.set_buttons(&[rect], &keys("Frozen:Resume"));
+    clicks.mouse_up(120, 30, false);
+    assert_eq!(clicks.take_pressed(), None);
+}
+
+#[test]
+fn button_names_change_with_the_button_even_at_the_same_rectangle() {
+    let frame = |state| EchoFrame {
+        state,
+        label: state.label(),
+        detail: None,
+        opacity: 1.0,
+        show_pill: true,
+        card: None,
+        outline: None,
+    };
+    assert_eq!(frame(EchoState::Paused).button_keys(), vec!["Paused:GoOn"]);
+    assert_eq!(frame(EchoState::Frozen).button_keys(), vec!["Frozen:Resume"]);
+    assert!(frame(EchoState::Done).button_keys().is_empty());
+
+    let card = |id| SendCard {
+        id,
+        ..SendCard::default()
+    };
+    let mut with_card = frame(EchoState::Sending);
+    with_card.card = Some(Arc::new(card(7)));
+    assert_eq!(
+        with_card.button_keys(),
+        vec!["send:7:0", "send:7:1"],
+        "the card id and button order name each button"
+    );
+    with_card.card = Some(Arc::new(card(8)));
+    assert_eq!(with_card.button_keys(), vec!["send:8:0", "send:8:1"]);
 }

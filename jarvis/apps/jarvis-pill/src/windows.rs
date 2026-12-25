@@ -12,7 +12,7 @@
 //! - Solid pixels painted by [`crate::paint`]; no DWM blur or acrylic.
 #![allow(unsafe_code)]
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io;
 use std::mem::{size_of, zeroed};
@@ -30,6 +30,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, RGN_OR, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(test)]
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS};
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
@@ -48,33 +50,26 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::paint::{
-    echo_button, hit_rects, paint, paint_echo, paint_echo_outline, pill_notice_text, pill_text,
+    echo_button, paint, paint_echo, paint_echo_outline, pill_hit_rects, pill_notice_text, pill_text,
     Canvas, Colors, EchoRenderer, PillRenderer, TextRun, ECHO_PILL_HEIGHT, ECHO_PILL_WIDTH,
     TOP_MARGIN,
 };
-use crate::{centered_x, dpi_scale, paint_send_card, EchoFrame, PillFrame, ECHO_INPUT};
+use crate::{centered_x, dpi_scale, paint_send_card, ButtonPresses, EchoFrame, PillFrame, ECHO_INPUT};
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
 thread_local! {
-    /// The buttons' places in the pill's window, while there are any.
-    static BUTTONS: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+    /// The buttons shown now and the press in progress.
+    static CLICKS: RefCell<ButtonPresses> = RefCell::new(ButtonPresses::default());
     /// The clickable rectangles last applied to the main window.
     static HIT: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
-    /// The button the mouse went down on.
-    static DOWN: Cell<Option<usize>> = const { Cell::new(None) };
-    static PRESSED: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// The button at this point, in the window's own pixels.
 fn on_button(x: i32, y: i32) -> Option<usize> {
-    BUTTONS.with_borrow(|buttons| {
-        buttons.iter().position(|[left, top, right, bottom]| {
-            (*left..*right).contains(&x) && (*top..*bottom).contains(&y)
-        })
-    })
+    CLICKS.with_borrow(|clicks| clicks.button_at(x, y))
 }
 
 fn point(lparam: LPARAM) -> (i32, i32) {
@@ -114,12 +109,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (x, y) = point(lparam);
             // SAFETY: reads the mark of the message being handled.
             let own = unsafe { GetMessageExtraInfo() } == ECHO_INPUT;
-            let button = on_button(x, y).filter(|_| !own);
-            if msg == WM_LBUTTONDOWN {
-                DOWN.set(button);
-            } else if DOWN.take() == button && button.is_some() {
-                PRESSED.set(button);
-            }
+            CLICKS.with_borrow_mut(|clicks| {
+                if msg == WM_LBUTTONDOWN {
+                    clicks.mouse_down(x, y, own);
+                } else {
+                    clicks.mouse_up(x, y, own);
+                }
+            });
             0
         }
         WM_SETCURSOR => {
@@ -304,55 +300,46 @@ impl Overlay {
 
     /// Lets the mouse reach the buttons and the painted pill only. Every
     /// transparent pixel stays click-through, and empty buttons keep the
-    /// whole window click-through.
-    fn set_interaction(&mut self, buttons: &[[i32; 4]], hit: &[[i32; 4]]) {
-        let before = BUTTONS.replace(buttons.to_vec());
-        if before != buttons {
-            DOWN.set(None);
-            PRESSED.set(None);
-        }
-        let want: &[[i32; 4]] = if buttons.is_empty() || hit.is_empty() {
-            &[]
-        } else {
-            hit
-        };
+    /// whole window click-through. A new button identity or no clickable
+    /// rectangle cancels a press that is under way.
+    fn set_interaction(&mut self, buttons: &[[i32; 4]], keys: &[String], hit: &[[i32; 4]]) {
+        let active = !buttons.is_empty() && !hit.is_empty();
+        let want: &[[i32; 4]] = if active { hit } else { &[] };
+        CLICKS.with_borrow_mut(|clicks| {
+            if active {
+                clicks.set_buttons(buttons, keys);
+            } else {
+                clicks.clear();
+            }
+        });
         if self.hit_region.as_slice() == want && self.interactive == !want.is_empty() {
             return;
         }
         if want.is_empty() {
-            self.set_click_through(true);
-            // SAFETY: our own window; a null region removes the old shape.
-            unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
-            self.hit_region.clear();
-            HIT.replace(Vec::new());
+            self.clear_region();
             return;
         }
-        // SAFETY: plain GDI calls on this thread with local handles.
+        // SAFETY: plain GDI calls on this thread with local handles. The
+        // guard deletes the region if any step before SetWindowRgn fails.
         let Some(region) = (unsafe { build_region(want) }) else {
             eprintln!(
                 "jarvis-pill: could not build the clickable region; the pill stays click-through"
             );
-            self.set_click_through(true);
-            // SAFETY: our own window; a null region removes any old shape.
-            unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
-            self.hit_region.clear();
-            HIT.replace(Vec::new());
+            self.clear_region();
             return;
         };
-        // SAFETY: our own window and a region we own. After success Windows
-        // owns the region; after failure it is still ours to delete.
-        if unsafe { SetWindowRgn(self.hwnd, region, 1) } == 0 {
-            eprintln!(
-                "jarvis-pill: could not set the clickable region ({}); the pill stays click-through",
-                io::Error::last_os_error()
-            );
+        let raw = region.into_raw();
+        // SAFETY: our own window and a region handed to Windows only on
+        // success; on failure we still own it and delete it below.
+        let set = unsafe { SetWindowRgn(self.hwnd, raw, 1) };
+        if set == 0 {
+            let error = io::Error::last_os_error();
             // SAFETY: SetWindowRgn failed, so the region is still ours.
-            unsafe { DeleteObject(region) };
-            self.set_click_through(true);
-            // SAFETY: our own window; a null region removes any old shape.
-            unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
-            self.hit_region.clear();
-            HIT.replace(Vec::new());
+            unsafe { DeleteObject(raw) };
+            eprintln!(
+                "jarvis-pill: could not set the clickable region ({error}); the pill stays click-through"
+            );
+            self.clear_region();
             return;
         }
         self.set_click_through(false);
@@ -360,36 +347,71 @@ impl Overlay {
         HIT.replace(want.to_vec());
     }
 
+    /// Goes back to a click-through window with no region and no press.
+    fn clear_region(&mut self) {
+        CLICKS.with_borrow_mut(|clicks| clicks.clear());
+        self.set_click_through(true);
+        // SAFETY: our own window; a null region removes the old shape, which
+        // Windows then deletes.
+        unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
+        self.hit_region.clear();
+        HIT.replace(Vec::new());
+    }
+
     fn hide_all(&mut self) {
-        self.set_interaction(&[], &[]);
+        self.set_interaction(&[], &[], &[]);
         hide_window(self.hwnd, &mut self.visible);
         hide_window(self.outline_hwnd, &mut self.outline_visible);
     }
 }
 
-/// A GDI region covering `rects`, relative to the window. Returns null when
-/// GDI cannot make it.
-unsafe fn build_region(rects: &[[i32; 4]]) -> Option<*mut c_void> {
-    // SAFETY: plain GDI calls with local handles; every handle is deleted on
-    // failure. On success the caller owns the returned region.
+/// Owns one GDI region handle until Windows takes it. Drop deletes it, so
+/// every early return releases the handle exactly once.
+struct Region(*mut c_void);
+
+impl Region {
+    fn handle(&self) -> *mut c_void {
+        self.0
+    }
+
+    /// Gives the handle to Windows without deleting it in Drop.
+    fn into_raw(self) -> *mut c_void {
+        let handle = self.0;
+        std::mem::forget(self);
+        handle
+    }
+}
+
+impl Drop for Region {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: this guard still owns the region handle.
+            unsafe { DeleteObject(self.0) };
+        }
+    }
+}
+
+/// A GDI region covering `rects`, relative to the window. Returns `None` when
+/// GDI cannot make it; partial handles are released by the guards.
+unsafe fn build_region(rects: &[[i32; 4]]) -> Option<Region> {
+    // SAFETY: plain GDI calls with local handles; `Region` deletes them on
+    // every return path. On success the caller owns the returned region.
     unsafe {
         let region = CreateRectRgn(0, 0, 0, 0);
         if region.is_null() {
             return None;
         }
+        let region = Region(region);
         for &[left, top, right, bottom] in rects {
             if left >= right || top >= bottom {
                 continue;
             }
             let piece = CreateRectRgn(left, top, right, bottom);
             if piece.is_null() {
-                DeleteObject(region);
                 return None;
             }
-            let combined = CombineRgn(region, region, piece, RGN_OR);
-            DeleteObject(piece);
-            if combined == 0 {
-                DeleteObject(region);
+            let piece = Region(piece);
+            if CombineRgn(region.handle(), region.handle(), piece.handle(), RGN_OR) == 0 {
                 return None;
             }
         }
@@ -690,7 +712,7 @@ impl PillRenderer for Overlay {
     type Error = io::Error;
 
     fn show(&mut self, frame: &PillFrame) -> io::Result<()> {
-        self.set_interaction(&[], &[]);
+        self.set_interaction(&[], &[], &[]);
         let target = self.target();
         self.last_target = Some(target);
         let mut runs = Vec::new();
@@ -747,11 +769,7 @@ impl EchoRenderer for Overlay {
                     (canvas, texts, button.into_iter().collect())
                 }
             };
-            let hit = if buttons.is_empty() {
-                Vec::new()
-            } else {
-                hit_rects(&canvas, &buttons)
-            };
+            let hit = pill_hit_rects(frame.show_pill, &canvas, &buttons, frame.opacity);
             let w = canvas.width as i32;
             let x = centered_x(target.work_left, target.work_right, w);
             update_layered(
@@ -761,10 +779,10 @@ impl EchoRenderer for Overlay {
                 target.work_top,
                 Some((&texts, target.scale, frame.opacity)),
             )?;
-            self.set_interaction(&buttons, &hit);
+            self.set_interaction(&buttons, &frame.button_keys(), &hit);
             show_window(self.hwnd, &mut self.visible);
         } else {
-            self.set_interaction(&[], &[]);
+            self.set_interaction(&[], &[], &[]);
             hide_window(self.hwnd, &mut self.visible);
         }
         if frame.outline.is_some_and(|outline| outline.opacity > 0.0) {
@@ -795,18 +813,49 @@ impl EchoRenderer for Overlay {
     }
 
     fn pressed(&mut self) -> Option<usize> {
-        PRESSED.take()
+        CLICKS.with_borrow_mut(|clicks| clicks.take_pressed())
     }
 }
 
 impl Drop for Overlay {
     fn drop(&mut self) {
-        // SAFETY: our own window handles, destroyed once.
+        CLICKS.with_borrow_mut(|clicks| clicks.clear());
+        HIT.replace(Vec::new());
+        // SAFETY: our own window handles, destroyed once. Windows destroys
+        // each window's region with the window.
         unsafe {
             if !self.outline_hwnd.is_null() {
                 DestroyWindow(self.outline_hwnd);
             }
             DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_guards_release_their_gdi_objects() {
+        // GDI handles are process-wide; measure after dropping whole batches
+        // so a window message or font from another test does not matter.
+        // SAFETY: reads the GDI object count of this process only.
+        let before = unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
+        for _ in 0..100 {
+            // SAFETY: plain GDI calls in a test process.
+            let region = unsafe { build_region(&[[0, 0, 10, 10], [10, 10, 20, 20]]) }
+                .expect("region");
+            assert!(!region.handle().is_null());
+            drop(region);
+        }
+        // SAFETY: reads the GDI object count of this process only.
+        let after = unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
+        if before > 0 {
+            assert!(
+                after <= before + 4,
+                "GDI objects grew from {before} to {after} after dropping 100 regions"
+            );
         }
     }
 }

@@ -379,16 +379,29 @@ pub fn paint_echo(frame: &EchoFrame, scale: f32, colors: &Colors) -> Canvas {
     canvas
 }
 
-/// Rectangles that catch the mouse for a painted canvas: every pixel with any
-/// alpha, plus the button rectangles. Coordinates are window pixels. Rows
-/// with the same span are merged so the list stays short.
-pub fn hit_rects(canvas: &Canvas, buttons: &[[i32; 4]]) -> Vec<[i32; 4]> {
-    let mut rects = visible_rects(canvas);
+/// Rectangles that catch the mouse for a full-opacity painted canvas: every
+/// pixel that stays visible at `opacity`, plus the button rectangles clipped
+/// to the canvas. An empty or invisible canvas catches nothing, even when
+/// button rectangles are passed. Coordinates are window pixels. Rows with the
+/// same span are merged so the list stays short.
+pub fn hit_rects_at(canvas: &Canvas, buttons: &[[i32; 4]], opacity: f32) -> Vec<[i32; 4]> {
+    let rects = visible_rects_at(canvas, opacity);
+    if rects.is_empty() {
+        return rects;
+    }
+    let width = canvas.width as i32;
+    let height = canvas.height as i32;
+    let mut rects = rects;
     for &[left, top, right, bottom] in buttons {
-        if left >= right || top >= bottom {
+        let rect = [
+            left.max(0),
+            top.max(0),
+            right.min(width),
+            bottom.min(height),
+        ];
+        if rect[0] >= rect[2] || rect[1] >= rect[3] {
             continue;
         }
-        let rect = [left, top, right, bottom];
         if !rects.contains(&rect) {
             rects.push(rect);
         }
@@ -396,14 +409,41 @@ pub fn hit_rects(canvas: &Canvas, buttons: &[[i32; 4]]) -> Vec<[i32; 4]> {
     rects
 }
 
+/// Hit rectangles for a full-opacity canvas at its frame opacity. A hidden
+/// pill has none.
+pub fn pill_hit_rects(
+    show_pill: bool,
+    canvas: &Canvas,
+    buttons: &[[i32; 4]],
+    opacity: f32,
+) -> Vec<[i32; 4]> {
+    if !show_pill {
+        return Vec::new();
+    }
+    hit_rects_at(canvas, buttons, opacity)
+}
+
+/// Rectangles that catch the mouse for a full-opacity painted canvas, plus
+/// the button rectangles.
+pub fn hit_rects(canvas: &Canvas, buttons: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    hit_rects_at(canvas, buttons, 1.0)
+}
+
 /// Rectangles covering every pixel with any alpha, merged into the fewest
 /// rectangles with equal horizontal span on adjacent rows.
 pub fn visible_rects(canvas: &Canvas) -> Vec<[i32; 4]> {
+    visible_rects_at(canvas, 1.0)
+}
+
+/// Rectangles covering every pixel that stays visible after `opacity` is
+/// applied, as the overlay does before `UpdateLayeredWindow`.
+pub fn visible_rects_at(canvas: &Canvas, opacity: f32) -> Vec<[i32; 4]> {
     let width = canvas.width as i32;
     let height = canvas.height as i32;
-    if width <= 0 || height <= 0 {
+    if width <= 0 || height <= 0 || opacity <= 0.0 {
         return Vec::new();
     }
+    let opacity = opacity.min(1.0);
     let width_usize = width as usize;
     let row_bytes = width_usize * 4;
     if canvas.pixels.len() < height as usize * row_bytes {
@@ -415,15 +455,23 @@ pub fn visible_rects(canvas: &Canvas) -> Vec<[i32; 4]> {
         let row = &canvas.pixels[y as usize * row_bytes..(y as usize + 1) * row_bytes];
         let mut spans: Vec<(i32, i32)> = Vec::new();
         let mut x = 0;
+        let visible = |x: i32| {
+            let alpha = row[x as usize * 4 + 3];
+            if opacity >= 1.0 {
+                alpha != 0
+            } else {
+                (alpha as f32 * opacity).round() as u8 != 0
+            }
+        };
         while x < width {
-            while x < width && row[x as usize * 4 + 3] == 0 {
+            while x < width && !visible(x) {
                 x += 1;
             }
             if x >= width {
                 break;
             }
             let left = x;
-            while x < width && row[x as usize * 4 + 3] != 0 {
+            while x < width && visible(x) {
                 x += 1;
             }
             spans.push((left, x));

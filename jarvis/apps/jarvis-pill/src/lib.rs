@@ -13,6 +13,7 @@
 //! The pill never captures audio; the mic meter only takes levels Voice
 //! already computed. With JARVIS off it shows nothing.
 
+mod clicks;
 mod echo;
 mod model;
 pub mod paint;
@@ -22,6 +23,7 @@ mod voice;
 #[cfg(windows)]
 pub mod windows;
 
+pub use clicks::ButtonPresses;
 pub use echo::{
     EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoState,
     OUTLINE_THICKNESS_PX,

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use design_tokens::pets;
-use jarvis_pill::paint::canvas_size;
+use jarvis_pill::paint::{canvas_size, TOP_MARGIN};
 use jarvis_pill::{
     apply_voice_event, ease_standard, input_from_voice, paint, Colors, PillConfig, PillInput,
     PillModel, PillState, Shape, NOTICE_HOLD, PET_LOOK_UP, PET_SLEEP_AFTER,
@@ -585,6 +585,55 @@ fn pet_size_is_read_from_settings_and_scales_the_drawing() {
     }
     assert_eq!(drawn_areas[1], drawn_areas[0] * 4, "medium is twice as wide and tall");
     assert_eq!(drawn_areas[2], drawn_areas[0] * 9, "large is three times as wide and tall");
+}
+
+#[test]
+fn pet_sizes_fit_the_fixed_overlay_canvas_at_fractional_scales() {
+    let colors = Colors::from_tokens();
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        let (w, h) = canvas_size(scale);
+        for size in [1u8, 2, 3] {
+            let config = PillConfig {
+                pet: pets::find("frog"),
+                pet_px: size,
+                reduced_motion: true,
+                ..PillConfig::default()
+            };
+            let (mut m, t0) = model(config);
+            m.apply(PillInput::Woken, t0);
+            let frame = m.frame(t0).unwrap();
+            let cx = w as f32 / 2.0;
+            let cy = (TOP_MARGIN + frame.shape.height / 2.0) * scale;
+            let half_w = frame.shape.width * scale / 2.0;
+            let half_h = frame.shape.height * scale / 2.0;
+            assert!(
+                cx - half_w >= 0.0
+                    && cx + half_w <= w as f32
+                    && cy - half_h >= 0.0
+                    && cy + half_h <= h as f32,
+                "{size}x pet pill {:.1}x{:.1} does not fit {w}x{h} at {scale}",
+                frame.shape.width * scale,
+                frame.shape.height * scale
+            );
+            let canvas = paint(&frame, scale, &colors);
+            for y in 0..canvas.height {
+                for x in 0..canvas.width {
+                    let alpha = canvas.pixels[((y * canvas.width + x) * 4 + 3) as usize];
+                    if alpha == 0 {
+                        continue;
+                    }
+                    let (xf, yf) = (x as f32 + 0.5, y as f32 + 0.5);
+                    assert!(
+                        xf >= cx - half_w - 1.0
+                            && xf <= cx + half_w + 1.0
+                            && yf >= cy - half_h - 1.0
+                            && yf <= cy + half_h + 1.0,
+                        "{size}x pet paints outside its pill at {scale}: {x},{y}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

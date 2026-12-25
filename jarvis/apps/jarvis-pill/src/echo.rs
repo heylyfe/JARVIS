@@ -175,6 +175,21 @@ pub struct EchoFrame {
     pub outline: Option<EchoOutline>,
 }
 
+impl EchoFrame {
+    /// Names of the buttons in this frame, in button order. A click counts
+    /// only when the name stays the same from mouse down to mouse up, so a
+    /// different button at the same place never gets the click.
+    pub fn button_keys(&self) -> Vec<String> {
+        match (&self.card, self.state.button_action()) {
+            (Some(card), _) => (0..2)
+                .map(|index| format!("send:{}:{index}", card.id))
+                .collect(),
+            (None, Some(action)) => vec![format!("{:?}:{action:?}", self.state)],
+            (None, None) => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct EchoModel {
     config: EchoConfig,
