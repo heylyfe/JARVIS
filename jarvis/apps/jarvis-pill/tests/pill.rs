@@ -468,6 +468,66 @@ fn settings_choose_the_pet_and_it_is_drawn_inside_the_pill() {
 }
 
 #[test]
+fn pet_size_is_read_from_settings_and_scales_the_drawing() {
+    let key = jarvis_pill::settings::JARVIS_PILL_PET_SIZE;
+    let read = |value: SettingValue| {
+        let values = BTreeMap::from([(key.to_string(), value)]);
+        jarvis_pill::settings::config_from_values(&values)
+    };
+    assert_eq!(PillConfig::default().pet_px, 2);
+    assert_eq!(read(SettingValue::Integer(1)).unwrap().pet_px, 1);
+    assert_eq!(read(SettingValue::Integer(3)).unwrap().pet_px, 3);
+    assert_eq!(read(SettingValue::Integer(9)).unwrap().pet_px, 2, "unknown size falls back");
+    assert!(read(SettingValue::from("big")).is_err());
+
+    let colors = Colors::from_tokens();
+    // A clear pet keeps the same pill shape and content position as the frog,
+    // so only the pet's own pixels differ between the two drawings.
+    let clear = format!("PET1|Clear|{0}|{0}", ".".repeat(256));
+    let clear_pet = pets::find(&clear).unwrap();
+    let mut drawn_areas = Vec::new();
+    for size in [1u8, 2, 3] {
+        let config = PillConfig {
+            pet: pets::find("frog"),
+            pet_px: size,
+            reduced_motion: true,
+            ..PillConfig::default()
+        };
+        let (mut m, t0) = model(config.clone());
+        m.apply(PillInput::Woken, t0);
+        let frame = m.frame(t0).unwrap();
+        assert_eq!(frame.pet_px, size);
+        if size == 3 {
+            assert_eq!(frame.shape.height, 56.0, "large pet gets a taller pill");
+            assert!(frame.shape.width > Shape::for_state(PillState::Listening).width);
+        } else {
+            assert_eq!(frame.shape.height, 40.0);
+        }
+        let with_pet = paint(&frame, 1.0, &colors);
+        let bare_config = PillConfig { pet: Some(clear_pet.clone()), ..config };
+        let (mut bare, _) = model(bare_config);
+        bare.apply(PillInput::Woken, t0);
+        let without = paint(&bare.frame(t0).unwrap(), 1.0, &colors);
+        let left = (with_pet.width as f32 / 2.0 - frame.shape.width / 2.0) as usize;
+        let start = left + 8;
+        let end = (left + 10 + 16 * size as usize + 6).min(with_pet.width as usize);
+        let mut changed = 0usize;
+        for y in 0..with_pet.height as usize {
+            for x in start..end {
+                let i = (y * with_pet.width as usize + x) * 4;
+                if with_pet.pixels[i..i + 4] != without.pixels[i..i + 4] {
+                    changed += 1;
+                }
+            }
+        }
+        drawn_areas.push(changed);
+        assert!(changed > 0, "size {size} must draw the pet");
+    }
+    assert_eq!(drawn_areas[1], drawn_areas[0] * 4, "medium is twice as wide and tall");
+    assert_eq!(drawn_areas[2], drawn_areas[0] * 9, "large is three times as wide and tall");
+}
+
+#[test]
 fn thinking_dots_fill_once_and_stop() {
     let (mut m, t0) = model(PillConfig {
         pet: None,

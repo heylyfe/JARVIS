@@ -70,6 +70,8 @@ pub struct PillConfig {
     pub show_over_fullscreen: bool,
     /// The pixel pet at the left of the pill. `None` draws the rose dot.
     pub pet: Option<Arc<Pet>>,
+    /// Pet size in DIP per picture pixel: 1 small, 2 medium, 3 large.
+    pub pet_px: u8,
 }
 
 impl Default for PillConfig {
@@ -84,6 +86,7 @@ impl Default for PillConfig {
             error_hold: Duration::from_millis(2_500),
             show_over_fullscreen: false,
             pet: pets::find(pets::DEFAULT),
+            pet_px: 2,
         }
     }
 }
@@ -100,10 +103,11 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// The largest pill, so overlays can size their window once.
+    /// The largest pill, so overlays can size their window once. Large pets
+    /// (size 3) make the pill 56 DIP tall and 16 DIP wider.
     pub const MAX: Shape = Shape {
-        width: 248.0 + GUEST_WIDTH,
-        height: 40.0,
+        width: 248.0 + GUEST_WIDTH + 16.0,
+        height: 56.0,
         opacity: 1.0,
     };
 
@@ -156,6 +160,8 @@ pub struct PillFrame {
     /// Glyph opacity, so content fades in after the outline grows.
     pub content_opacity: f32,
     pub pet: Option<PetPose>,
+    /// Pet size in DIP per picture pixel: 1 small, 2 medium, 3 large.
+    pub pet_px: u8,
     /// Another model the person called, such as Gemma. The pill then has
     /// another colour and carries this name.
     pub guest: Option<&'static str>,
@@ -276,6 +282,10 @@ impl PillModel {
         let mut shape = Shape::for_state(state);
         if self.guest.is_some() && state != PillState::Hidden {
             shape.width += GUEST_WIDTH;
+        }
+        if state != PillState::Hidden && self.config.pet.is_some() && self.config.pet_px >= 3 {
+            shape.height = 56.0;
+            shape.width += 16.0;
         }
         shape
     }
@@ -425,6 +435,7 @@ impl PillModel {
                 .flatten(),
             content_opacity,
             pet: self.config.pet.clone().map(|pet| self.pose(pet, held)),
+            pet_px: self.config.pet_px.clamp(1, 3),
             guest: self.guest,
         })
     }

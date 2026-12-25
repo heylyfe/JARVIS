@@ -7,9 +7,11 @@
 //! server. Missing page script files are shown by the page's own fallback.
 //!
 //! On Windows the tray icon has Open settings, Start engine, Stop engine,
-//! Unload model and Quit. Closing the window hides it to the tray; Quit stops
+//! Unload model and Quit, and shows the chosen pixel pet (or the Jarvis logo
+//! when the pet is off). Closing the window hides it to the tray; Quit stops
 //! any running engine before the process exits. Linux has no tray here, so
-//! closing the window stops running engines and exits.
+//! closing the window stops running engines and exits; pet settings are still
+//! saved for the wake pill host on Linux.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -17,6 +19,7 @@ use std::time::Duration;
 
 use jarvis_settings::app::{self, Args};
 use jarvis_settings::server::{self, AppState};
+use jarvis_settings::settings::PetConfig;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -63,6 +66,8 @@ fn tray_action(id: &str) -> Option<TrayAction> {
 #[derive(Debug)]
 enum UserEvent {
     Focus,
+    /// Saved settings changed; the tray icon follows the chosen pet.
+    SettingsChanged,
     #[cfg_attr(not(windows), allow(dead_code))]
     TrayMenu(String),
     TrayActionDone(Result<String, String>),
@@ -110,6 +115,10 @@ fn run(args: Args) -> Result<(), String> {
     state.set_focus_handler(Some(Box::new(move || {
         let _ = focus_proxy.send_event(UserEvent::Focus);
     })));
+    let settings_proxy = proxy.clone();
+    state.set_settings_changed_handler(Some(Box::new(move || {
+        let _ = settings_proxy.send_event(UserEvent::SettingsChanged);
+    })));
     let (_base, addr) = server::start_server(Arc::clone(&state), &args.host, args.port)?;
     let url = format!("http://{}:{}/", app::client_host(&args.host), addr.port());
 
@@ -155,7 +164,7 @@ fn run(args: Args) -> Result<(), String> {
             Event::NewEvents(StartCause::Init) => {
                 #[cfg(windows)]
                 {
-                    match create_tray(proxy.clone()) {
+                    match create_tray(proxy.clone(), &state.pet_settings()) {
                         Ok(handle) => {
                             tray = Some(handle);
                             tray_available = true;
@@ -198,6 +207,18 @@ fn run(args: Args) -> Result<(), String> {
                 }
             }
             Event::UserEvent(UserEvent::Focus) => focus_window(&window),
+            Event::UserEvent(UserEvent::SettingsChanged) => {
+                #[cfg(windows)]
+                {
+                    if let Some(handle) = tray.as_ref() {
+                        refresh_tray_icon(handle, &state.pet_settings());
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = &state;
+                }
+            }
             Event::UserEvent(UserEvent::TrayMenu(id)) => match tray_action(&id) {
                 Some(TrayAction::OpenSettings) => focus_window(&window),
                 Some(TrayAction::Quit) => {
@@ -367,15 +388,42 @@ fn logo_icon() -> Option<WindowIcon> {
     WindowIcon::from_rgba(rgba, width, height).ok()
 }
 
+/// The RGBA image for the tray: the chosen pixel pet, or the Jarvis logo when
+/// the pet is off, missing or unknown.
+fn tray_rgba_for(pet: &PetConfig) -> (Vec<u8>, u32, u32) {
+    jarvis_settings::pet::tray_rgba(pet).unwrap_or_else(logo_rgba)
+}
+
 #[cfg(windows)]
 struct TrayHandle {
-    _icon: tray_icon::TrayIcon,
+    icon: tray_icon::TrayIcon,
     _menu: tray_icon::menu::Menu,
     _items: Vec<tray_icon::menu::MenuItem>,
 }
 
 #[cfg(windows)]
-fn create_tray(proxy: EventLoopProxy<UserEvent>) -> Result<TrayHandle, String> {
+impl TrayHandle {
+    fn update_icon(&self, pet: &PetConfig) {
+        use tray_icon::Icon;
+        let (rgba, width, height) = tray_rgba_for(pet);
+        match Icon::from_rgba(rgba, width, height) {
+            Ok(icon) => {
+                if let Err(error) = self.icon.set_icon(Some(icon)) {
+                    eprintln!("jarvis-settings-window: could not update the tray icon: {error}");
+                }
+            }
+            Err(error) => eprintln!("jarvis-settings-window: invalid tray icon: {error}"),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn refresh_tray_icon(handle: &TrayHandle, pet: &PetConfig) {
+    handle.update_icon(pet);
+}
+
+#[cfg(windows)]
+fn create_tray(proxy: EventLoopProxy<UserEvent>, pet: &PetConfig) -> Result<TrayHandle, String> {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIconBuilder};
 
@@ -400,7 +448,7 @@ fn create_tray(proxy: EventLoopProxy<UserEvent>) -> Result<TrayHandle, String> {
         let _ = menu_proxy.send_event(UserEvent::TrayMenu(event.id.0));
     }));
 
-    let (rgba, width, height) = logo_rgba();
+    let (rgba, width, height) = tray_rgba_for(pet);
     let icon = Icon::from_rgba(rgba, width, height).map_err(|error| error.to_string())?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu.clone()))
@@ -410,7 +458,7 @@ fn create_tray(proxy: EventLoopProxy<UserEvent>) -> Result<TrayHandle, String> {
         .build()
         .map_err(|error| error.to_string())?;
     Ok(TrayHandle {
-        _icon: tray,
+        icon: tray,
         _menu: menu,
         _items: items,
     })
@@ -446,6 +494,29 @@ mod tests {
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
         let center = ((16 * 32 + 16) * 4) as usize;
         assert_eq!(&rgba[center..center + 4], &[24, 69, 245, 255]);
+    }
+
+    #[test]
+    fn tray_icon_uses_the_chosen_pet_or_falls_back_to_the_logo() {
+        let pet = PetConfig {
+            enabled: true,
+            pet: "cat".to_string(),
+            size: 2,
+        };
+        let (rgba, width, height) = tray_rgba_for(&pet);
+        assert_eq!((width, height), (32, 32));
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 0], "corner stays transparent");
+        assert!(rgba.chunks(4).any(|px| px[3] == 255), "the pet draws pixels");
+        let (logo, _, _) = logo_rgba();
+        assert_ne!(rgba, logo, "the tray icon is the pet, not the logo");
+        for off in [
+            PetConfig { enabled: false, ..pet.clone() },
+            PetConfig { pet: "none".to_string(), ..pet.clone() },
+            PetConfig { pet: "dinosaur".to_string(), ..pet },
+        ] {
+            assert_eq!(tray_rgba_for(&off).0, logo);
+        }
     }
 
     #[test]

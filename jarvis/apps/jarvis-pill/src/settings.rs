@@ -8,6 +8,10 @@ use design_tokens::pets::{self, Pet};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Pet size written by the Jarvis settings page (1 small, 2 medium, 3 large).
+/// Kept local so the shared LyfeOS schema stays unchanged.
+pub const JARVIS_PILL_PET_SIZE: &str = "jarvis.pill.pet_size";
+
 pub fn config_from_values(
     values: &BTreeMap<String, SettingValue>,
 ) -> Result<PillConfig, ProviderError> {
@@ -22,6 +26,7 @@ pub fn config_from_values(
         reduced_motion: flag(values, JARVIS_PILL_REDUCED_MOTION, defaults.reduced_motion)?
             || flag(values, REDUCED_MOTION_SETTING, false)?,
         pet: pet(values, defaults.pet.clone())?,
+        pet_px: pet_size(values, defaults.pet_px)?,
         ..defaults
     })
 }
@@ -69,6 +74,7 @@ pub fn config_from_backend(backend: &mut dyn SettingsBackend) -> Result<PillConf
     let mut values = BTreeMap::new();
     for key in [
         JARVIS_PILL_COMPANION,
+        JARVIS_PILL_PET_SIZE,
         JARVIS_PILL_ENABLED,
         JARVIS_PILL_SHOW_OVER_FULLSCREEN,
         JARVIS_PILL_REDUCED_MOTION,
@@ -97,6 +103,26 @@ fn pet(
         Some(id) => Ok(pets::find(id).or(default)),
         None => Err(ProviderError::new(format!(
             "{JARVIS_PILL_COMPANION} must be text"
+        ))),
+    }
+}
+
+/// A size this version cannot read falls back quietly to the default, like an
+/// unknown pet id.
+fn pet_size(
+    values: &BTreeMap<String, SettingValue>,
+    default: u8,
+) -> Result<u8, ProviderError> {
+    let Some(value) = values.get(JARVIS_PILL_PET_SIZE) else {
+        return Ok(default);
+    };
+    match value.as_integer() {
+        Some(1) => Ok(1),
+        Some(2) => Ok(2),
+        Some(3) => Ok(3),
+        Some(_) => Ok(default),
+        None => Err(ProviderError::new(format!(
+            "{JARVIS_PILL_PET_SIZE} must be a whole number"
         ))),
     }
 }

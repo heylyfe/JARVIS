@@ -108,8 +108,9 @@ impl Colors {
 
 /// Where the mark ends and the rest begins, from the pill's left edge.
 fn content_left(frame: &PillFrame) -> f32 {
-    if frame.pet.is_some() {
-        48.0
+    if let Some(_) = frame.pet {
+        let pet_px = frame.pet_px.clamp(1, 3) as f32;
+        10.0 + pet_px * SIZE as f32 + 6.0
     } else {
         36.0
     }
@@ -194,7 +195,7 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
         .as_ref()
         .filter(|_| frame.state != PillState::Hidden);
     if let Some(pose) = pet {
-        c.pet(pose, left + u(10.0), cy, scale, a);
+        c.pet(pose, left + u(10.0), cy, scale, a, frame.pet_px.clamp(1, 3));
     } else if frame.state != PillState::Hidden {
         let mark = if frame.state == PillState::Error {
             colors.error
@@ -377,16 +378,18 @@ pub fn paint_echo_outline(frame: &EchoFrame, width: u32, height: u32, colors: &C
 }
 
 impl Canvas {
-    /// The pet, vertically centred on `cy`, 32 DIP or a little less: every
+    /// The pet, centred on `cy` in a slot `pet_px * 16` DIP wide: every
     /// drawn pixel is the same whole number of real ones.
-    fn pet(&mut self, pose: &PetPose, left: f32, cy: f32, scale: f32, alpha: f32) {
-        let px = ((2.0 * scale) as u32).max(1);
+    fn pet(&mut self, pose: &PetPose, left: f32, cy: f32, scale: f32, alpha: f32, pet_px: u8) {
+        // Whole physical pixels, never larger than the slot at fractional DPI.
+        let px = ((pet_px as f32 * scale).floor() as u32).max(1);
         let half = (SIZE as u32 * px) as f32 / 2.0;
-        let room = 16.0 * scale - half;
+        let slot = pet_px as f32 * SIZE as f32 * scale;
+        let room = (slot - 2.0 * half) / 2.0;
         let hop = if pose.hop { 2.0 * scale } else { 0.0 };
         let (x0, y0) = (
-            (left + room).round() as u32,
-            (cy - half - hop).round() as u32,
+            (left + room).max(0.0).round() as u32,
+            (cy - half - hop).max(0.0).round() as u32,
         );
         for y in 0..SIZE {
             for x in 0..SIZE {
