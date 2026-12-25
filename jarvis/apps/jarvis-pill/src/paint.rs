@@ -379,6 +379,75 @@ pub fn paint_echo(frame: &EchoFrame, scale: f32, colors: &Colors) -> Canvas {
     canvas
 }
 
+/// Rectangles that catch the mouse for a painted canvas: every pixel with any
+/// alpha, plus the button rectangles. Coordinates are window pixels. Rows
+/// with the same span are merged so the list stays short.
+pub fn hit_rects(canvas: &Canvas, buttons: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    let mut rects = visible_rects(canvas);
+    for &[left, top, right, bottom] in buttons {
+        if left >= right || top >= bottom {
+            continue;
+        }
+        let rect = [left, top, right, bottom];
+        if !rects.contains(&rect) {
+            rects.push(rect);
+        }
+    }
+    rects
+}
+
+/// Rectangles covering every pixel with any alpha, merged into the fewest
+/// rectangles with equal horizontal span on adjacent rows.
+pub fn visible_rects(canvas: &Canvas) -> Vec<[i32; 4]> {
+    let width = canvas.width as i32;
+    let height = canvas.height as i32;
+    if width <= 0 || height <= 0 {
+        return Vec::new();
+    }
+    let width_usize = width as usize;
+    let row_bytes = width_usize * 4;
+    if canvas.pixels.len() < height as usize * row_bytes {
+        return Vec::new();
+    }
+    let mut finished: Vec<[i32; 4]> = Vec::new();
+    let mut active: Vec<[i32; 4]> = Vec::new();
+    for y in 0..height {
+        let row = &canvas.pixels[y as usize * row_bytes..(y as usize + 1) * row_bytes];
+        let mut spans: Vec<(i32, i32)> = Vec::new();
+        let mut x = 0;
+        while x < width {
+            while x < width && row[x as usize * 4 + 3] == 0 {
+                x += 1;
+            }
+            if x >= width {
+                break;
+            }
+            let left = x;
+            while x < width && row[x as usize * 4 + 3] != 0 {
+                x += 1;
+            }
+            spans.push((left, x));
+        }
+        let mut next: Vec<[i32; 4]> = Vec::with_capacity(spans.len());
+        for (left, right) in spans {
+            if let Some(index) = active
+                .iter()
+                .position(|rect| rect[0] == left && rect[2] == right && rect[3] == y)
+            {
+                let mut rect = active.remove(index);
+                rect[3] = y + 1;
+                next.push(rect);
+            } else {
+                next.push([left, y, right, y + 1]);
+            }
+        }
+        finished.extend(active.drain(..));
+        active = next;
+    }
+    finished.extend(active);
+    finished
+}
+
 pub fn paint_echo_outline(frame: &EchoFrame, width: u32, height: u32, colors: &Colors) -> Canvas {
     let mut canvas = Canvas {
         width,

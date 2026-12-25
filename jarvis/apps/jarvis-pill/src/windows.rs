@@ -4,7 +4,8 @@
 //! - Never takes focus: `WS_EX_NOACTIVATE`, `SW_SHOWNOACTIVATE`,
 //!   `MA_NOACTIVATE`, `SWP_NOACTIVATE`.
 //! - Click-through: `WS_EX_TRANSPARENT` + `HTTRANSPARENT`, except while Echo's
-//!   pill shows a button: then the button takes clicks, still without focus.
+//!   pill shows a button: then the window region is the painted pill and its
+//!   buttons, so only those catch clicks, still without focus.
 //! - No taskbar or Alt+Tab entry: `WS_EX_TOOLWINDOW`.
 //! - Per-monitor DPI v2 on the overlay's thread only; no admin, no hooks,
 //!   no injection, no registry writes.
@@ -19,13 +20,14 @@ use std::ptr::{copy_nonoverlapping, null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetDC,
-    GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
-    OUT_DEFAULT_PRECIS, TRANSPARENT,
+    CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateRectRgn, DeleteDC,
+    DeleteObject, DrawTextW, GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC,
+    ScreenToClient, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER,
+    ANTIALIASED_QUALITY, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, MONITORINFO,
+    MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, RGN_OR, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -33,21 +35,22 @@ use windows_sys::Win32::UI::HiDpi::{
     MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    GetMessageExtraInfo, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, LoadCursorW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+    GetForegroundWindow, GetMessageExtraInfo, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW,
     PeekMessageW, RegisterClassExW, SetCursor, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_EXSTYLE, HTCLIENT,
-    HTTRANSPARENT, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA,
+    HTTRANSPARENT, HWND_TOPMOST, IDC_HAND,
+    MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
     WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST,
     WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::paint::{
-    echo_button, paint, paint_echo, paint_echo_outline, pill_notice_text, pill_text, Canvas, Colors,
-    EchoRenderer, PillRenderer, TextRun, ECHO_PILL_HEIGHT, ECHO_PILL_WIDTH, TOP_MARGIN,
+    echo_button, hit_rects, paint, paint_echo, paint_echo_outline, pill_notice_text, pill_text,
+    Canvas, Colors, EchoRenderer, PillRenderer, TextRun, ECHO_PILL_HEIGHT, ECHO_PILL_WIDTH,
+    TOP_MARGIN,
 };
 use crate::{centered_x, dpi_scale, paint_send_card, EchoFrame, PillFrame, ECHO_INPUT};
 
@@ -80,14 +83,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     match msg {
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_NCHITTEST => {
-            let (x, y) = point(lparam);
-            let mut window = RECT::default();
-            // SAFETY: our own window and a local out-param.
-            unsafe { GetWindowRect(hwnd, &mut window) };
-            if on_button(x - window.left, y - window.top).is_some() {
-                HTCLIENT as LRESULT
-            } else {
+            // Click-through windows (the outline and buttonless pills) stay
+            // transparent. Otherwise the window region already excludes every
+            // transparent pixel, so the rest of the pill catches the click.
+            // SAFETY: reads the style of the window being handled.
+            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+            if style & WS_EX_TRANSPARENT as isize != 0 {
                 HTTRANSPARENT as LRESULT
+            } else {
+                HTCLIENT as LRESULT
             }
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP => {
@@ -103,9 +107,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_SETCURSOR => {
-            // SAFETY: a shared system cursor, never freed.
-            unsafe { SetCursor(LoadCursorW(null_mut(), IDC_HAND)) };
-            1
+            let mut cursor = POINT::default();
+            // SAFETY: local out-param and our own window handle.
+            let over_button = unsafe {
+                GetCursorPos(&mut cursor) != 0
+                    && ScreenToClient(hwnd, &mut cursor) != 0
+                    && on_button(cursor.x, cursor.y).is_some()
+            };
+            if over_button {
+                // SAFETY: a shared system cursor, never freed.
+                unsafe { SetCursor(LoadCursorW(null_mut(), IDC_HAND)) };
+                1
+            } else {
+                // SAFETY: forwarding the arguments Windows gave us.
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
         }
         // SAFETY: forwarding the arguments Windows gave us.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -134,6 +150,10 @@ pub struct Overlay {
     visible: bool,
     outline_visible: bool,
     last_target: Option<Target>,
+    /// True while `WS_EX_TRANSPARENT` is cleared and the region catches clicks.
+    interactive: bool,
+    /// The region rectangle list last given to `SetWindowRgn`.
+    hit_region: Vec<[i32; 4]>,
 }
 
 impl Overlay {
@@ -161,6 +181,8 @@ impl Overlay {
                 visible: false,
                 outline_visible: false,
                 last_target: None,
+                interactive: false,
+                hit_region: Vec::new(),
             })
         }
     }
@@ -233,23 +255,19 @@ impl Overlay {
         Ok(self.outline_hwnd)
     }
 
-    /// Lets the mouse reach the buttons, or nothing at all.
-    fn set_buttons(&mut self, buttons: &[[i32; 4]]) {
-        let before = BUTTONS.replace(buttons.to_vec());
-        if before != buttons {
-            DOWN.set(None);
-            PRESSED.set(None);
-        }
-        if before.is_empty() == buttons.is_empty() {
+    /// Turns the whole window click-through, or lets its region catch clicks.
+    fn set_click_through(&mut self, through: bool) {
+        if self.interactive == !through {
             return;
         }
         // SAFETY: our own window handle.
         unsafe {
             let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
-            let through = WS_EX_TRANSPARENT as isize;
-            let style = match buttons.is_empty() {
-                false => style & !through,
-                true => style | through,
+            let through_bit = WS_EX_TRANSPARENT as isize;
+            let style = if through {
+                style | through_bit
+            } else {
+                style & !through_bit
             };
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style);
             // Apply the new extended style at once, so a visible Echo pill
@@ -265,12 +283,97 @@ impl Overlay {
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
             );
         }
+        self.interactive = !through;
+    }
+
+    /// Lets the mouse reach the buttons and the painted pill only. Every
+    /// transparent pixel stays click-through, and empty buttons keep the
+    /// whole window click-through.
+    fn set_interaction(&mut self, buttons: &[[i32; 4]], hit: &[[i32; 4]]) {
+        let before = BUTTONS.replace(buttons.to_vec());
+        if before != buttons {
+            DOWN.set(None);
+            PRESSED.set(None);
+        }
+        let want: &[[i32; 4]] = if buttons.is_empty() || hit.is_empty() {
+            &[]
+        } else {
+            hit
+        };
+        if self.hit_region.as_slice() == want && self.interactive == !want.is_empty() {
+            return;
+        }
+        if want.is_empty() {
+            self.set_click_through(true);
+            // SAFETY: our own window; a null region removes the old shape.
+            unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
+            self.hit_region.clear();
+            return;
+        }
+        // SAFETY: plain GDI calls on this thread with local handles.
+        let Some(region) = (unsafe { build_region(want) }) else {
+            eprintln!(
+                "jarvis-pill: could not build the clickable region; the pill stays click-through"
+            );
+            self.set_click_through(true);
+            // SAFETY: our own window; a null region removes any old shape.
+            unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
+            self.hit_region.clear();
+            return;
+        };
+        // SAFETY: our own window and a region we own. After success Windows
+        // owns the region; after failure it is still ours to delete.
+        if unsafe { SetWindowRgn(self.hwnd, region, 1) } == 0 {
+            eprintln!(
+                "jarvis-pill: could not set the clickable region ({}); the pill stays click-through",
+                io::Error::last_os_error()
+            );
+            // SAFETY: SetWindowRgn failed, so the region is still ours.
+            unsafe { DeleteObject(region) };
+            self.set_click_through(true);
+            // SAFETY: our own window; a null region removes any old shape.
+            unsafe { SetWindowRgn(self.hwnd, null_mut(), 1) };
+            self.hit_region.clear();
+            return;
+        }
+        self.set_click_through(false);
+        self.hit_region = want.to_vec();
     }
 
     fn hide_all(&mut self) {
-        self.set_buttons(&[]);
+        self.set_interaction(&[], &[]);
         hide_window(self.hwnd, &mut self.visible);
         hide_window(self.outline_hwnd, &mut self.outline_visible);
+    }
+}
+
+/// A GDI region covering `rects`, relative to the window. Returns null when
+/// GDI cannot make it.
+unsafe fn build_region(rects: &[[i32; 4]]) -> Option<*mut c_void> {
+    // SAFETY: plain GDI calls with local handles; every handle is deleted on
+    // failure. On success the caller owns the returned region.
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.is_null() {
+            return None;
+        }
+        for &[left, top, right, bottom] in rects {
+            if left >= right || top >= bottom {
+                continue;
+            }
+            let piece = CreateRectRgn(left, top, right, bottom);
+            if piece.is_null() {
+                DeleteObject(region);
+                return None;
+            }
+            let combined = CombineRgn(region, region, piece, RGN_OR);
+            DeleteObject(piece);
+            if combined == 0 {
+                DeleteObject(region);
+                return None;
+            }
+        }
+        Some(region)
     }
 }
 
@@ -567,6 +670,7 @@ impl PillRenderer for Overlay {
     type Error = io::Error;
 
     fn show(&mut self, frame: &PillFrame) -> io::Result<()> {
+        self.set_interaction(&[], &[]);
         let target = self.target();
         self.last_target = Some(target);
         let mut runs = Vec::new();
@@ -623,6 +727,11 @@ impl EchoRenderer for Overlay {
                     (canvas, texts, button.into_iter().collect())
                 }
             };
+            let hit = if buttons.is_empty() {
+                Vec::new()
+            } else {
+                hit_rects(&canvas, &buttons)
+            };
             let w = canvas.width as i32;
             let x = centered_x(target.work_left, target.work_right, w);
             update_layered(
@@ -632,10 +741,10 @@ impl EchoRenderer for Overlay {
                 target.work_top,
                 Some((&texts, target.scale, frame.opacity)),
             )?;
-            self.set_buttons(&buttons);
+            self.set_interaction(&buttons, &hit);
             show_window(self.hwnd, &mut self.visible);
         } else {
-            self.set_buttons(&[]);
+            self.set_interaction(&[], &[]);
             hide_window(self.hwnd, &mut self.visible);
         }
         if frame.outline.is_some_and(|outline| outline.opacity > 0.0) {

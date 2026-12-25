@@ -1,8 +1,11 @@
 use design_tokens::TokenSet;
-use jarvis_pill::paint::{echo_button, paint_echo, paint_echo_outline};
+use jarvis_pill::paint::{
+    echo_button, hit_rects, paint_echo, paint_echo_outline, visible_rects, Canvas, ECHO_PILL_HEIGHT,
+    TOP_MARGIN,
+};
 use jarvis_pill::{
-    Colors, EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline,
-    EchoRenderer, EchoState, OUTLINE_THICKNESS_PX,
+    paint_send_card, Colors, EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel,
+    EchoOutline, EchoRenderer, EchoState, SendCard, OUTLINE_THICKNESS_PX,
 };
 use notifications_core::{PolicyState, SystemPresence};
 use settings::{
@@ -457,4 +460,167 @@ fn freeze_shows_stopped_and_actions_frozen_until_resumed() {
     model.apply(EchoEvent::Acting, start + ms(3_530));
     assert_eq!(model.state(), EchoState::Acting);
     assert_eq!(model.state().button(), Some("Freeze"));
+}
+
+
+fn covered(rects: &[[i32; 4]], x: i32, y: i32) -> bool {
+    rects.iter().any(|[left, top, right, bottom]| {
+        (*left..*right).contains(&x) && (*top..*bottom).contains(&y)
+    })
+}
+
+/// Every rectangle must be inside the canvas and the rectangles must cover
+/// exactly the pixels with alpha above zero.
+fn check_rects_exact(canvas: &Canvas, rects: &[[i32; 4]], label: &str) {
+    let width = canvas.width as i32;
+    let height = canvas.height as i32;
+    for &[left, top, right, bottom] in rects {
+        assert!(
+            left >= 0 && top >= 0 && left < right && top < bottom && right <= width && bottom <= height,
+            "{label}: bad rect {left},{top},{right},{bottom} in {width}x{height}"
+        );
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let index = ((y as u32 * canvas.width + x as u32) * 4 + 3) as usize;
+            let visible = canvas.pixels[index] != 0;
+            assert_eq!(
+                covered(rects, x, y),
+                visible,
+                "{label}: pixel {x},{y} alpha {} disagrees with rects",
+                canvas.pixels[index]
+            );
+        }
+    }
+}
+
+#[test]
+fn echo_hit_rects_keep_the_transparent_margin_click_through() {
+    let start = Instant::now();
+    let mut model = EchoModel::new(EchoConfig::default(), start);
+    let mode = EchoMode::Drive;
+    model.apply(EchoEvent::Connected { mode }, start);
+    model.apply(EchoEvent::Acting, start);
+    model.apply(EchoEvent::Paused, start + ms(100));
+    for second in 1..10 {
+        model.apply(EchoEvent::Heartbeat, start + ms(second * 1000));
+        model.tick(start + ms(second * 1000));
+    }
+    let frame = model.frame(start + ms(9000)).expect("paused frame");
+    assert_eq!(frame.state.button(), Some("Continue"));
+    let colors = Colors::from_tokens();
+
+    for scale in [1.0, 1.5, 2.0] {
+        let canvas = paint_echo(&frame, scale, &colors);
+        let button = echo_button(scale);
+        let rects = hit_rects(&canvas, &[button]);
+        let label = format!("echo pill at {scale}x");
+        check_rects_exact(&canvas, &rects, &label);
+
+        let width = canvas.width as i32;
+        let height = canvas.height as i32;
+        for (x, y) in [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)] {
+            assert!(!covered(&rects, x, y), "{label}: margin pixel {x},{y} catches clicks");
+        }
+        let middle_y = ((TOP_MARGIN + ECHO_PILL_HEIGHT / 2.0) * scale).round() as i32;
+        assert!(covered(&rects, width / 2, middle_y), "{label}: pill surface is not clickable");
+        for (x, y) in [
+            (button[0], button[1]),
+            (button[2] - 1, button[1]),
+            (button[0], button[3] - 1),
+            (button[2] - 1, button[3] - 1),
+            ((button[0] + button[2]) / 2, (button[1] + button[3]) / 2),
+        ] {
+            assert!(covered(&rects, x, y), "{label}: button pixel {x},{y} is not clickable");
+        }
+        assert!(rects.len() <= 400, "{label}: {} rects is too many", rects.len());
+    }
+
+    // A faint frame is still visible and clickable; an invisible one is not.
+    let mut dim = frame.clone();
+    dim.opacity = 0.05;
+    let canvas = paint_echo(&dim, 1.0, &colors);
+    let rects = visible_rects(&canvas);
+    assert!(!rects.is_empty(), "dim pill has no visible pixels");
+    assert!(covered(&rects, canvas.width as i32 / 2, 36));
+    dim.opacity = 0.0;
+    let canvas = paint_echo(&dim, 1.0, &colors);
+    assert!(visible_rects(&canvas).is_empty(), "invisible pill catches clicks");
+}
+
+#[test]
+fn send_card_hit_rects_cover_the_card_and_buttons_but_not_the_margin() {
+    let colors = Colors::from_tokens();
+    let card = SendCard {
+        id: 1,
+        rows: vec![("To", "@bob".into()), ("In", "Discord".into())],
+        text: "Hello there, this is a short message.".into(),
+        notes: vec!["Check the window."],
+    };
+    for scale in [1.0, 1.5, 2.0] {
+        let measure = |text: &str, height: f32, width: i32| {
+            let letters = (width as f32 / (7.0 * scale)).max(1.0) as usize;
+            let lines: usize = text
+                .split('\n')
+                .map(|line| line.chars().count().div_ceil(letters).max(1))
+                .sum();
+            (lines as f32 * height * 1.4 * scale).ceil() as i32
+        };
+        let layout = card.layout(scale, 1000, &colors, measure);
+        let canvas = paint_send_card(&layout, scale, &colors);
+        let rects = hit_rects(&canvas, &layout.buttons);
+        let label = format!("send card at {scale}x");
+        check_rects_exact(&canvas, &rects, &label);
+
+        let width = canvas.width as i32;
+        let height = canvas.height as i32;
+        for (x, y) in [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)] {
+            assert!(!covered(&rects, x, y), "{label}: margin pixel {x},{y} catches clicks");
+        }
+        let sheet = layout.sheet;
+        assert!(covered(&rects, (sheet[0] + sheet[2]) / 2, (sheet[1] + sheet[3]) / 2));
+        for button in layout.buttons {
+            for (x, y) in [
+                (button[0], button[1]),
+                (button[2] - 1, button[1]),
+                (button[0], button[3] - 1),
+                (button[2] - 1, button[3] - 1),
+                ((button[0] + button[2]) / 2, (button[1] + button[3]) / 2),
+            ] {
+                assert!(covered(&rects, x, y), "{label}: button pixel {x},{y} is not clickable");
+            }
+        }
+    }
+}
+
+#[test]
+fn visible_rects_merge_adjacent_rows_and_skip_gaps() {
+    let mut pixels = vec![0u8; 6 * 4 * 4];
+    let mut set = |x: usize, y: usize| {
+        pixels[(y * 6 + x) * 4 + 3] = 255;
+    };
+    for x in 1..3 {
+        set(x, 1);
+        set(x, 2);
+    }
+    for x in 2..6 {
+        set(x, 3);
+    }
+    let canvas = Canvas { width: 6, height: 4, pixels };
+    assert_eq!(visible_rects(&canvas), vec![[1, 1, 3, 3], [2, 3, 6, 4]]);
+    let hit = hit_rects(&canvas, &[[4, 0, 6, 2]]);
+    assert!(hit.contains(&[4, 0, 6, 2]));
+    assert_eq!(hit.len(), 3);
+
+    let mut pixels = vec![0u8; 7 * 2 * 4];
+    for y in 0..2 {
+        for x in [1usize, 4, 5] {
+            pixels[(y * 7 + x) * 4 + 3] = 128;
+        }
+    }
+    let canvas = Canvas { width: 7, height: 2, pixels };
+    assert_eq!(
+        visible_rects(&canvas),
+        vec![[1, 0, 2, 2], [4, 0, 6, 2]]
+    );
 }
