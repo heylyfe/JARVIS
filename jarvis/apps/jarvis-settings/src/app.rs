@@ -80,17 +80,13 @@ where
 /// Loads the paths for the parsed arguments. AppState::new loads the settings
 /// file once before the address is printed, so first-run status is kept.
 pub fn paths_for(args: &Args) -> Result<Paths, String> {
-    let mut paths = Paths::default_paths()?;
-    if let Some(config) = &args.config {
-        paths.config_file = config.clone();
-        let dir = paths
-            .config_file
-            .parent()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        paths.api_key_file = dir.join("llama-api-key.txt");
-        paths.engine_log = dir.join("engine.log");
-    }
+    let mut paths = match &args.config {
+        // An explicit settings file keeps its models, API key and log beside
+        // that file, just like jarvis-host --settings; it never falls back to
+        // another user's defaults or the old LyfeOS file.
+        Some(config) => Paths::for_config(config.clone(), None),
+        None => Paths::default_paths()?,
+    };
     if let Some(models_dir) = &args.models_dir {
         // Only a default for a new settings file; an existing file keeps its folder.
         paths.models_dir = models_dir.clone();
@@ -325,6 +321,28 @@ mod tests {
         assert!(args.open_browser);
         assert!(parse_args(["jarvis-settings", "--port", "nope"].iter().map(|s| s.to_string())).is_err());
         assert!(parse_args(["jarvis-settings", "--wat"].iter().map(|s| s.to_string())).is_err());
+    }
+
+    #[test]
+    fn explicit_config_keeps_models_api_key_and_log_beside_the_file() {
+        let args = Args {
+            config: Some(PathBuf::from("/tmp/My Config/settings.json")),
+            ..Args::default()
+        };
+        let paths = paths_for(&args).unwrap();
+        assert_eq!(paths.config_file, PathBuf::from("/tmp/My Config/settings.json"));
+        assert_eq!(paths.models_dir, PathBuf::from("/tmp/My Config/models"));
+        assert_eq!(paths.api_key_file, PathBuf::from("/tmp/My Config/llama-api-key.txt"));
+        assert_eq!(paths.engine_log, PathBuf::from("/tmp/My Config/engine.log"));
+        assert!(paths.legacy_lyfeos.is_none());
+        let args = Args {
+            models_dir: Some(PathBuf::from("/tmp/Other Models")),
+            ..args
+        };
+        assert_eq!(
+            paths_for(&args).unwrap().models_dir,
+            PathBuf::from("/tmp/Other Models")
+        );
     }
 
     #[test]
