@@ -159,12 +159,13 @@ impl SettingsBackend for JarvisBackend {
                 Value::Array(values.iter().cloned().map(Value::String).collect())
             }
         };
-        self.settings
-            .legacy_lyfeos
-            .insert(key.to_string(), json);
-        self.settings
-            .save(&self.paths)
-            .map_err(BackendError::new)
+        let updated = JarvisSettings::update(&self.paths, |settings| {
+            settings.legacy_lyfeos.insert(key.to_string(), json);
+            Ok(())
+        })
+        .map_err(BackendError::new)?;
+        self.settings = updated;
+        Ok(())
     }
 }
 
@@ -348,6 +349,41 @@ mod tests {
             backend.read("jarvis.pill.companion").unwrap(),
             Some(SettingValue::String("none".into()))
         );
+    }
+
+    #[test]
+    fn write_merges_settings_changed_by_the_settings_screen() {
+        let (mut backend, _dir) = temp_backend(serde_json::json!({}));
+        let paths = backend.paths().clone();
+        let changed = JarvisSettings::update(&paths, |settings| {
+            settings.pet = crate::settings::PetConfig {
+                enabled: true,
+                pet: "panda".to_string(),
+                size: 3,
+            };
+            settings.engine.port = 9966;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(changed.pet.pet, "panda");
+        // This backend still holds the old snapshot from before the other save.
+        assert_eq!(backend.settings().pet.pet, "sunset");
+        backend
+            .write(
+                "performance.mode",
+                &SettingValue::String("saver".into()),
+                false,
+            )
+            .unwrap();
+        assert_eq!(backend.settings().pet.pet, "panda");
+        let (loaded, _) = JarvisSettings::load(&paths).unwrap();
+        assert_eq!(
+            loaded.legacy_lyfeos.get("performance.mode"),
+            Some(&Value::String("saver".into()))
+        );
+        assert_eq!(loaded.pet.pet, "panda");
+        assert_eq!(loaded.pet.size, 3);
+        assert_eq!(loaded.engine.port, 9966);
     }
 
     #[test]

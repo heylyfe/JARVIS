@@ -1,9 +1,10 @@
 //! Jarvis's own settings file and the one-time read of the old LyfeOS settings.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -415,6 +416,11 @@ impl JarvisSettings {
     /// Loads the Jarvis settings file. On first run it creates the file and
     /// reads the old LyfeOS settings file once, read-only.
     pub fn load(paths: &Paths) -> Result<(Self, LoadStatus), String> {
+        let _lock = acquire_lock(paths, false)?;
+        Self::load_unlocked(paths)
+    }
+
+    fn load_unlocked(paths: &Paths) -> Result<(Self, LoadStatus), String> {
         let mut status = LoadStatus {
             legacy_file: paths
                 .legacy_lyfeos
@@ -457,18 +463,37 @@ impl JarvisSettings {
                     Err(error) => status.legacy_error = Some(error),
                 }
             }
-            fresh.save(paths)?;
+            fresh.save_unlocked(paths)?;
             fresh
         };
         if status.legacy_file.is_some() && !paths.config_file.exists() {
-            settings.save(paths)?;
+            settings.save_unlocked(paths)?;
         }
         Ok((settings, status))
+    }
+
+    /// Applies one change under the settings file lock, reloading the latest
+    /// file first so a write from another program (such as JARVIS host) keeps
+    /// its values instead of being overwritten by a stale copy.
+    pub fn update<F>(paths: &Paths, change: F) -> Result<Self, String>
+    where
+        F: FnOnce(&mut Self) -> Result<(), String>,
+    {
+        let _lock = acquire_lock(paths, true)?;
+        let (mut settings, _status) = Self::load_unlocked(paths)?;
+        change(&mut settings)?;
+        settings.save_unlocked(paths)?;
+        Ok(settings)
     }
 
     /// Saves atomically (temp file + rename). A read-only settings file is
     /// left untouched and the error says how to fix it.
     pub fn save(&self, paths: &Paths) -> Result<(), String> {
+        let _lock = acquire_lock(paths, true)?;
+        self.save_unlocked(paths)
+    }
+
+    fn save_unlocked(&self, paths: &Paths) -> Result<(), String> {
         if let Ok(meta) = fs::metadata(&paths.config_file) {
             if meta.permissions().readonly() {
                 return Err(format!(
@@ -491,8 +516,58 @@ impl JarvisSettings {
     }
 }
 
+fn lock_path(config_file: &Path) -> PathBuf {
+    let mut name = config_file
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_else(|| std::ffi::OsString::from("settings.json"));
+    name.push(".lock");
+    config_file.with_file_name(name)
+}
+
+/// One lock file serialises writers from every process (Settings page and
+/// JARVIS host) and readers that load the file. On a read-only folder there
+/// cannot be another writer, so a plain read may proceed without the lock.
+fn acquire_lock(paths: &Paths, for_write: bool) -> Result<Option<File>, String> {
+    if let Some(parent) = paths.config_file.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+    }
+    let path = lock_path(&paths.config_file);
+    let file = match OpenOptions::new().read(true).write(true).create(true).open(&path) {
+        Ok(file) => file,
+        Err(error)
+            if !for_write
+                && error.kind() == io::ErrorKind::PermissionDenied
+                && paths.config_file.exists() =>
+        {
+            return Ok(None)
+        }
+        Err(error) => {
+            return Err(format!(
+                "cannot lock {}: {error}",
+                paths.config_file.display()
+            ))
+        }
+    };
+    fs2::FileExt::lock_exclusive(&file)
+        .map_err(|e| format!("cannot lock {}: {e}", paths.config_file.display()))?;
+    Ok(Some(file))
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "settings.json".to_string());
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT_TMP.fetch_add(1, AtomicOrdering::Relaxed)
+    ));
     if let Err(error) = fs::write(&tmp, bytes) {
         let _ = fs::remove_file(&tmp);
         return Err(error);
@@ -810,6 +885,49 @@ mod tests {
         loaded.save(&paths).unwrap();
         let (again, _) = JarvisSettings::load(&paths).unwrap();
         assert_eq!(again.startup.enabled, false);
+    }
+
+    #[test]
+    fn concurrent_updates_merge_without_losing_keys_or_corrupting_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::custom(
+            dir.path().join("Jarvis/settings.json"),
+            dir.path().join("Jarvis/models"),
+            None,
+        );
+        JarvisSettings::load(&paths).unwrap();
+        let mut handles = Vec::new();
+        for worker in 0..4 {
+            let paths = paths.clone();
+            handles.push(std::thread::spawn(move || {
+                for item in 0..10 {
+                    let key = format!("test.worker{worker}.key{item}");
+                    JarvisSettings::update(&paths, |settings| {
+                        settings.legacy_lyfeos.insert(key.clone(), Value::from(item));
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let (loaded, status) = JarvisSettings::load(&paths).unwrap();
+        assert!(!status.created);
+        for worker in 0..4 {
+            for item in 0..10 {
+                let key = format!("test.worker{worker}.key{item}");
+                assert_eq!(loaded.legacy_lyfeos.get(&key), Some(&Value::from(item)), "{key}");
+            }
+        }
+        let leftovers: Vec<String> = fs::read_dir(paths.config_file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
     }
 
     #[test]
