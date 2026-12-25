@@ -145,18 +145,15 @@ Voice reuse requires your existing TinyASR/eSpeak workers and models. The host d
 
 ## Optional Drive mode (explicit Settings consent required)
 
-Drive is off by default and is not enabled by a task, a WebSocket `drive_consent` field alone, or an environment variable. While the agent is stopped, open the shared Settings file at `%LOCALAPPDATA%\LyfeOS\Settings\config.json` and add or change only this entry, preserving every other Settings value:
+Drive is off by default and is not enabled by a task, a WebSocket `drive_consent` field alone, or an environment variable. Quit Jarvis Settings from the tray (so the settings server cannot overwrite the file), stop the agent, then open the shared Jarvis settings file at `%APPDATA%\Jarvis\settings.json` and add or change only this entry inside its existing top-level `legacy_lyfeos` object, preserving every other value:
 
 ```json
-{
-  "version": 2,
-  "values": {
-    "echo.drive_enabled": { "type": "boolean", "value": true }
-  }
+"legacy_lyfeos": {
+  "echo.drive_enabled": true
 }
 ```
 
-If the file already exists, edit its existing `values` object rather than replacing it with this example. Set the value back to `false` to revoke Drive. Restart `desktop-agent serve` after changing it. The Echo client must also explicitly request Drive consent; the brain refuses the session when either choice is missing. Echo's own launcher may additionally require its owner-token proof before it will start a Drive client; follow that launcher's normal per-user process and never put the token in source, logs, or Git.
+If the `legacy_lyfeos` object already has entries, add `"echo.drive_enabled": true` beside them and keep the commas valid. It is a plain `true` (not the old LyfeOS `{"type":"boolean","value":true}` shape). Set it back to `false` to revoke Drive. Reopen Jarvis Settings and restart `desktop-agent serve` after changing it. The Echo client must also explicitly request Drive consent; the brain refuses the session when either choice is missing. Echo's own launcher may additionally require its owner-token proof before it will start a Drive client; follow that launcher's normal per-user process and never put the token in source, logs, or Git.
 
 Drive lets Echo move the mouse and type. Use it only after the Guide test passes and you understand the sharing disclosure. Risky lines still ask, user takeover and Esc-twice still stop, and setting `echo.drive_enabled` does not auto-approve any confirmation. The phase-5 voice path uses Guide unless `echo.voice_drive` is also on; test that with [VOICE-CONTROL.md](VOICE-CONTROL.md).
 

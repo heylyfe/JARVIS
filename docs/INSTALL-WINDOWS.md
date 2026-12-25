@@ -121,9 +121,10 @@ for `jarvis-settings`, `jarvis-host`, `lyfe-voice`, `desktop-agent` and the
 shared crates. It also checks that both settings programs have the GUI
 subsystem, builds the native window and tray helper, runs the Start-up registry
 entry and read-only settings checks, builds both voice workers with the static
-C runtime, downloads the voice models with SHA-256 checks, and verifies the
-installer in a folder with spaces (including the `voice` folder and voice
-licences). The Linux job installs WebKitGTK development files, builds and
+C runtime, downloads the voice models with SHA-256 checks, checks the fetch
+script's failure messages with local fixtures, and verifies the installer in a
+folder with spaces (including the `voice` folder and voice licences, missing or
+corrupt voice files, repeated install, repair and repeated uninstall). The Linux job installs WebKitGTK development files, builds and
 tests the native window helper, and tests the browser fallback line. The
 release workflow builds both zips and checks both GUI subsystems again.
 
