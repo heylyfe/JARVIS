@@ -1,0 +1,78 @@
+# Jarvis on Linux
+
+Jarvis runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), the host in console mode, the voice bridge library and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
+
+## Install Rust
+
+You need Rust 1.85 or newer. With rustup:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
+```
+
+You also need a C compiler and `pkg-config` (`build-essential pkg-config` on Debian/Ubuntu). The settings screen has no other system package need.
+
+Each app is its own crate. Build from its folder:
+
+```sh
+cd jarvis/apps/jarvis-settings && cargo build --locked
+cd jarvis/apps/jarvis-host && cargo build --locked
+cd jarvis/apps/jarvis-pill && cargo build --locked
+cd jarvis/apps/jarvis-voice-bridge && cargo build --locked
+```
+
+To keep the build folder small: `CARGO_TARGET_DIR=/tmp/target cargo build --locked`, then remove `/tmp/target`.
+
+## Where files live
+
+- Settings: `$XDG_CONFIG_HOME/Jarvis/settings.json`, or `~/.config/Jarvis/settings.json`.
+- API key and engine logs: next to the settings file (`llama-api-key.txt`, `engine.log`, `engine-<id>.log`).
+- Models and downloaded engines: `$XDG_DATA_HOME/Jarvis/models`, or `~/.local/share/Jarvis/models`. Engines go in `models/engines/<id>/<version>/`.
+- On first run the old LyfeOS settings file is read once, read-only, and its supported values are kept under `legacy_lyfeos`. The LyfeOS file is never written.
+
+## Start Jarvis
+
+Settings screen (default `http://127.0.0.1:5199/`):
+
+```sh
+cd jarvis/apps/jarvis-settings
+cargo run --locked -- --config ~/.config/Jarvis/settings.json
+```
+
+Host, off by default:
+
+```sh
+cd jarvis/apps/jarvis-host
+cargo run --locked                      # prints usage, starts nothing
+cargo run --locked -- mic-test          # scripted audio check, console pill states
+```
+
+The host reads the same Jarvis settings file. Without `--llama-*` flags it starts llama.cpp with the model and engine saved in Settings. Live mode (`run --enabled`) needs the TinyASR and eSpeak worker paths on every OS. On Linux it also needs `--features native-audio` for a microphone; without it, the host exits with that message.
+
+## Engines that work on Linux
+
+- **llama.cpp**: download from the Engines card (Linux x64 asset), then Start/Stop and log work. Start is headless on `127.0.0.1`, no web UI. Use the Monitor context tile for its live token use.
+- **Strata** and **Magnitude**: store, Start/Stop and log use the same headless process control when their Linux assets are installed. Strata needs a saved Strata run config (`strata serve --profile`); Magnitude runs `magnitude serve`.
+- **Unsloth Studio**: store-only on every OS. It is never started or opened.
+
+The Monitor reads RAM from `/proc/meminfo`, AMD (`amdgpu`) VRAM used and total from `/sys/class/drm/card*/device/mem_info_vram_used` and `mem_info_vram_total`, Intel when the driver reports the same files, NVIDIA with `nvidia-smi`, and power from `nvidia-smi` or hwmon `power1_average`. Anything a machine does not report shows "Not reported" with the reason.
+
+## What does not work yet on Linux
+
+- Microphone and speaker capture (`native-audio` needs the ALSA development package, and it has not been tested on Linux).
+- The floating pill window: `jarvis-pill-demo` prints pill states in the terminal, and `--frames DIR` writes frames; the topmost overlay is Windows-only.
+- Global push-to-talk hotkey: the console Enter key toggles push-to-talk instead.
+- Game detection and Session: the Resource Engine sensors and Session are Windows-only; the host runs without them.
+- Performance-mode switching of Windows animations and power plans is Windows-only (the mode value itself is saved in the Jarvis settings file).
+- Desktop Agent voice tasks, sound control, media control, lock/sleep and app launching are Windows-only or gated.
+- The Linux GPU readers were tested with fake sysfs trees here; real hardware values still need a check on the target PC.
+
+## Run check
+
+```sh
+cd jarvis/apps/jarvis-settings
+cargo test --locked --test linux_smoke
+```
+
+This starts the real settings screen on a temporary file, calls the Monitor and Settings routes, checks the answers and the saved file, then stops it and checks the port is closed.

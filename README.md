@@ -69,9 +69,10 @@ crates.io and `https://github.com/deegolol/echo` (pinned revision for
 `freefall-*`). `voice-transcribe` also needs CMake to build
 `transcribe-cpp-sys`.
 
-Many parts are Windows-focused for now: `desktop-agent`, `jarvis-pill`,
-`jarvis-host` Windows features, and the settings app use Windows APIs. Linux
-support is not done yet.
+Many parts are Windows-focused for now: `desktop-agent`, the `jarvis-pill`
+overlay, and some `jarvis-host` features use Windows APIs. Linux support is in
+progress: see [docs/LINUX.md](docs/LINUX.md) for what runs on Linux, how to
+build and start it, and what does not work yet.
 
 ## Jarvis settings app
 
@@ -124,27 +125,30 @@ binds to loopback unless `--host` says otherwise.
   `legacy_lyfeos.performance.mode`). Without `--llama-*` flags the host starts
   llama.cpp with the engine, model and key file saved by the settings screen;
   partial `--llama-*` flags are still an error. The LyfeOS file is never
-  written. Note: `Session` still reads its own LyfeOS file for the performance
-  mode, so Session does not see the mode saved from Jarvis yet.
+  written. `Session` also reads the Jarvis settings file, with the same
+  one-time read-only LyfeOS import, so it sees the mode saved from Jarvis.
 - **Colours and sizes** come from the shared `design-tokens` crate (paper,
   cobalt, lilac, ink; light, dark and high-contrast themes; solid surfaces).
 
-Tested on Linux x86_64: the crate's **70 unit tests** pass, covering settings
-and legacy read-only import, the settings backend host view, release choice
-(notes-only releases skipped), download stream, SHA-256 verify, unpack,
-broken-file removal and retry with a local HTTP server, the scan/import/remove
-flow, headless start/stop/log for llama.cpp, Strata and Magnitude with fake
-programs (including graceful stop), Unsloth store-only, monitor maths,
-warning thresholds at and around the marks, llama.cpp `/props`+`/slots`
-parsing, HTTP probe with Bearer and 503 degradation, VRAM/RAM/power
-unreported cases, and the server routes. A real llama.cpp `b13708` release
-build was also downloaded from GitHub, verified, unpacked and started headless
-with a fake `.gguf`: the real binary accepted the arguments, reported the UI
-as disabled, then failed to load the fake model (exit code 1) and the log
-showed why. Not tested: real monitor hardware values on Windows (DXGI
-adapter total, PDH process GPU memory, physical memory, `nvidia-smi`), real
-Strata/Magnitude Windows archives, a real model download in the UI, or real
-inference with a real model file.
+Tested on Linux x86_64: the crate's **77 unit tests** and one headless smoke
+test pass, covering settings and legacy read-only import, the settings backend
+host view, release choice (notes-only releases skipped), download stream,
+SHA-256 verify, unpack, broken-file removal and retry with a local HTTP
+server, the scan/import/remove flow, headless start/stop/log for llama.cpp,
+Strata and Magnitude with fake programs (including graceful stop), Unsloth
+store-only, monitor maths, warning thresholds at and around the marks,
+llama.cpp `/props`+`/slots` parsing, HTTP probe with Bearer and 503
+degradation, VRAM/RAM/power unreported cases, fake Linux sysfs GPU and hwmon
+trees, and the server routes. The smoke test starts the real settings screen,
+calls the Monitor and Settings routes, checks RAM against `/proc/meminfo` and
+the saved file, then stops it and checks the port closes. A real llama.cpp
+`b13708` release build was also downloaded from GitHub, verified, unpacked and
+started headless with a real LFM 3 Q4_K_M file: the real binary loaded the
+model, the Monitor read its `/props` and `/slots` stats, showed a context
+warning, and Unload stopped it. Not tested: real Linux GPU/power readers on
+AMD/NVIDIA hardware, real Windows monitor values (DXGI adapter total, PDH
+process GPU memory, physical memory, `nvidia-smi`), real Strata/Magnitude
+archives, or a real model download in the UI.
 
 ## Licences and attribution
 

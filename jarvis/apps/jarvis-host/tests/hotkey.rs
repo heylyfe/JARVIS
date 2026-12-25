@@ -153,6 +153,7 @@ fn invalid_hotkey_fails_before_live_startup() {
 fn global_registration_is_not_attempted_on_linux() {
     let hotkey = settings::PushToTalkHotkey::parse("Ctrl+Alt+J").unwrap();
     let (sender, _receiver) = std::sync::mpsc::channel();
-    let error = jarvis_host::platform_hotkey(hotkey, sender).err().unwrap();
-    assert!(error.contains("requires Windows"), "{error}");
+    // Linux has no global key yet; the host keeps running with a no-op
+    // backend and Enter toggles push-to-talk in the console.
+    assert!(jarvis_host::platform_hotkey(hotkey, sender).is_ok());
 }

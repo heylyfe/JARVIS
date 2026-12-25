@@ -1,7 +1,7 @@
 //! Plays a scripted Voice contract turn (wake, listen, think, speak, done,
 //! then an error) without audio or a model.
 //!
-//!   jarvis-pill-demo                      Windows: shows the real overlay
+//!   jarvis-pill-demo                      Windows: real overlay; Linux: prints pill states
 //!   jarvis-pill-demo --frames DIR [--scale 1.5]   any OS: writes PPM frames
 //!   add --gemma, --pet ID, --reduced-motion, --full-access or --settings PATH to either
 
@@ -224,7 +224,44 @@ fn run_overlay(config: PillConfig, guest: Option<&'static str>) {
 }
 
 #[cfg(not(windows))]
-fn run_overlay(_: PillConfig, _: Option<&'static str>) {
-    eprintln!("The overlay is Windows only. Use --frames DIR to render frames.");
-    std::process::exit(2);
+fn run_overlay(config: PillConfig, guest: Option<&'static str>) {
+    println!(
+        "The pill overlay window is Windows-only. On Linux the demo prints pill states; use --frames DIR to render frames."
+    );
+    let start = Instant::now();
+    let mut model = PillModel::new(config, start);
+    model.set_guest(guest, start);
+    let mut script = script().into_iter().peekable();
+    let mut last = String::new();
+    loop {
+        let now = Instant::now();
+        let ms = (now - start).as_millis() as u64;
+        if ms >= END_MS {
+            break;
+        }
+        while script.peek().is_some_and(|(at, _)| *at <= ms) {
+            let event = script.next().unwrap().1;
+            let _ = apply_voice_event(&mut model, &event, now);
+        }
+        model.set_mic_level_dbfs(fake_dbfs(ms), now);
+        model.tick(now);
+        let line = match model.frame(now) {
+            Some(frame) => format!(
+                "pill state={:?} guest={} level={} dots={} progress={:?} error={:?}",
+                frame.state,
+                frame.guest.unwrap_or("JARVIS"),
+                (frame.level * 20.0).round() as u8,
+                frame.dots,
+                frame.progress.map(|value| (value * 20.0).round() as u8),
+                frame.error
+            ),
+            None => "pill Hidden".to_string(),
+        };
+        if line != last {
+            println!("t={ms}ms {line}");
+            last = line;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    println!("pill demo complete: scripted turn finished.");
 }

@@ -44,11 +44,10 @@ pub fn platform_hotkey(
     }
     #[cfg(not(windows))]
     {
+        // No global key on Linux yet. The console still toggles push-to-talk
+        // with Enter, so the host starts instead of refusing to run.
         let _ = (hotkey, sender);
-        Err(
-            "a global push-to-talk hotkey requires Windows; use mic-test for scripted checks"
-                .to_string(),
-        )
+        Ok(Box::new(NoopHotkey))
     }
 }
 

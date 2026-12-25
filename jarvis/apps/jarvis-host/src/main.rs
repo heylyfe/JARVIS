@@ -335,6 +335,8 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     }
     .map_err(|error| error.to_string())?;
     let mut activity = live_activity(options.game_allowlist.as_deref())?;
+    #[cfg(not(windows))]
+    eprintln!("Game and resource sensors are Windows-only; JARVIS runs without them on Linux.");
     let (input, output) = live_audio()?;
     let capture_mode = if options.wake_refs.is_empty() {
         CaptureMode::PushToTalk
@@ -352,9 +354,21 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     let push_to_talk = matches!(config.capture_mode, CaptureMode::PushToTalk);
     let (sender, controls) = mpsc::channel();
     let mut hotkey: Box<dyn HotkeyBackend> = if push_to_talk {
-        let backend = platform_hotkey(hotkey, sender.clone())?;
-        eprintln!("Push-to-talk global hotkey: {}", hotkey.label());
-        backend
+        #[cfg(windows)]
+        {
+            let backend = platform_hotkey(hotkey, sender.clone())?;
+            eprintln!("Push-to-talk global hotkey: {}", hotkey.label());
+            backend
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = platform_hotkey(hotkey, sender.clone())?;
+            eprintln!(
+                "Global push-to-talk hotkey {} is Windows-only; press Enter in the console to talk.",
+                hotkey.label()
+            );
+            Box::new(NoopHotkey)
+        }
     } else {
         Box::new(NoopHotkey)
     };
@@ -678,7 +692,9 @@ fn live_activity(allowlist: Option<&Path>) -> Result<impl ActivityPoll, String> 
 
 #[cfg(not(windows))]
 fn live_activity(_allowlist: Option<&Path>) -> Result<FixedActivity, String> {
-    Err("live Resource Engine sensors require Windows; use mic-test for scripted audio".to_string())
+    // Windows-only sensors and Session. JARVIS still runs: quick answers,
+    // models and typed console commands work, without game detection.
+    Ok(FixedActivity::new(PolicyState::Normal))
 }
 
 #[cfg(windows)]
@@ -826,7 +842,9 @@ fn usage() -> &'static str {
         "[--pocket-tts PATH --pocket-home DIR [--voice peter_yearsley]] ",
         "[--llama-server PATH --llama-model GGUF --llama-key FILE ",
         "[--llama-gpu Vulkan0] [--llama-port 9931] [--llama-threads N]]\n\n",
-        "Live mode also requires Windows and --features native-audio. ",
+        "Live mode also needs --features native-audio. The pill overlay window, ",
+        "global hotkey and game sensors are Windows-only; on Linux pill states ",
+        "print in the terminal and Enter toggles push-to-talk. ",
         "No autostart, admin, or service installation is performed."
     )
 }
