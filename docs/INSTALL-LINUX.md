@@ -2,11 +2,13 @@
 
 ## Install
 
+From a release zip (the built programs are beside the script):
+
 ```sh
-./install.sh
+bash ./install.sh
 ```
 
-It needs Rust 1.85 or newer. If Rust is missing, the script prints the exact install command:
+From a source checkout it builds the programs first, so it needs Rust 1.85 or newer. If Rust is missing, the script prints the exact install command:
 `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`. You also need a C compiler and `pkg-config` (`build-essential pkg-config` on Debian/Ubuntu).
 
 ## Start

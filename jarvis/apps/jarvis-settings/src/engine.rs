@@ -793,6 +793,34 @@ mod tests {
     }
 
     #[test]
+    fn engine_arguments_keep_paths_with_spaces_in_one_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        let spaced = dir.path().join("Nate Smith").join("Jarvis Models");
+        fs::create_dir_all(&spaced).unwrap();
+        let model = spaced.join("LFM 3 1.7B.gguf");
+        fs::write(&model, b"GGUF").unwrap();
+        let key = spaced.join("llama api key.txt");
+        let binary = spaced.join("llama server.exe");
+        let req = StartRequest::new(
+            binary.clone(),
+            model.clone(),
+            key.clone(),
+            9931,
+            8192,
+            None,
+            None,
+        );
+        let args = llama_server_args(&req);
+        assert!(args.windows(2).any(|pair| pair[0] == "--model" && pair[1] == model.display().to_string()));
+        assert!(args.windows(2).any(|pair| pair[0] == "--api-key-file" && pair[1] == key.display().to_string()));
+
+        let profile = spaced.join("strata run.json");
+        let strata = LaunchRequest::strata(binary, &profile, 8080);
+        assert!(strata.args.windows(2).any(|pair| pair[0] == "--profile" && pair[1] == profile.display().to_string()));
+        assert_eq!(strata.program.display().to_string(), spaced.join("llama server.exe").display().to_string());
+    }
+
+    #[test]
     fn missing_binary_and_bad_inputs_fail_with_a_reason() {
         let dir = tempfile::tempdir().unwrap();
         let engine = HeadlessEngine::new(dir.path().join("engine.log"));

@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: target
+
+jobs:
+  windows:
+    name: Build Windows release
+    runs-on: windows-latest
+    env:
+      # Static C runtime: the zip needs no Visual C++ redistributable DLLs.
+      RUSTFLAGS: '-C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-release-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-release-
+
+      - name: Build release programs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-settings/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-host/Cargo.toml --features native-audio
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-pill/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # The settings program must be a GUI-subsystem exe (2), else Windows
+          # opens a terminal window with it.
+          $bytes = [IO.File]::ReadAllBytes('target/release/jarvis-settings.exe')
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5c)
+          if ($subsystem -ne 2) {
+            throw "jarvis-settings.exe subsystem is $subsystem, expected 2 (Windows GUI)"
+          }
+          Write-Host "jarvis-settings.exe subsystem: $subsystem (Windows GUI, no console)"
+
+      - name: Make Windows zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = 'dist/windows'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($name in @('jarvis-settings.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')) {
+            Copy-Item -LiteralPath "target/release/$name" -Destination "$stage/$name" -Force
+          }
+          Copy-Item -LiteralPath 'install.ps1' -Destination "$stage/install.ps1" -Force
+          Copy-Item -LiteralPath 'uninstall.ps1' -Destination "$stage/uninstall.ps1" -Force
+          Copy-Item -LiteralPath 'packaging/README-windows.txt' -Destination "$stage/README.txt" -Force
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/Jarvis-${{ github.ref_name }}-windows-x64.zip" -Force
+          Get-ChildItem -LiteralPath $stage | Select-Object Name, Length
+
+      - name: Upload Windows zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-windows-x64
+          path: dist/Jarvis-${{ github.ref_name }}-windows-x64.zip
+          if-no-files-found: error
+
+  linux:
+    name: Build Linux release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ALSA, CMake and zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake libasound2-dev pkg-config zip
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-release-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-release-
+
+      - name: Build release programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-settings/Cargo.toml
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-host/Cargo.toml --features native-audio
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-pill/Cargo.toml
+
+      - name: Make Linux zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=dist/linux
+          mkdir -p "$stage" dist
+          for name in jarvis-settings jarvis-host jarvis-pill-demo; do
+            install -m 0755 "target/release/$name" "$stage/$name"
+          done
+          install -m 0755 install.sh "$stage/install.sh"
+          install -m 0755 uninstall.sh "$stage/uninstall.sh"
+          install -m 0644 packaging/README-linux.txt "$stage/README.txt"
+          (cd "$stage" && zip -9 "../Jarvis-${{ github.ref_name }}-linux-x64.zip" ./*)
+          ls -l "$stage"
+
+      - name: Upload Linux zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-linux-x64
+          path: dist/Jarvis-${{ github.ref_name }}-linux-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download zips
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Attach zips to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true

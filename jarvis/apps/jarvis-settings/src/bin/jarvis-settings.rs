@@ -1,12 +1,17 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! Starts the local Jarvis settings screen.
 //!
-//! Usage: jarvis-settings [--port N] [--host ADDR] [--config FILE] [--models-dir DIR]
+//! On Windows this is a GUI-subsystem program, so a Start menu shortcut or a
+//! double-click opens no terminal window. The page opens in the default browser.
+//!
+//! Usage: jarvis-settings [--port N] [--host ADDR] [--config FILE] [--models-dir DIR] [--open]
 
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Duration;
 
+use jarvis_settings::browser::browser_command;
 use jarvis_settings::server::{serve, AppState};
 use jarvis_settings::settings::Paths;
 
@@ -104,8 +109,7 @@ fn main() -> ExitCode {
             let url = format!("http://{host}:{port}/");
             for _ in 0..100 {
                 if TcpStream::connect((host.as_str(), port)).is_ok() {
-                    let _ = Command::new("xdg-open")
-                        .arg(&url)
+                    let _ = browser_command(&url)
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
                         .spawn();

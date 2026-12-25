@@ -3,6 +3,7 @@
 //! never in the LyfeOS settings file.
 
 pub mod backend;
+pub mod browser;
 pub mod catalog;
 pub mod download;
 pub mod engine;

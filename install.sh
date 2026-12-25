@@ -11,16 +11,24 @@ DESKTOP_FILE="$APPLICATIONS_DIR/jarvis.desktop"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/jarvis/build}"
 
 if [[ "$(uname -s)" != "Linux" ]]; then
-  echo "install.sh is for Linux. Use the Windows build steps in README.md on Windows." >&2
+  echo "install.sh is for Linux. Use install.ps1 on Windows." >&2
   exit 1
 fi
 
-if ! command -v cargo >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
-  export PATH="$HOME/.cargo/bin:$PATH"
+# A release zip holds the built programs next to this script. A source folder
+# does not, so it builds them with Cargo instead.
+PREBUILT=0
+if [[ -f "$ROOT/jarvis-settings" && -f "$ROOT/jarvis-host" && -f "$ROOT/jarvis-pill-demo" ]]; then
+  PREBUILT=1
 fi
 
-if ! command -v cargo >/dev/null 2>&1; then
-  cat >&2 <<'EOF'
+if [[ "$PREBUILT" -eq 0 ]]; then
+  if ! command -v cargo >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+  fi
+
+  if ! command -v cargo >/dev/null 2>&1; then
+    cat >&2 <<'EOF'
 Rust is not installed, so Jarvis cannot be built yet.
 
 Install Rust with this exact command:
@@ -31,28 +39,28 @@ Then load Rust into this shell and run install.sh again:
 
   . "$HOME/.cargo/env"
   ./install.sh
+
+Or download a release zip, which already holds the built programs.
 EOF
-  exit 1
+    exit 1
+  fi
+
+  RUST_VERSION="$(rustc --version | awk '{print $2}')"
+  RUST_MAJOR="${RUST_VERSION%%.*}"
+  RUST_REST="${RUST_VERSION#*.}"
+  RUST_MINOR="${RUST_REST%%.*}"
+  if [[ "$RUST_MAJOR" -lt 1 || ( "$RUST_MAJOR" -eq 1 && "$RUST_MINOR" -lt 85 ) ]]; then
+    echo "Rust 1.85 or newer is needed; found $RUST_VERSION." >&2
+    echo "Update it with: rustup update stable" >&2
+    exit 1
+  fi
 fi
 
-RUST_VERSION="$(rustc --version | awk '{print $2}')"
-RUST_MAJOR="${RUST_VERSION%%.*}"
-RUST_REST="${RUST_VERSION#*.}"
-RUST_MINOR="${RUST_REST%%.*}"
-if [[ "$RUST_MAJOR" -lt 1 || ( "$RUST_MAJOR" -eq 1 && "$RUST_MINOR" -lt 85 ) ]]; then
-  echo "Rust 1.85 or newer is needed; found $RUST_VERSION." >&2
-  echo "Update it with: rustup update stable" >&2
-  exit 1
-fi
-
-build_and_install() {
-  local manifest="$1"
-  local binary="$2"
-  echo "Building $binary (release)..."
-  cargo build --release --locked --manifest-path "$ROOT/$manifest"
-  local built="$CARGO_TARGET_DIR/release/$binary"
+install_binary() {
+  local binary="$1"
+  local built="$2"
   if [[ ! -f "$built" ]]; then
-    echo "Build finished but $built was not found." >&2
+    echo "Program not found: $built" >&2
     exit 1
   fi
   mkdir -p "$BIN_DIR"
@@ -60,9 +68,24 @@ build_and_install() {
   echo "  installed $BIN_DIR/$binary"
 }
 
-build_and_install "jarvis/apps/jarvis-settings/Cargo.toml" "jarvis-settings"
-build_and_install "jarvis/apps/jarvis-host/Cargo.toml" "jarvis-host"
-build_and_install "jarvis/apps/jarvis-pill/Cargo.toml" "jarvis-pill-demo"
+build_and_install() {
+  local manifest="$1"
+  local binary="$2"
+  echo "Building $binary (release)..."
+  cargo build --release --locked --manifest-path "$ROOT/$manifest"
+  install_binary "$binary" "$CARGO_TARGET_DIR/release/$binary"
+}
+
+if [[ "$PREBUILT" -eq 1 ]]; then
+  echo "Installing the prebuilt programs from $ROOT..."
+  install_binary "jarvis-settings" "$ROOT/jarvis-settings"
+  install_binary "jarvis-host" "$ROOT/jarvis-host"
+  install_binary "jarvis-pill-demo" "$ROOT/jarvis-pill-demo"
+else
+  build_and_install "jarvis/apps/jarvis-settings/Cargo.toml" "jarvis-settings"
+  build_and_install "jarvis/apps/jarvis-host/Cargo.toml" "jarvis-host"
+  build_and_install "jarvis/apps/jarvis-pill/Cargo.toml" "jarvis-pill-demo"
+fi
 
 # Quote the path only if the home folder has spaces; --open stays outside.
 if [[ "$BIN_DIR" == *" "* ]]; then

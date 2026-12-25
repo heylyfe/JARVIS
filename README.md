@@ -75,6 +75,20 @@ progress: see [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md) for the one-line
 install and removal, and [docs/LINUX.md](docs/LINUX.md) for what runs on Linux,
 how to build and start it, and what does not work yet.
 
+## Install from a release zip
+
+GitHub Releases has ready-built zips for Windows and Linux (three programs,
+the install and remove scripts, and a short `README.txt`).
+
+- **Windows:** extract the zip and run `powershell -ExecutionPolicy Bypass -File .\install.ps1`, then `& "$env:LOCALAPPDATA\Jarvis\jarvis-settings.exe" --open`. The Start menu gets a **Jarvis Settings** shortcut. See [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md).
+- **Linux:** extract the zip and run `bash ./install.sh`, then `"$HOME/.local/bin/jarvis-settings" --open`. See [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md).
+
+CI (`.github/workflows/ci.yml`) runs `cargo check --locked` and
+`cargo test --locked` on Ubuntu and Windows for the Jarvis/Echo crates and
+all shared crates that have tests. A push to `main` and every pull request
+run it. A tag such as `v0.1.0` runs `.github/workflows/release.yml`, builds
+the release programs and attaches both zips to the GitHub release.
+
 ## Jarvis settings app
 
 `jarvis/apps/jarvis-settings` is a local settings screen for Jarvis. Run it
