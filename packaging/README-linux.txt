@@ -19,4 +19,3 @@ Settings are kept in ~/.config/Jarvis; models and engines are kept in
 
 To remove the programs and the menu entry (settings and models stay):
   bash ./uninstall.sh
-
