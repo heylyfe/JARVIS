@@ -3642,8 +3642,12 @@ os._exit(0)
             let (status, error) = call(&fresh.base, "POST", "/api/setup/start", Some(body));
             assert_eq!(status, 400, "{error}");
             assert!(error["error"].as_str().unwrap().contains(needle), "{error}");
-            let (_, fresh_state) = call(&fresh.base, "GET", "/api/state", None);
-            assert_eq!(fresh_state["setup"]["needed"], true, "failed start must not claim setup");
+            let (state_status, fresh_state) = call(&fresh.base, "GET", "/api/state", None);
+            assert_eq!(state_status, 200, "{fresh_state}");
+            assert_eq!(
+                fresh_state["setup"]["needed"], true,
+                "failed start must not claim setup: {fresh_state}"
+            );
         }
     }
 
