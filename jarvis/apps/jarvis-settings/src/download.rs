@@ -1,0 +1,811 @@
+//! Engine downloads: stream, verify, unpack, remove broken files, retry.
+//!
+//! The HTTP transfer is behind [`DownloadClient`] so tests can use a local
+//! server or a fake, and no test needs GitHub.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::catalog::{self, EngineChoice};
+use crate::storage::{disk_space, human_bytes};
+
+/// Extra space kept free so a full disk does not break other programs.
+pub const RESERVE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The file types Jarvis can unpack. Anything else (AppImage, `.exe`) is kept
+/// as a single file.
+pub fn is_archive(asset_name: &str) -> bool {
+    let lower = asset_name.to_ascii_lowercase();
+    lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz")
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadRequest {
+    pub engine_id: String,
+    pub tag: String,
+    pub asset_name: String,
+    pub url: String,
+    pub size: u64,
+    pub digest: Option<String>,
+}
+
+pub trait DownloadClient: Send + Sync {
+    /// Streams `url` into `sink`, calling `progress(bytes_so_far, total)`,
+    /// and returns the number of bytes received.
+    fn fetch(
+        &self,
+        url: &str,
+        expected_size: Option<u64>,
+        sink: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<u64, String>;
+}
+
+/// Real HTTP downloads with ureq. Redirects (GitHub release files redirect to
+/// its object store) are followed by ureq.
+pub struct UreqDownload {
+    agent: ureq::Agent,
+}
+
+impl UreqDownload {
+    pub fn new() -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(60))
+            .timeout_write(Duration::from_secs(30))
+            .build();
+        Self { agent }
+    }
+}
+
+impl Default for UreqDownload {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DownloadClient for UreqDownload {
+    fn fetch(
+        &self,
+        url: &str,
+        expected_size: Option<u64>,
+        sink: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<u64, String> {
+        let response = self
+            .agent
+            .get(url)
+            .set("User-Agent", "jarvis-settings/0.1")
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::Status(code, _) => format!("the server answered HTTP {code}"),
+                other => format!("network error: {other}"),
+            })?;
+        let total = response
+            .header("Content-Length")
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .or(expected_size);
+        let mut reader = response.into_reader();
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut done = 0u64;
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|error| format!("connection lost after {}: {error}", human_bytes(done)))?;
+            if read == 0 {
+                break;
+            }
+            sink.write_all(&buffer[..read])
+                .map_err(|error| format!("could not write the file: {error}"))?;
+            done = done.saturating_add(read as u64);
+            progress(done, total);
+        }
+        Ok(done)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DownloadJob {
+    pub engine_id: String,
+    pub engine_name: String,
+    pub tag: String,
+    pub asset_name: String,
+    pub url: String,
+    pub digest: Option<String>,
+    pub size: u64,
+    /// `downloading`, `verifying`, `extracting`, `done` or `error`.
+    pub phase: String,
+    pub bytes: u64,
+    pub total: u64,
+    pub percent: f64,
+    pub message: String,
+    /// True when Jarvis removed the partial or broken file after a failure.
+    pub broken_file_removed: bool,
+    pub can_retry: bool,
+    pub install_path: Option<PathBuf>,
+}
+
+impl DownloadJob {
+    pub fn active(&self) -> bool {
+        matches!(self.phase.as_str(), "downloading" | "verifying" | "extracting")
+    }
+}
+
+pub struct DownloadManager {
+    models_dir: Mutex<PathBuf>,
+    client: Arc<dyn DownloadClient>,
+    jobs: Mutex<HashMap<String, DownloadJob>>,
+}
+
+impl DownloadManager {
+    pub fn new(models_dir: PathBuf) -> Self {
+        Self::with_client(models_dir, Arc::new(UreqDownload::new()))
+    }
+
+    pub fn with_client(models_dir: PathBuf, client: Arc<dyn DownloadClient>) -> Self {
+        Self {
+            models_dir: Mutex::new(models_dir),
+            client,
+            jobs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn models_dir(&self) -> PathBuf {
+        self.models_dir.lock().unwrap().clone()
+    }
+
+    /// Uses a new models folder for later downloads. Running downloads keep
+    /// the folder they started in.
+    pub fn set_models_dir(&self, dir: PathBuf) {
+        *self.models_dir.lock().unwrap() = dir;
+    }
+
+    pub fn job(&self, engine_id: &str) -> Option<DownloadJob> {
+        self.jobs.lock().unwrap().get(engine_id).cloned()
+    }
+
+    pub fn jobs(&self) -> Vec<DownloadJob> {
+        let mut jobs: Vec<DownloadJob> = self.jobs.lock().unwrap().values().cloned().collect();
+        jobs.sort_by(|a, b| a.engine_id.cmp(&b.engine_id));
+        jobs
+    }
+
+    pub fn has_active(&self) -> bool {
+        self.jobs.lock().unwrap().values().any(DownloadJob::active)
+    }
+
+    fn update_phase(&self, engine_id: &str, phase: &str, message: &str) {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs.get_mut(engine_id) {
+            job.phase = phase.to_string();
+            job.message = message.to_string();
+        }
+    }
+
+    fn update_progress(&self, engine_id: &str, done: u64, total: Option<u64>, expected: u64) {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs.get_mut(engine_id) {
+            if job.phase == "downloading" {
+                job.bytes = done;
+                job.total = total.unwrap_or(expected).max(expected);
+                job.percent = if expected > 0 {
+                    ((done as f64 / expected as f64) * 100.0).clamp(0.0, 99.0)
+                } else {
+                    0.0
+                };
+            }
+        }
+    }
+
+    /// Starts a download in the background. Fails fast when the engine is
+    /// already downloading or when the disk does not have enough free space.
+    pub fn start(self: &Arc<Self>, request: DownloadRequest) -> Result<DownloadJob, String> {
+        let engine = catalog::engine(&request.engine_id)
+            .ok_or_else(|| format!("Unknown engine: {}", request.engine_id))?;
+        if request.size == 0 {
+            return Err("The release file has no size; refusing to download it.".to_string());
+        }
+        if !(request.url.starts_with("https://") || request.url.starts_with("http://127.0.0.1")) {
+            return Err("Refusing to download from an address that is not HTTPS.".to_string());
+        }
+        let models_dir = self.models_dir();
+        let free = disk_space(&models_dir).map(|(free, _)| free).unwrap_or(0);
+        let needed = request.size.saturating_add(RESERVE_BYTES);
+        if free < needed {
+            return Err(format!(
+                "Not enough free disk space: {} needs {} plus a {} reserve, but only {} is free.",
+                engine.name,
+                human_bytes(request.size),
+                human_bytes(RESERVE_BYTES),
+                human_bytes(free)
+            ));
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(existing) = jobs.get(&request.engine_id) {
+            if existing.active() {
+                return Err(format!("{} is already downloading.", existing.engine_name));
+            }
+        }
+        let job = DownloadJob {
+            engine_id: request.engine_id.clone(),
+            engine_name: engine.name.to_string(),
+            tag: request.tag.clone(),
+            asset_name: request.asset_name.clone(),
+            url: request.url.clone(),
+            digest: request.digest.clone(),
+            size: request.size,
+            phase: "downloading".to_string(),
+            bytes: 0,
+            total: request.size,
+            percent: 0.0,
+            message: format!(
+                "Starting download of {} ({}).",
+                request.asset_name,
+                human_bytes(request.size)
+            ),
+            broken_file_removed: false,
+            can_retry: false,
+            install_path: None,
+        };
+        jobs.insert(request.engine_id.clone(), job.clone());
+        drop(jobs);
+        let manager = Arc::clone(self);
+        std::thread::spawn(move || manager.run(request, models_dir));
+        Ok(job)
+    }
+
+    fn run(self: Arc<Self>, request: DownloadRequest, models_dir: PathBuf) {
+        let engine_name = catalog::engine(&request.engine_id)
+            .map(|engine| engine.name.to_string())
+            .unwrap_or_else(|| request.engine_id.clone());
+        match self.attempt(&request, &models_dir) {
+            Ok((install_path, note)) => {
+                let mut jobs = self.jobs.lock().unwrap();
+                if let Some(job) = jobs.get_mut(&request.engine_id) {
+                    job.phase = "done".to_string();
+                    job.bytes = request.size;
+                    job.total = request.size;
+                    job.percent = 100.0;
+                    job.message = format!(
+                        "Installed {} {}. {note}",
+                        engine_name, request.tag
+                    );
+                    job.install_path = Some(install_path);
+                    job.can_retry = false;
+                    job.broken_file_removed = false;
+                }
+            }
+            Err(error) => {
+                let mut jobs = self.jobs.lock().unwrap();
+                if let Some(job) = jobs.get_mut(&request.engine_id) {
+                    job.phase = "error".to_string();
+                    job.message = error.message;
+                    job.can_retry = true;
+                    job.broken_file_removed = error.removed_partial;
+                }
+            }
+        }
+    }
+
+    fn attempt(
+        &self,
+        request: &DownloadRequest,
+        models_dir: &Path,
+    ) -> Result<(PathBuf, String), AttemptError> {
+        let engine = catalog::engine(&request.engine_id)
+            .ok_or_else(|| AttemptError::new(format!("Unknown engine: {}", request.engine_id)))?;
+        let downloads = models_dir.join("downloads");
+        fs::create_dir_all(&downloads).map_err(|error| {
+            AttemptError::new(format!(
+                "Cannot create the downloads folder {}: {error}",
+                downloads.display()
+            ))
+        })?;
+        let safe_asset = catalog::safe_component(&request.asset_name);
+        let safe_tag = catalog::safe_component(&request.tag);
+        let part_path = downloads.join(format!("{}-{}.part", engine.id, safe_asset));
+        let staging = downloads.join(format!("staging-{}-{}", engine.id, safe_tag));
+        let _ = fs::remove_file(&part_path);
+        let _ = fs::remove_dir_all(&staging);
+        match self.attempt_inner(engine, request, models_dir, &part_path, &staging, &safe_asset, &safe_tag) {
+            Ok(done) => Ok(done),
+            Err(mut error) => {
+                let had_partial = part_path.exists() || staging.exists();
+                let _ = fs::remove_file(&part_path);
+                let _ = fs::remove_dir_all(&staging);
+                if had_partial {
+                    error.removed_partial = true;
+                    error.message.push_str(" The partial or broken file was removed.");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn attempt_inner(
+        &self,
+        engine: &'static EngineChoice,
+        request: &DownloadRequest,
+        models_dir: &Path,
+        part_path: &Path,
+        staging: &Path,
+        safe_asset: &str,
+        safe_tag: &str,
+    ) -> Result<(PathBuf, String), AttemptError> {
+        let expected_digest = parse_digest(&request.digest).map_err(AttemptError::new)?;
+        self.update_phase(
+            &request.engine_id,
+            "downloading",
+            &format!(
+                "Downloading {} ({}).",
+                request.asset_name,
+                human_bytes(request.size)
+            ),
+        );
+        let file = File::create(part_path).map_err(|error| {
+            AttemptError::new(format!("Cannot create {}: {error}", part_path.display()))
+        })?;
+        let mut writer = HashWriter {
+            file,
+            hasher: Sha256::new(),
+            written: 0,
+        };
+        let fetched = {
+            let mut progress = |done: u64, total: Option<u64>| {
+                self.update_progress(&request.engine_id, done, total, request.size);
+            };
+            self.client
+                .fetch(&request.url, Some(request.size), &mut writer, &mut progress)
+        }
+        .map_err(|error| AttemptError::new(format!("Download failed: {error}")))?;
+        let (written, digest_hex) = writer.finish();
+        if fetched != request.size || written != request.size {
+            return Err(AttemptError::new(format!(
+                "Download incomplete: received {} bytes but GitHub lists {} bytes.",
+                written.min(fetched),
+                request.size
+            )));
+        }
+        self.update_phase(
+            &request.engine_id,
+            "verifying",
+            "Checking file size and SHA-256.",
+        );
+        let note = match &expected_digest {
+            Some(expected) => {
+                if expected != &digest_hex {
+                    return Err(AttemptError::new(format!(
+                        "SHA-256 check failed: the file does not match the GitHub release (expected {expected}, got {digest_hex})."
+                    )));
+                }
+                "Size and SHA-256 verified.".to_string()
+            }
+            None => "Size verified (GitHub gave no SHA-256 for this file).".to_string(),
+        };
+        let engine_root = catalog::engine_root(models_dir, engine.id);
+        let final_dir = engine_root.join(safe_tag);
+        if is_archive(&request.asset_name) {
+            self.update_phase(
+                &request.engine_id,
+                "extracting",
+                &format!(
+                    "Unpacking {} and checking for {}.",
+                    request.asset_name, engine.binary_names[0]
+                ),
+            );
+            extract_archive(part_path, &request.asset_name, staging).map_err(|error| {
+                AttemptError::new(format!(
+                    "The downloaded archive could not be unpacked: {error}"
+                ))
+            })?;
+            if catalog::find_in_dir(staging, engine, models_dir, 5).is_none() {
+                return Err(AttemptError::new(format!(
+                    "The archive does not contain {}. It is not a usable {} package.",
+                    engine.binary_names[0], engine.name
+                )));
+            }
+            prepare_engine_root(&engine_root).map_err(|error| {
+                AttemptError::new(format!("Cannot prepare {}: {error}", engine_root.display()))
+            })?;
+            move_entry(staging, &final_dir).map_err(|error| {
+                AttemptError::new(format!(
+                    "Cannot move the engine into {}: {error}",
+                    final_dir.display()
+                ))
+            })?;
+            let _ = fs::remove_file(part_path);
+            let _ = fs::remove_dir_all(staging);
+            Ok((final_dir, note))
+        } else {
+            self.update_phase(
+                &request.engine_id,
+                "extracting",
+                &format!("Installing {}.", request.asset_name),
+            );
+            prepare_engine_root(&engine_root).map_err(|error| {
+                AttemptError::new(format!("Cannot prepare {}: {error}", engine_root.display()))
+            })?;
+            fs::create_dir_all(&final_dir).map_err(|error| {
+                AttemptError::new(format!(
+                    "Cannot create {}: {error}",
+                    final_dir.display()
+                ))
+            })?;
+            let dest = final_dir.join(safe_asset);
+            move_entry(part_path, &dest).map_err(|error| {
+                AttemptError::new(format!("Cannot place {}: {error}", dest.display()))
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).map_err(|error| {
+                    AttemptError::new(format!(
+                        "Cannot mark {} as runnable: {error}",
+                        dest.display()
+                    ))
+                })?;
+            }
+            Ok((final_dir, note))
+        }
+    }
+}
+
+struct AttemptError {
+    message: String,
+    removed_partial: bool,
+}
+
+impl AttemptError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            removed_partial: false,
+        }
+    }
+}
+
+struct HashWriter {
+    file: File,
+    hasher: Sha256,
+    written: u64,
+}
+
+impl Write for HashWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        self.written = self.written.saturating_add(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl HashWriter {
+    fn finish(self) -> (u64, String) {
+        let HashWriter {
+            file,
+            hasher,
+            written,
+        } = self;
+        drop(file);
+        let digest = hasher.finalize();
+        (written, hex(&digest))
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Returns the lower-case SHA-256 hex digest when GitHub supplied one.
+fn parse_digest(digest: &Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = digest else { return Ok(None) };
+    let lower = raw.trim().to_ascii_lowercase();
+    if let Some(hex_part) = lower.strip_prefix("sha256:") {
+        if hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(Some(hex_part.to_string()));
+        }
+        return Err(format!("GitHub gave a malformed SHA-256 digest: {raw}"));
+    }
+    Err(format!(
+        "GitHub gave an unsupported digest ({raw}); Jarvis only checks SHA-256."
+    ))
+}
+
+fn prepare_engine_root(root: &Path) -> io::Result<()> {
+    fs::create_dir_all(root)?;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn move_entry(src: &Path, dest: &Path) -> io::Result<()> {
+    if fs::rename(src, dest).is_ok() {
+        return Ok(());
+    }
+    if src.is_dir() {
+        copy_dir(src, dest)?;
+        fs::remove_dir_all(src)
+    } else {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(src, dest)?;
+        fs::remove_file(src)
+    }
+}
+
+fn copy_dir(src: &Path, dest: &Path) -> io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Unpacks a `.zip` or `.tar.gz` into `dest`. Unsafe paths are refused.
+fn extract_archive(archive_path: &Path, asset_name: &str, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest).map_err(|error| format!("cannot create staging folder: {error}"))?;
+    let lower = asset_name.to_ascii_lowercase();
+    if lower.ends_with(".zip") {
+        let file = File::open(archive_path).map_err(|error| format!("cannot open archive: {error}"))?;
+        let mut archive = zip::ZipArchive::new(io::BufReader::new(file))
+            .map_err(|error| format!("not a valid zip archive: {error}"))?;
+        for index in 0..archive.len() {
+            let mut entry = archive
+                .by_index(index)
+                .map_err(|error| format!("cannot read zip entry {index}: {error}"))?;
+            let entry_name = entry.name().to_string();
+            let Some(rel) = entry.enclosed_name() else {
+                return Err(format!("the archive contains an unsafe path: {entry_name}"));
+            };
+            let out = dest.join(rel);
+            if entry.is_dir() {
+                fs::create_dir_all(&out)
+                    .map_err(|error| format!("cannot create {entry_name}: {error}"))?;
+                continue;
+            }
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot create folder for {entry_name}: {error}"))?;
+            }
+            let mut out_file = File::create(&out)
+                .map_err(|error| format!("cannot write {entry_name}: {error}"))?;
+            io::copy(&mut entry, &mut out_file)
+                .map_err(|error| format!("cannot unpack {entry_name}: {error}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Some(mode) = entry.unix_mode() {
+                    if mode & 0o111 != 0 {
+                        let _ = fs::set_permissions(&out, fs::Permissions::from_mode(mode | 0o644));
+                    }
+                }
+            }
+        }
+        Ok(())
+    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        let file = File::open(archive_path).map_err(|error| format!("cannot open archive: {error}"))?;
+        let decoder = flate2::read::GzDecoder::new(file);
+        let mut archive = tar::Archive::new(decoder);
+        archive
+            .unpack(dest)
+            .map_err(|error| format!("not a valid .tar.gz archive: {error}"))?;
+        Ok(())
+    } else {
+        Err("Jarvis can only unpack .zip and .tar.gz files".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hex(&hasher.finalize())
+    }
+
+    fn tar_gz(entry: &str, data: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut encoder);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, entry, data).unwrap();
+            builder.finish().unwrap();
+        }
+        encoder.finish().unwrap()
+    }
+
+    /// Tiny local HTTP server that sends the same body `count` times.
+    fn serve(body: Vec<u8>, count: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for _ in 0..count {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut buffer = [0u8; 2048];
+                let _ = stream.read(&mut buffer);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/download")
+    }
+
+    fn wait_finished(manager: &DownloadManager, engine_id: &str) -> DownloadJob {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let job = manager.job(engine_id).expect("job exists");
+            if !job.active() {
+                return job;
+            }
+            if Instant::now() > deadline {
+                panic!("download did not finish: {job:?}");
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn request(url: &str, bytes: &[u8], digest: Option<String>) -> DownloadRequest {
+        DownloadRequest {
+            engine_id: "llama.cpp".to_string(),
+            tag: "b1".to_string(),
+            asset_name: "llama-b1-bin-ubuntu-x64.tar.gz".to_string(),
+            url: url.to_string(),
+            size: bytes.len() as u64,
+            digest,
+        }
+    }
+
+    #[test]
+    fn downloads_verifies_unpacks_and_installs_with_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let archive = tar_gz("llama-server", b"#!/bin/sh\necho fake llama-server\n");
+        let url = serve(archive.clone(), 1);
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let req = request(&url, &archive, Some(format!("sha256:{}", sha256_hex(&archive))));
+        let started = manager.start(req).unwrap();
+        assert_eq!(started.phase, "downloading");
+        let job = wait_finished(&manager, "llama.cpp");
+        assert_eq!(job.phase, "done", "{}", job.message);
+        assert_eq!(job.percent, 100.0);
+        assert!(job.message.contains("Size and SHA-256 verified"), "{}", job.message);
+        assert!(!job.broken_file_removed);
+        let binary = models.join("engines/llama.cpp/b1/llama-server");
+        assert!(binary.is_file());
+        assert_eq!(job.install_path.as_deref(), Some(models.join("engines/llama.cpp/b1").as_path()));
+        // The partial file was removed after a good install.
+        assert!(!models.join("downloads/llama.cpp-llama-b1-bin-ubuntu-x64.tar.gz.part").exists());
+        let installed = catalog::find_installed(catalog::engine("llama.cpp").unwrap(), &models, None);
+        assert_eq!(installed.unwrap().version.as_deref(), Some("b1"));
+    }
+
+    #[test]
+    fn bad_sha256_removes_the_broken_file_and_retry_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let archive = tar_gz("llama-server", b"#!/bin/sh\nexit 0\n");
+        let url = serve(archive.clone(), 2);
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let wrong = "0".repeat(64);
+        let req = request(&url, &archive, Some(format!("sha256:{wrong}")));
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "llama.cpp");
+        assert_eq!(job.phase, "error");
+        assert!(job.can_retry);
+        assert!(job.broken_file_removed);
+        assert!(job.message.contains("SHA-256 check failed"), "{}", job.message);
+        assert!(job.message.contains("was removed"), "{}", job.message);
+        assert!(!models.join("downloads/llama.cpp-llama-b1-bin-ubuntu-x64.tar.gz.part").exists());
+        assert!(!models.join("engines/llama.cpp").exists());
+        // Retry with the right digest.
+        let good = request(&url, &archive, Some(format!("sha256:{}", sha256_hex(&archive))));
+        manager.start(good).unwrap();
+        let job = wait_finished(&manager, "llama.cpp");
+        assert_eq!(job.phase, "done", "{}", job.message);
+        assert!(models.join("engines/llama.cpp/b1/llama-server").is_file());
+    }
+
+    #[test]
+    fn incomplete_download_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let archive = tar_gz("llama-server", b"data");
+        let url = serve(archive.clone(), 1);
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let mut req = request(&url, &archive, None);
+        req.size += 100; // GitHub lists more bytes than arrive
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "llama.cpp");
+        assert_eq!(job.phase, "error");
+        assert!(job.broken_file_removed);
+        assert!(job.message.contains("Download incomplete"), "{}", job.message);
+        assert!(!models.join("engines/llama.cpp").exists());
+        let downloads = models.join("downloads");
+        let leftovers: Vec<_> = fs::read_dir(&downloads).unwrap().flatten().collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+    }
+
+    #[test]
+    fn archive_without_the_engine_binary_is_rejected_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let archive = tar_gz("readme.txt", b"nothing useful");
+        let url = serve(archive.clone(), 1);
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let req = request(&url, &archive, Some(format!("sha256:{}", sha256_hex(&archive))));
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "llama.cpp");
+        assert_eq!(job.phase, "error");
+        assert!(job.broken_file_removed);
+        assert!(job.message.contains("does not contain llama-server"), "{}", job.message);
+        assert!(!models.join("engines/llama.cpp").exists());
+    }
+
+    #[test]
+    fn rejects_unknown_engine_huge_size_and_non_https_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let manager = Arc::new(DownloadManager::new(models));
+        let mut req = request("https://github.com/example/file.tar.gz", &[1u8; 10], None);
+        req.engine_id = "no-such-engine".to_string();
+        assert!(manager.start(req).unwrap_err().contains("Unknown engine"));
+        let mut req = request("https://github.com/example/file.tar.gz", &[1u8; 10], None);
+        req.size = u64::MAX / 2;
+        let error = manager.start(req).unwrap_err();
+        assert!(error.contains("Not enough free disk space"), "{error}");
+        let req = request("ftp://example.com/file.tar.gz", &[1u8; 10], None);
+        assert!(manager.start(req).unwrap_err().contains("not HTTPS"));
+    }
+
+    #[test]
+    fn digest_parser_accepts_sha256_and_rejects_other_formats() {
+        assert_eq!(parse_digest(&None).unwrap(), None);
+        let hex64 = "a".repeat(64);
+        assert_eq!(parse_digest(&Some(format!("sha256:{hex64}"))).unwrap(), Some(hex64.clone()));
+        assert!(parse_digest(&Some("md5:abc".to_string())).is_err());
+        assert!(parse_digest(&Some("sha256:xyz".to_string())).is_err());
+    }
+}

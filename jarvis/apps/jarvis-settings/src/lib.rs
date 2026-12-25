@@ -1,0 +1,13 @@
+//! Jarvis settings: brains, engines, models folder, model checker, storage and
+//! headless engine control. All state is saved in Jarvis's own settings file,
+//! never in the LyfeOS settings file.
+
+pub mod catalog;
+pub mod download;
+pub mod engine;
+pub mod release;
+pub mod scanner;
+pub mod server;
+pub mod settings;
+pub mod storage;
+pub mod ui;

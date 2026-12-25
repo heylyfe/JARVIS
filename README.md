@@ -18,7 +18,8 @@ This repo holds two related projects from LyfeOS in one place:
   - `ECHO-LICENSE`: Echo licence text (also kept in `apps/desktop-agent/`)
 - `jarvis/`
   - `apps/jarvis` (crate `jarvis-core`), `apps/jarvis-host`, `apps/jarvis-pill`,
-    `apps/jarvis-voice-bridge`, `apps/resource-engine-jarvis`
+    `apps/jarvis-voice-bridge`, `apps/resource-engine-jarvis`,
+    `apps/jarvis-settings` (crate `jarvis-settings`, the settings screen)
   - `services/voice` (crate `lyfe-voice`), `services/voice-espeak`,
     `services/voice-tinyasr`, `services/voice-transcribe`
 - `shared/`
@@ -31,8 +32,9 @@ This repo holds two related projects from LyfeOS in one place:
   - Small source files that other crates embed at compile time, copied from the
     same LyfeOS commit: `apps/tern-agents/pets.luau` and `sprite.luau` (used by
     `design-tokens`), `apps/calendar/windhawk/taskbar-clock-calendar.wh.cpp`
-    (used by the settings app), and `jarvis/apps/vault-mcp/src/guard.rs`
-    (included by `jarvis-core`).
+    and `os/make-stick.ps1` (used by the settings app tests),
+    `apps/terminal/src/color_scheme.cpp` (used by the `design-tokens` tests),
+    and `jarvis/apps/vault-mcp/src/guard.rs` (included by `jarvis-core`).
 - `docs/`
   - `JARVIS-HANDOFF-v3.md`, `JARVIS-VOICE-*.md`, `jarvis/`, `desktop-agent/`,
     and `THIRD_PARTY.md` (third-party and licence notes from LyfeOS)
@@ -70,6 +72,50 @@ crates.io and `https://github.com/deegolol/echo` (pinned revision for
 Many parts are Windows-focused for now: `desktop-agent`, `jarvis-pill`,
 `jarvis-host` Windows features, and the settings app use Windows APIs. Linux
 support is not done yet.
+
+## Jarvis settings app
+
+`jarvis/apps/jarvis-settings` is a local settings screen for Jarvis. Run it
+from its folder and open the printed address (default `http://127.0.0.1:5199/`):
+
+```sh
+cd jarvis/apps/jarvis-settings && cargo run --locked
+```
+
+Options: `--port N`, `--host ADDR`, `--config FILE`, `--models-dir DIR`. It
+binds to loopback unless `--host` says otherwise.
+
+- **Brain:** LFM 3 1.7B (recommended main), Gemma 4 12B (recommended bigger),
+  plus Qwen3 1.7B, Granite 4.0 1B, SmolLM2 1.7B Instruct and Qwen3 0.6B, with
+  size, RAM/VRAM need and licence.
+- **Engines:** llama.cpp (built-in, started and stopped here), Strata,
+  Magnitude and Unsloth Studio. Pressing an engine that is not installed opens
+  the download pop-up: newest GitHub release that has a file for this PC,
+  version, size, source link, free disk check, progress, SHA-256 verify, and a
+  broken file is removed for a retry.
+- **Models folder, model checker, storage:** change the folder; remove models
+  (inside the folder) or downloaded engines; scan a folder and check `.gguf`
+  format, header and size before adding.
+- **Headless engine:** Start/Stop for `llama-server` with `--no-webui` on
+  127.0.0.1 and no console window on Windows, plus the last log lines.
+- **Settings file:** `%APPDATA%\Jarvis\settings.json` on Windows,
+  `$XDG_CONFIG_HOME/jarvis/settings.json` (or `~/.config/jarvis/settings.json`)
+  on Linux. On first run it reads the old LyfeOS settings file once, read-only,
+  through the shared `settings` crate and keeps the values under
+  `legacy_lyfeos`. `jarvis-host` still reads the LyfeOS file for now.
+- **Colours and sizes** come from the shared `design-tokens` crate (paper,
+  cobalt, lilac, ink; light, dark and high-contrast themes; solid surfaces).
+
+Tested on Linux x86_64: the crate's 40 tests pass, covering settings and
+legacy import, release choice (notes-only releases skipped), download stream,
+SHA-256 verify, unpack, broken-file removal and retry with a local HTTP
+server, the scan/import/remove flow, and headless start/stop/log with a fake
+program. A real llama.cpp `b13708` release build was also downloaded from
+GitHub, verified, unpacked and started headless with a fake `.gguf`: the real
+binary accepted the arguments, reported the UI as disabled, then failed to
+load the fake model (exit code 1) and the log showed why. Not tested: real
+model files and inference, Windows, or a real GitHub engine download other
+than llama.cpp.
 
 ## Licences and attribution
 

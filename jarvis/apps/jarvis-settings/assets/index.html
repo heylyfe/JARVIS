@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis Settings</title>
+<script>
+  try { document.documentElement.dataset.theme = localStorage.getItem('jarvis-theme') || 'light'; } catch (_) {}
+</script>
+<style>/*__TOKENS__*/</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">J</span>
+    <div>
+      <h1>JARVIS <span class="sub">Settings</span></h1>
+      <p class="tagline">Brains, engines, models and storage on this PC</p>
+    </div>
+  </div>
+  <label class="theme-pick">
+    <span>Theme</span>
+    <select id="theme-select" aria-label="Theme">
+      <option value="light">Light (paper)</option>
+      <option value="dark">Dark (ink)</option>
+      <option value="high-contrast">High contrast</option>
+    </select>
+  </label>
+</header>
+
+<div class="shell">
+  <aside class="sidebar">
+    <nav aria-label="Settings sections">
+      <a href="#brain" class="nav-link active" data-nav="brain">Brain</a>
+      <a href="#engines" class="nav-link" data-nav="engines">Engines</a>
+      <a href="#models-folder" class="nav-link" data-nav="models-folder">Models folder</a>
+      <a href="#model-checker" class="nav-link" data-nav="model-checker">Model checker</a>
+      <a href="#storage" class="nav-link" data-nav="storage">Storage</a>
+      <a href="#engine" class="nav-link" data-nav="engine">Headless engine</a>
+    </nav>
+    <div class="side-note">
+      Saved in Jarvis's own settings file. The LyfeOS settings file is read once for old values and is never written.
+    </div>
+  </aside>
+
+  <main>
+    <p id="banner" class="banner" role="status" hidden></p>
+    <p id="settings-note" class="hint settings-note"></p>
+
+    <!-- Brain -->
+    <section id="brain" class="section">
+      <div class="section-head">
+        <h2>Brain</h2>
+        <p>Pick the small main brain for quick replies and the bigger brain for hard requests. Sizes are for the Q4 GGUF files; RAM and VRAM are rough minimums.</p>
+      </div>
+      <div class="slots" id="brain-slots"></div>
+      <div class="card-list" id="model-list"></div>
+    </section>
+
+    <!-- Engines -->
+    <section id="engines" class="section">
+      <div class="section-head">
+        <h2>Engines</h2>
+        <p>Engines run the models. Jarvis starts its local llama.cpp engine headless: no window and no web UI. Press an engine that is not installed to see its latest GitHub release, the download size and your free disk space.</p>
+      </div>
+      <div class="card-list" id="engine-list"></div>
+      <p class="hint">Each download comes from that engine's GitHub release, is checked against the release size and SHA-256, then unpacked into the models folder. A broken file is removed so you can retry.</p>
+    </section>
+
+    <!-- Models folder -->
+    <section id="models-folder" class="section">
+      <div class="section-head">
+        <h2>Models folder</h2>
+        <p>One place for models and downloaded engines. Remove a model or engine here to free space.</p>
+      </div>
+      <div class="card" id="folder-card">
+        <div class="row-between">
+          <div class="grow">
+            <div class="label">Current models folder</div>
+            <code id="models-dir" class="path">…</code>
+          </div>
+          <div class="btn-row">
+            <button id="change-folder-btn" class="btn secondary" type="button">Change folder</button>
+            <button id="refresh-btn" class="btn secondary" type="button">Refresh</button>
+          </div>
+        </div>
+        <form id="change-folder-form" class="inline-form" hidden>
+          <input id="folder-input" type="text" placeholder="Full path, e.g. /home/you/.local/share/Jarvis/models" spellcheck="false" autocomplete="off">
+          <button class="btn primary" type="submit">Save folder</button>
+          <button class="btn ghost" type="button" id="cancel-folder-btn">Cancel</button>
+        </form>
+        <p class="hint" id="folder-note"></p>
+      </div>
+      <div class="card">
+        <h3>Model files in the models folder</h3>
+        <div id="folder-models"></div>
+      </div>
+      <div class="card">
+        <h3>Imported from other folders</h3>
+        <div id="imported-models"></div>
+      </div>
+    </section>
+
+    <!-- Model checker -->
+    <section id="model-checker" class="section">
+      <div class="section-head">
+        <h2>Model checker</h2>
+        <p>Import a model: pick a folder and Jarvis scans it for <code>.gguf</code> files, checks each format, header and size, and shows what it found before anything is added.</p>
+      </div>
+      <div class="card">
+        <form id="scan-form" class="inline-form scan-form">
+          <input id="scan-folder" type="text" placeholder="Folder to scan, e.g. /home/you/Downloads or D:\models" spellcheck="false" autocomplete="off">
+          <button class="btn primary" type="submit">Scan folder</button>
+          <button class="btn secondary" type="button" id="scan-models-btn">Use models folder</button>
+        </form>
+        <p class="hint">Jarvis reads only the first bytes of each file for the header check. Nothing is added or moved until you press Add.</p>
+        <div id="scan-summary" class="hint scan-summary"></div>
+        <div class="btn-row" id="scan-actions" hidden>
+          <button id="add-all-btn" class="btn primary" type="button" data-action="scan-add-all">Add all valid</button>
+        </div>
+        <div id="scan-results" class="card-list scan-results"></div>
+      </div>
+    </section>
+
+    <!-- Storage -->
+    <section id="storage" class="section">
+      <div class="section-head">
+        <h2>Storage</h2>
+        <p>Free space on the disk that holds the models folder, and what Jarvis is using.</p>
+      </div>
+      <div class="card storage-card">
+        <div class="big-stat">
+          <div class="big-num" id="free-big">—</div>
+          <div class="label">free on this disk</div>
+          <div class="hint" id="storage-total"></div>
+        </div>
+        <div class="storage-grid" id="storage-grid"></div>
+      </div>
+    </section>
+
+    <!-- Headless engine -->
+    <section id="engine" class="section">
+      <div class="section-head">
+        <h2>Headless engine</h2>
+        <p>Jarvis runs <code>llama-server</code> with <code>--no-webui</code>, bound to 127.0.0.1. No engine window and no Strata window open. Start it here and read the last log lines if it fails.</p>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <div class="engine-state">
+            <span id="engine-state-pill" class="pill">Stopped</span>
+            <span id="engine-pid" class="hint"></span>
+          </div>
+          <div class="btn-row">
+            <button id="engine-start-btn" class="btn primary" type="button">Start engine</button>
+            <button id="engine-stop-btn" class="btn danger" type="button">Stop engine</button>
+          </div>
+        </div>
+        <div id="engine-error" class="alert" hidden></div>
+        <dl class="facts" id="engine-facts"></dl>
+      </div>
+      <div class="card">
+        <h3>Engine settings</h3>
+        <form id="engine-form" class="engine-form">
+          <label>Port
+            <input id="eng-port" type="number" min="1" max="65535" required>
+          </label>
+          <label>Context tokens
+            <input id="eng-context" type="number" min="256" max="32768" step="256" required>
+          </label>
+          <label>Threads (optional)
+            <input id="eng-threads" type="number" min="1" max="256" placeholder="Automatic">
+          </label>
+          <label>GPU device (optional)
+            <input id="eng-gpu" type="text" placeholder="Empty = CPU · e.g. Vulkan0" spellcheck="false" autocomplete="off">
+          </label>
+          <div class="form-actions">
+            <button class="btn primary" type="submit">Save engine settings</button>
+          </div>
+        </form>
+        <p class="hint">The headless engine starts with the <strong>main brain</strong> model file found in your models folder or imports. GPU device names come from <code>llama-server --list-devices</code>; leave it empty to run on the processor.</p>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <h3>Engine log</h3>
+          <span class="hint mono" id="log-file"></span>
+        </div>
+        <pre id="engine-log" class="log" tabindex="0">No log lines yet.</pre>
+      </div>
+    </section>
+
+    <footer class="footer" id="footer"></footer>
+  </main>
+</div>
+
+<!-- Engine download pop-up -->
+<dialog id="engine-dialog" class="dialog" aria-labelledby="dlg-title">
+  <div class="dialog-inner">
+    <div class="dialog-head">
+      <div>
+        <h3 id="dlg-title">Download engine</h3>
+        <p class="hint" id="dlg-role"></p>
+      </div>
+      <button id="dlg-close" class="btn ghost" type="button">Close</button>
+    </div>
+
+    <p id="dlg-loading" class="hint">Checking the latest GitHub release…</p>
+    <div id="dlg-error" class="alert" hidden></div>
+
+    <div id="dlg-body" hidden>
+      <dl class="facts">
+        <div><dt>Engine</dt><dd id="dlg-engine"></dd></div>
+        <div><dt>Version</dt><dd id="dlg-version"></dd></div>
+        <div><dt>Source</dt><dd><a id="dlg-source" href="#" target="_blank" rel="noreferrer"></a></dd></div>
+        <div><dt>File</dt><dd><code id="dlg-file"></code></dd></div>
+        <div><dt>Download size</dt><dd id="dlg-size"></dd></div>
+        <div><dt>Free disk space</dt><dd id="dlg-disk"></dd></div>
+      </dl>
+      <div id="dlg-variant-row" class="variant-row" hidden>
+        <label>Build
+          <select id="dlg-variant"></select>
+        </label>
+      </div>
+      <p class="hint" id="dlg-note"></p>
+      <div id="dlg-progress" hidden>
+        <div class="progress"><div id="dlg-bar" class="bar"></div></div>
+        <p class="hint" id="dlg-phase"></p>
+        <p id="dlg-job-error" class="alert" hidden></p>
+      </div>
+    </div>
+  </div>
+  <div class="dialog-actions">
+    <button id="dlg-cancel" class="btn ghost" type="button">Cancel</button>
+    <button id="dlg-go" class="btn primary" type="button" disabled>Download</button>
+  </div>
+</dialog>
+
+<script src="/assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,472 @@
+//! Model folder scanning and the GGUF header check.
+
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::settings::JarvisSettings;
+use crate::storage::human_bytes;
+
+const MAX_FILES: usize = 500;
+const MAX_DEPTH: usize = 6;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImportedModel {
+    pub name: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+    pub format: String,
+    pub version: u32,
+    pub tensor_count: u64,
+    pub metadata_count: u64,
+    pub added_from: PathBuf,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ScanFinding {
+    pub path: PathBuf,
+    pub name: String,
+    pub size_bytes: u64,
+    pub size_text: String,
+    pub ok: bool,
+    pub format: String,
+    pub version: Option<u32>,
+    pub tensor_count: Option<u64>,
+    pub metadata_count: Option<u64>,
+    pub problem: Option<String>,
+    pub already_imported: bool,
+    pub in_models_folder: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ScanReport {
+    pub folder: PathBuf,
+    /// `.gguf` files checked.
+    pub scanned_files: usize,
+    /// True when the scan stopped at the file cap.
+    pub truncated: bool,
+    pub findings: Vec<ScanFinding>,
+    pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GgufInfo {
+    pub version: u32,
+    pub tensor_count: u64,
+    pub metadata_count: u64,
+    pub size_bytes: u64,
+}
+
+/// Removes the Windows `\\?\` prefix that `canonicalize` adds.
+pub fn clean_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn canonical(path: &Path) -> Option<PathBuf> {
+    fs::canonicalize(path).ok().map(|p| clean_path(&p))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    match (canonical(a), canonical(b)) {
+        (Some(a), Some(b)) => {
+            if cfg!(windows) {
+                a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+            } else {
+                a == b
+            }
+        }
+        _ => a == b,
+    }
+}
+
+/// Checks a GGUF file's format, version, header counts and size.
+pub fn inspect_gguf(path: &Path) -> Result<GgufInfo, String> {
+    let metadata = fs::metadata(path).map_err(|error| format!("Cannot read file: {error}"))?;
+    if !metadata.is_file() {
+        return Err("Not a regular file.".to_string());
+    }
+    let size = metadata.len();
+    if size < 24 {
+        return Err(format!(
+            "File is only {} bytes; too small to hold a GGUF header.",
+            size
+        ));
+    }
+    let mut file = File::open(path).map_err(|error| format!("Cannot open file: {error}"))?;
+    let mut header = [0u8; 24];
+    file.read_exact(&mut header)
+        .map_err(|error| format!("Cannot read the header: {error}"))?;
+    if &header[0..4] != b"GGUF" {
+        return Err(format!(
+            "Not a GGUF file: it starts with {:02X?} instead of \"GGUF\".",
+            &header[0..4]
+        ));
+    }
+    let version = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+    if !(1..=3).contains(&version) {
+        return Err(format!(
+            "Unsupported GGUF version {version}; Jarvis checks versions 1 to 3."
+        ));
+    }
+    let tensor_count = u64::from_le_bytes(header[8..16].try_into().unwrap());
+    let metadata_count = u64::from_le_bytes(header[16..24].try_into().unwrap());
+    if tensor_count == 0 {
+        return Err("GGUF header lists 0 tensors; this is not a usable model.".to_string());
+    }
+    // Every tensor record needs at least 24 bytes and every metadata entry at
+    // least 12; a file shorter than that is cut off or corrupt.
+    let minimum = tensor_count
+        .saturating_mul(24)
+        .saturating_add(metadata_count.saturating_mul(12))
+        .saturating_add(24);
+    if size < minimum {
+        return Err(format!(
+            "Header is cut off: it lists {} tensors and {} metadata entries, which needs at least {} bytes, but the file is {}.",
+            tensor_count,
+            metadata_count,
+            minimum,
+            size
+        ));
+    }
+    Ok(GgufInfo {
+        version,
+        tensor_count,
+        metadata_count,
+        size_bytes: size,
+    })
+}
+
+/// Scans a folder recursively for `.gguf` models.
+pub fn scan_folder(
+    folder: &Path,
+    imported: &[ImportedModel],
+    models_dir: &Path,
+) -> Result<ScanReport, String> {
+    scan(folder, imported, models_dir, &[])
+}
+
+/// Scans the Jarvis models folder, leaving out the `engines` and `downloads`
+/// folders that live beside the model files.
+pub fn scan_models_folder(
+    folder: &Path,
+    imported: &[ImportedModel],
+    models_dir: &Path,
+) -> Result<ScanReport, String> {
+    scan(folder, imported, models_dir, &["engines", "downloads"])
+}
+
+fn scan(
+    folder: &Path,
+    imported: &[ImportedModel],
+    models_dir: &Path,
+    skip_top: &[&str],
+) -> Result<ScanReport, String> {
+    if !folder.exists() {
+        return Err(format!("Folder not found: {}", folder.display()));
+    }
+    if !folder.is_dir() {
+        return Err(format!("This is not a folder: {}", folder.display()));
+    }
+    let folder_clean = canonical(folder).unwrap_or_else(|| folder.to_path_buf());
+    let models_clean = canonical(models_dir).unwrap_or_else(|| models_dir.to_path_buf());
+    let imported_clean: BTreeSet<PathBuf> = imported
+        .iter()
+        .filter_map(|model| canonical(&model.path).or_else(|| Some(clean_path(&model.path))))
+        .collect();
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(folder.to_path_buf(), 0)];
+    let mut truncated = false;
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else { continue };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if file_type.is_dir() {
+                if depth == 0 && skip_top.iter().any(|skip| skip.eq_ignore_ascii_case(&name)) {
+                    continue;
+                }
+                if depth < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            } else if file_type.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+            {
+                if files.len() >= MAX_FILES {
+                    truncated = true;
+                    continue;
+                }
+                files.push(path);
+            }
+        }
+    }
+    files.sort_by(|a, b| {
+        let an = a.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        let bn = b.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        an.cmp(&bn).then_with(|| a.cmp(b))
+    });
+
+    let mut findings = Vec::with_capacity(files.len());
+    for path in &files {
+        let clean = canonical(path).unwrap_or_else(|| path.clone());
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+        let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        match inspect_gguf(path) {
+            Ok(info) => findings.push(ScanFinding {
+                path: clean_path(&clean),
+                name,
+                size_bytes,
+                size_text: human_bytes(size_bytes),
+                ok: true,
+                format: format!("GGUF v{}", info.version),
+                version: Some(info.version),
+                tensor_count: Some(info.tensor_count),
+                metadata_count: Some(info.metadata_count),
+                problem: None,
+                already_imported: imported_clean.contains(&clean),
+                in_models_folder: clean.starts_with(&models_clean),
+            }),
+            Err(problem) => findings.push(ScanFinding {
+                path: clean_path(&clean),
+                name,
+                size_bytes,
+                size_text: human_bytes(size_bytes),
+                ok: false,
+                format: "Unknown".to_string(),
+                version: None,
+                tensor_count: None,
+                metadata_count: None,
+                problem: Some(problem),
+                already_imported: imported_clean.contains(&clean),
+                in_models_folder: clean.starts_with(&models_clean),
+            }),
+        }
+    }
+    let valid = findings.iter().filter(|finding| finding.ok).count();
+    let invalid = findings.len() - valid;
+    let note = if findings.is_empty() {
+        "No .gguf model files found in this folder.".to_string()
+    } else {
+        let mut note = format!(
+            "{} .gguf file{} checked: {} ready to add, {} with a problem.",
+            findings.len(),
+            if findings.len() == 1 { "" } else { "s" },
+            valid,
+            invalid
+        );
+        if truncated {
+            note.push_str(&format!(" Only the first {MAX_FILES} files were checked."));
+        }
+        note
+    };
+    Ok(ScanReport {
+        folder: clean_path(&folder_clean),
+        scanned_files: findings.len(),
+        truncated,
+        findings,
+        note,
+    })
+}
+
+/// True when `path` is inside `folder` (both resolved when possible).
+pub fn is_inside(path: &Path, folder: &Path) -> bool {
+    let path_clean = canonical(path).unwrap_or_else(|| clean_path(path));
+    let folder_clean = canonical(folder).unwrap_or_else(|| clean_path(folder));
+    path_clean.starts_with(&folder_clean)
+}
+
+/// Adds the valid models found by a scan to the Jarvis settings. Only files
+/// inside `folder` are accepted, and each file is checked again first.
+pub fn add_imported(
+    settings: &mut JarvisSettings,
+    folder: &Path,
+    paths: &[PathBuf],
+) -> Result<Vec<ImportedModel>, String> {
+    if !folder.is_dir() {
+        return Err(format!("Folder not found: {}", folder.display()));
+    }
+    let folder_clean = canonical(folder).ok_or_else(|| format!("Cannot read folder: {}", folder.display()))?;
+    let mut added = Vec::new();
+    for path in paths {
+        let resolved = canonical(path).ok_or_else(|| format!("File not found: {}", path.display()))?;
+        if !resolved.starts_with(&folder_clean) {
+            return Err(format!(
+                "{} is not inside the scanned folder. Scan its folder first.",
+                path.display()
+            ));
+        }
+        if settings
+            .imported_models
+            .iter()
+            .any(|existing| same_path(&existing.path, &resolved))
+        {
+            continue;
+        }
+        if added
+            .iter()
+            .any(|existing: &ImportedModel| same_path(&existing.path, &resolved))
+        {
+            continue;
+        }
+        let info = inspect_gguf(&resolved)
+            .map_err(|problem| format!("{}: {problem}", path.display()))?;
+        let name = resolved
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| resolved.display().to_string());
+        let model = ImportedModel {
+            name,
+            path: clean_path(&resolved),
+            size_bytes: info.size_bytes,
+            format: format!("GGUF v{}", info.version),
+            version: info.version,
+            tensor_count: info.tensor_count,
+            metadata_count: info.metadata_count,
+            added_from: clean_path(&folder_clean),
+        };
+        added.push(model);
+    }
+    settings.imported_models.extend(added.iter().cloned());
+    Ok(added)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_gguf(version: u32, tensors: u64, metadata: u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.extend_from_slice(&tensors.to_le_bytes());
+        bytes.extend_from_slice(&metadata.to_le_bytes());
+        bytes.resize(1024 + tensors as usize * 32, 0xAB);
+        bytes
+    }
+
+    #[test]
+    fn accepts_a_good_gguf_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("model.gguf");
+        fs::write(&file, fake_gguf(3, 2, 3)).unwrap();
+        let info = inspect_gguf(&file).unwrap();
+        assert_eq!(info.version, 3);
+        assert_eq!(info.tensor_count, 2);
+        assert_eq!(info.metadata_count, 3);
+    }
+
+    #[test]
+    fn rejects_bad_magic_versions_small_files_and_cut_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("bad.gguf");
+        fs::write(&bad, b"NOPE12345678901234567890").unwrap();
+        assert!(inspect_gguf(&bad).unwrap_err().contains("Not a GGUF file"));
+        let small = dir.path().join("small.gguf");
+        fs::write(&small, b"GGUF").unwrap();
+        assert!(inspect_gguf(&small).unwrap_err().contains("too small"));
+        let version = dir.path().join("version.gguf");
+        fs::write(&version, fake_gguf(9, 1, 1)).unwrap();
+        assert!(inspect_gguf(&version).unwrap_err().contains("Unsupported GGUF version 9"));
+        let zero = dir.path().join("zero.gguf");
+        fs::write(&zero, fake_gguf(3, 0, 1)).unwrap();
+        assert!(inspect_gguf(&zero).unwrap_err().contains("0 tensors"));
+        let cut = dir.path().join("cut.gguf");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&1000u64.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.resize(100, 0);
+        fs::write(&cut, bytes).unwrap();
+        assert!(inspect_gguf(&cut).unwrap_err().contains("cut off"));
+    }
+
+    #[test]
+    fn scan_models_folder_finds_nested_models_skips_engines_and_reports_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let nested = models.join("brains");
+        let engines = models.join("engines/llama.cpp/b1");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&engines).unwrap();
+        fs::write(nested.join("LFM3-1.7B-Q4_K_M.gguf"), fake_gguf(3, 4, 2)).unwrap();
+        fs::write(models.join("broken.gguf"), b"not a model at all, sorry!").unwrap();
+        fs::write(models.join("notes.txt"), b"ignore me").unwrap();
+        fs::write(engines.join("something.gguf"), fake_gguf(3, 1, 1)).unwrap();
+        let report = scan_models_folder(&models, &[], &models).unwrap();
+        assert_eq!(report.scanned_files, 2);
+        let good = report.findings.iter().find(|f| f.ok).unwrap();
+        assert_eq!(good.name, "LFM3-1.7B-Q4_K_M.gguf");
+        assert!(good.in_models_folder);
+        assert!(!good.already_imported);
+        assert_eq!(good.format, "GGUF v3");
+        assert_eq!(good.tensor_count, Some(4));
+        let bad = report.findings.iter().find(|f| !f.ok).unwrap();
+        assert_eq!(bad.name, "broken.gguf");
+        assert!(bad.problem.as_ref().unwrap().contains("Not a GGUF file"));
+        assert!(report.note.contains("1 ready to add, 1 with a problem"));
+    }
+
+    #[test]
+    fn scan_empty_and_missing_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let report = scan_folder(&empty, &[], &dir.path().join("models")).unwrap();
+        assert_eq!(report.scanned_files, 0);
+        assert!(report.note.contains("No .gguf"));
+        assert!(scan_folder(&dir.path().join("nope"), &[], &empty).is_err());
+    }
+
+    #[test]
+    fn import_checks_files_and_rejects_paths_outside_the_scanned_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("downloads");
+        let other = dir.path().join("other");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let good = folder.join("Qwen3-1.7B-Q4_K_M.gguf");
+        fs::write(&good, fake_gguf(3, 2, 1)).unwrap();
+        let bad = folder.join("bad.gguf");
+        fs::write(&bad, b"nope").unwrap();
+        let outside = other.join("outside.gguf");
+        fs::write(&outside, fake_gguf(3, 2, 1)).unwrap();
+        let mut settings = JarvisSettings::defaults(dir.path().join("models"));
+        let added = add_imported(&mut settings, &folder, &[good.clone(), good.clone()]).unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].name, "Qwen3-1.7B-Q4_K_M.gguf");
+        assert_eq!(settings.imported_models.len(), 1);
+        // Second time is a no-op.
+        let again = add_imported(&mut settings, &folder, &[good.clone()]).unwrap();
+        assert!(again.is_empty());
+        assert!(add_imported(&mut settings, &folder, &[bad]).is_err());
+        let escape = add_imported(&mut settings, &folder, &[outside]).unwrap_err();
+        assert!(escape.contains("not inside the scanned folder"), "{escape}");
+    }
+}
