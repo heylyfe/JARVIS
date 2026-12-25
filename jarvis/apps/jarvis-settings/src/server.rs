@@ -2283,18 +2283,16 @@ mod tests {
             ("POST", None) => agent.post(&url).send_string(""),
             _ => unreachable!(),
         };
-        match result {
-            Ok(response) => {
-                let status = response.status();
-                let value = response.into_json::<Value>().unwrap_or(Value::Null);
-                (status, value)
-            }
-            Err(ureq::Error::Status(status, response)) => {
-                let value = response.into_json::<Value>().unwrap_or(Value::Null);
-                (status, value)
-            }
+        let (status, response) = match result {
+            Ok(response) => (response.status(), response),
+            Err(ureq::Error::Status(status, response)) => (status, response),
             Err(other) => panic!("request failed: {other}"),
-        }
+        };
+        let text = response.into_string().unwrap_or_else(|e| panic!("cannot read body ({status}): {e}"));
+        let value = serde_json::from_str::<Value>(&text).unwrap_or_else(|e| {
+            panic!("invalid JSON body ({status}): {e}; first 160 bytes: {:?}", &text.as_bytes()[..text.len().min(160)])
+        });
+        (status, value)
     }
 
     fn wait_job_done(base: &str, engine_id: &str) -> DownloadJob {
@@ -3642,8 +3640,12 @@ os._exit(0)
             let (status, error) = call(&fresh.base, "POST", "/api/setup/start", Some(body));
             assert_eq!(status, 400, "{error}");
             assert!(error["error"].as_str().unwrap().contains(needle), "{error}");
-            let (_, fresh_state) = call(&fresh.base, "GET", "/api/state", None);
-            assert_eq!(fresh_state["setup"]["needed"], true, "failed start must not claim setup");
+            let (state_status, fresh_state) = call(&fresh.base, "GET", "/api/state", None);
+            assert_eq!(state_status, 200, "{fresh_state}");
+            assert_eq!(
+                fresh_state["setup"]["needed"], true,
+                "failed start must not claim setup: {fresh_state}"
+            );
         }
     }
 
