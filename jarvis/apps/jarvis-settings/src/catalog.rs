@@ -50,6 +50,32 @@ pub struct ModelChoice {
     pub quants: &'static [QuantChoice],
 }
 
+/// Picks the largest quant whose rough VRAM minimum fits the detected total
+/// VRAM. `None` when the PC did not report VRAM or no quant fits.
+pub fn recommend_quant(
+    quants: &[QuantChoice],
+    vram_total_bytes: Option<u64>,
+) -> Option<(usize, String)> {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let bytes = vram_total_bytes.filter(|bytes| *bytes > 0)?;
+    let capacity_gib = bytes as f64 / GIB;
+    let mut best: Option<usize> = None;
+    for (index, quant) in quants.iter().enumerate() {
+        if quant.vram_gb <= capacity_gib
+            && best.is_none_or(|current| quant.vram_gb > quants[current].vram_gb)
+        {
+            best = Some(index);
+        }
+    }
+    let best = best?;
+    let shown = if (capacity_gib - capacity_gib.round()).abs() < 0.05 {
+        format!("{capacity_gib:.0}")
+    } else {
+        format!("{capacity_gib:.1}")
+    };
+    Some((best, format!("fits in {shown} GB VRAM")))
+}
+
 impl ModelChoice {
     /// The quant picked by default.
     pub fn default_quant(&self) -> &'static QuantChoice {
@@ -943,6 +969,29 @@ mod tests {
         assert!(quant_for_file(main, "unknown.gguf").is_none());
         let (_, resolved) = resolve_quant("gemma4-12b", "Q8_0").unwrap();
         assert_eq!(resolved.quant, "Q4_K");
+    }
+
+    #[test]
+    fn recommended_quant_uses_real_vram_and_never_marks_a_quant_that_does_not_fit() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let lfm = model("lfm3-1.7b").unwrap();
+        let (index, reason) = recommend_quant(lfm.quants, Some(16 * GIB)).unwrap();
+        assert_eq!(lfm.quants[index].quant, "F16");
+        assert_eq!(reason, "fits in 16 GB VRAM");
+        let (index, reason) = recommend_quant(lfm.quants, Some(4 * GIB)).unwrap();
+        assert_eq!(lfm.quants[index].quant, "Q8_0");
+        assert_eq!(reason, "fits in 4 GB VRAM");
+        assert!(lfm.quants[index].vram_gb <= 4.0);
+        let (index, _) = recommend_quant(lfm.quants, Some(2 * GIB)).unwrap();
+        assert_eq!(lfm.quants[index].quant, "Q4_K_M");
+        assert!(recommend_quant(lfm.quants, Some(GIB)).is_none());
+        assert!(recommend_quant(lfm.quants, Some(0)).is_none());
+        assert!(recommend_quant(lfm.quants, None).is_none());
+        let gemma = model("gemma4-12b").unwrap();
+        assert!(recommend_quant(gemma.quants, Some(8 * GIB)).is_none());
+        let (index, reason) = recommend_quant(gemma.quants, Some(16 * GIB)).unwrap();
+        assert_eq!(gemma.quants[index].quant, "Q4_K");
+        assert_eq!(reason, "fits in 16 GB VRAM");
     }
 
     #[test]

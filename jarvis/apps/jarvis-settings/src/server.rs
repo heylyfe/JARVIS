@@ -1101,6 +1101,7 @@ fn snapshot(state: &AppState) -> Value {
         Err(error) => (Vec::new(), error.clone()),
     };
 
+    let detected_vram = state.monitor.vram_total_bytes();
     let models: Vec<Value> = catalog::MODELS
         .iter()
         .map(|choice| {
@@ -1113,15 +1114,26 @@ fn snapshot(state: &AppState) -> Value {
             let detected = catalog::detect_quant(&settings, main_quant, &folder_findings)
                 .or_else(|| catalog::detect_model(&settings, choice, &folder_findings));
             let repo = choice.source_url.trim_start_matches("https://huggingface.co/");
+            let vram_pick = catalog::recommend_quant(choice.quants, detected_vram);
             let quants: Vec<Value> = choice
                 .quants
                 .iter()
-                .map(|quant| {
+                .enumerate()
+                .map(|(index, quant)| {
                     let mut value = serde_json::to_value(quant).unwrap_or(Value::Null);
                     if let Some(object) = value.as_object_mut() {
                         object.insert("size_text".to_string(), json!(human_bytes(quant.size_bytes)));
                         object.insert("repo".to_string(), json!(repo));
                         object.insert("selected".to_string(), json!(quant.quant == main_quant.quant));
+                        let picked = vram_pick.as_ref().is_some_and(|(best, _)| *best == index);
+                        object.insert("vram_recommended".to_string(), json!(picked));
+                        object.insert(
+                            "vram_reason".to_string(),
+                            json!(vram_pick
+                                .as_ref()
+                                .filter(|(best, _)| *best == index)
+                                .map(|(_, reason)| reason.clone())),
+                        );
                         object.insert(
                             "downloaded".to_string(),
                             json!(catalog::detect_quant(&settings, quant, &folder_findings).is_some()),
@@ -1142,6 +1154,14 @@ fn snapshot(state: &AppState) -> Value {
                 object.insert("vram_gb".to_string(), json!(default_quant.vram_gb));
                 object.insert("default_quant".to_string(), json!(default_quant.quant));
                 object.insert("selected_quant".to_string(), json!(main_quant.quant));
+                object.insert(
+                    "vram_recommended_quant".to_string(),
+                    json!(vram_pick.as_ref().map(|(index, _)| choice.quants[*index].quant)),
+                );
+                object.insert(
+                    "vram_reason".to_string(),
+                    json!(vram_pick.as_ref().map(|(_, reason)| reason.clone())),
+                );
                 object.insert(
                     "download".to_string(),
                     json!({

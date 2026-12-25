@@ -1075,6 +1075,8 @@
   function defaultQuantForModel(model) {
     const quants = model.quants || [];
     if (!quants.length) return null;
+    const fits = quants.find((q) => q.vram_recommended);
+    if (fits) return fits.quant;
     if (model.selected === 'main' && S.brains.main_quant && quants.some((q) => q.quant === S.brains.main_quant)) {
       return S.brains.main_quant;
     }
@@ -1155,13 +1157,15 @@
           '<input type="radio" name="setup-quant" value="' + esc(quant.quant) + '"' + checked + '>' +
           '<div class="grow">' +
             '<div class="model-title"><h3>' + esc(quant.quant) + '</h3>' +
-              (quant.recommended ? '<span class="pill lilac">Default</span>' : '') +
+              (quant.vram_recommended ? '<span class="pill ok">Recommended for this PC</span>' : '') +
+              (quant.recommended ? '<span class="pill lilac">Default quant</span>' : '') +
               (downloaded ? '<span class="pill ok">In models folder</span>' : '') + '</div>' +
             '<div class="chips">' +
               '<span class="chip">Size ' + esc(quant.size_text) + ' (' + Number(quant.size_bytes).toLocaleString() + ' bytes)</span>' +
               '<span class="chip">RAM ~' + gb(quant.ram_gb) + ' GB</span>' +
               '<span class="chip">VRAM ~' + gb(quant.vram_gb) + ' GB</span>' +
             '</div>' +
+            (quant.vram_reason ? '<p class="hint"><strong>' + esc(quant.vram_reason) + '</strong> · detected from this PC\'s graphics hardware.</p>' : '') +
             (quant.note ? '<p class="hint">' + esc(quant.note) + '</p>' : '') +
             '<p class="hint">File <code>' + esc(quant.file) + '</code></p>' +
           '</div>' +
