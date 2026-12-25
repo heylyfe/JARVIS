@@ -442,9 +442,7 @@ where
 {
     {
         let mut guard = state.settings.lock().unwrap();
-        let mut next = guard.clone();
-        change(&mut next)?;
-        next.save(&state.paths)?;
+        let next = JarvisSettings::update(&state.paths, change)?;
         *guard = next;
     }
     state.notify_settings_changed();
@@ -527,20 +525,25 @@ fn setup_start(state: &AppState, body: &[u8]) -> ApiResponse {
         None => choice.default_quant(),
     };
     let mut guard = state.settings.lock().unwrap();
-    if guard.setup.completed {
-        return fail(
-            409,
-            "Jarvis setup was already started or finished in another window.",
-        );
-    }
-    let mut next = guard.clone();
-    next.main_brain = model_id.clone();
-    next.main_quant = quant.quant.to_string();
-    next.active_engine = engine_choice.id.to_string();
-    next.setup.completed = true;
-    if let Err(error) = next.save(&state.paths) {
-        return fail(500, error);
-    }
+    let mut already_started = false;
+    let updated = JarvisSettings::update(&state.paths, |next| {
+        if next.setup.completed {
+            already_started = true;
+            return Err(
+                "Jarvis setup was already started or finished in another window.".to_string(),
+            );
+        }
+        next.main_brain = model_id.clone();
+        next.main_quant = quant.quant.to_string();
+        next.active_engine = engine_choice.id.to_string();
+        next.setup.completed = true;
+        Ok(())
+    });
+    let next = match updated {
+        Ok(next) => next,
+        Err(error) if already_started => return fail(409, error),
+        Err(error) => return fail(500, error),
+    };
     *guard = next;
     let settings = guard.clone();
     drop(guard);
@@ -678,39 +681,49 @@ fn set_echo(state: &AppState, body: &[u8]) -> ApiResponse {
         _ => return fail(400, "enabled must be true or false."),
     };
     let mut guard = state.settings.lock().unwrap();
-    let mut next = guard.clone();
     let mut message = "Echo is off.".to_string();
-    if enabled {
-        let Some(choice) = catalog::model(&next.main_brain) else {
-            return fail(
-                400,
-                "Echo cannot be turned on with no brain picked. Pick a main brain and download it first.",
-            );
-        };
-        let report = scanner::scan_models_folder(&next.models_dir, &next.imported_models, &next.models_dir);
-        let findings = report.map(|report| report.findings).unwrap_or_default();
-        if catalog::detect_model(&next, choice, &findings).is_none() {
-            return fail(
-                400,
-                format!(
+    let mut validation_error: Option<String> = None;
+    let updated = JarvisSettings::update(&state.paths, |next| {
+        if enabled {
+            let Some(choice) = catalog::model(&next.main_brain) else {
+                let error = "Echo cannot be turned on with no brain picked. Pick a main brain and download it first.".to_string();
+                validation_error = Some(error.clone());
+                return Err(error);
+            };
+            let report = scanner::scan_models_folder(&next.models_dir, &next.imported_models, &next.models_dir);
+            let findings = report.map(|report| report.findings).unwrap_or_default();
+            if catalog::detect_model(next, choice, &findings).is_none() {
+                let error = format!(
                     "Echo cannot be turned on yet: the main brain file for {} is not in the models folder. Download it first, then turn Echo on.",
                     choice.name
-                ),
+                );
+                validation_error = Some(error.clone());
+                return Err(error);
+            }
+            message = format!(
+                "Echo is on. It uses {} with llama.cpp on port {}. The desktop agent reads this file each time it starts.",
+                choice.name, next.engine.port
             );
         }
-        message = format!(
-            "Echo is on. It uses {} with llama.cpp on port {}. The desktop agent reads this file each time it starts.",
-            choice.name, next.engine.port
-        );
-    }
-    next.echo.enabled = enabled;
-    if let Err(error) = next.save(&state.paths) {
-        return fail(500, error);
-    }
+        next.echo.enabled = enabled;
+        Ok(())
+    });
+    let next = match updated {
+        Ok(next) => next,
+        Err(error) => {
+            return match validation_error {
+                Some(message) => fail(400, message),
+                None => fail(500, error),
+            }
+        }
+    };
+    let echo = next.echo.clone();
     *guard = next;
+    drop(guard);
+    state.notify_settings_changed();
     ok(json!({
         "ok": true,
-        "echo": guard.echo,
+        "echo": echo,
         "message": message,
     }))
 }
@@ -1940,9 +1953,13 @@ fn engine_config(state: &AppState, engine_id: &str, body: &[u8]) -> ApiResponse 
     };
     match engine_id {
         "strata" => {
-            let profile = match body.get("profile") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(text)) if text.trim().is_empty() => None,
+            // Fields left out of the request keep their saved value; null or an
+            // empty string clears them. The settings form does not send `engine`,
+            // so saving the port must not silently drop a chosen mock engine.
+            let profile: Option<Option<PathBuf>> = match body.get("profile") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::String(text)) if text.trim().is_empty() => Some(None),
                 Some(Value::String(text)) => {
                     let path = match profile_path(text) {
                         Ok(path) => path,
@@ -1954,14 +1971,15 @@ fn engine_config(state: &AppState, engine_id: &str, body: &[u8]) -> ApiResponse 
                             format!("Strata run config not found: {}", path.display()),
                         );
                     }
-                    Some(path)
+                    Some(Some(path))
                 }
                 _ => return fail(400, "profile must be empty or a full file path."),
             };
-            let engine = match body.get("engine") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(text)) if text.trim().is_empty() || text == "strata" => None,
-                Some(Value::String(text)) if text == "mock" => Some("mock".to_string()),
+            let engine: Option<Option<String>> = match body.get("engine") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::String(text)) if text.trim().is_empty() || text == "strata" => Some(None),
+                Some(Value::String(text)) if text == "mock" => Some(Some("mock".to_string())),
                 Some(Value::String(text)) => {
                     return fail(
                         400,
@@ -1972,8 +1990,12 @@ fn engine_config(state: &AppState, engine_id: &str, body: &[u8]) -> ApiResponse 
             };
             let result = update_settings(state, |settings| {
                 settings.strata.port = port as u16;
-                settings.strata.profile = profile.clone();
-                settings.strata.engine = engine.clone();
+                if let Some(profile) = &profile {
+                    settings.strata.profile = profile.clone();
+                }
+                if let Some(engine) = &engine {
+                    settings.strata.engine = engine.clone();
+                }
                 Ok(())
             });
             match result {
@@ -2952,6 +2974,34 @@ mod tests {
         );
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["engine_settings"]["port"], 18080);
+        // Choosing mock and then saving only the port keeps both fields.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engines/strata/settings",
+            Some(json!({"port": 18080, "profile": profile.display().to_string(), "engine": "mock"})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["engine_settings"]["engine"], "mock");
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engines/strata/settings",
+            Some(json!({"port": 18080})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["engine_settings"]["profile"], profile.display().to_string());
+        assert_eq!(value["engine_settings"]["engine"], "mock");
+        // Clearing both explicitly still works.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engines/strata/settings",
+            Some(json!({"port": 18080, "profile": "", "engine": ""})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert!(value["engine_settings"]["profile"].is_null());
+        assert!(value["engine_settings"]["engine"].is_null());
         let (status, error) = call(
             &server.base,
             "POST",
@@ -3137,6 +3187,7 @@ mod tests {
         let mut settings = server.state.settings.lock().unwrap();
         settings.engine.model_path = Some(model.clone());
         settings.models_dir = models_dir;
+        settings.save(&server.state.paths).unwrap();
         model
     }
 
@@ -3359,6 +3410,61 @@ os._exit(0)
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
         assert_eq!(saved["setup"]["completed"], true);
         assert_eq!(saved["main_brain"], "lfm3-1.7b");
+    }
+
+    #[test]
+    #[test]
+    fn settings_page_and_host_writes_keep_each_others_values() {
+        use settings::{SettingValue, SettingsBackend};
+        let server = start_test_server(None);
+        // Host loads its own copy of the settings file, then writes performance.mode.
+        let (mut host, _) = crate::backend::JarvisBackend::load(Some(&server.state.paths.config_file))
+            .unwrap();
+        host.write(
+            "performance.mode",
+            &SettingValue::String("saver".into()),
+            false,
+        )
+        .unwrap();
+        // The settings page already had its old copy in memory; saving the pet
+        // must not drop the host's new value.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/pet/settings",
+            Some(json!({"enabled": true, "pet": "owl", "size": 3})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(&server.state.paths.config_file).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["pet"]["pet"], "owl", "{saved}");
+        assert_eq!(saved["legacy_lyfeos"]["performance.mode"], "saver", "{saved}");
+
+        // Now the settings page saves engine options; the host's stale backend
+        // writes performance.mode again and must keep the new engine port.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 9955, "context_tokens": 8192, "threads": null, "gpu_device": null})),
+        );
+        assert_eq!(status, 200, "{value}");
+        host.write(
+            "performance.mode",
+            &SettingValue::String("gaming".into()),
+            false,
+        )
+        .unwrap();
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(&server.state.paths.config_file).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["engine"]["port"], 9955, "{saved}");
+        assert_eq!(saved["pet"]["pet"], "owl", "{saved}");
+        assert_eq!(saved["pet"]["size"], 3, "{saved}");
+        assert_eq!(saved["legacy_lyfeos"]["performance.mode"], "gaming", "{saved}");
     }
 
     #[test]
@@ -3867,6 +3973,11 @@ os._exit(0)
         ] {
             assert!(line.contains(needle), "missing {needle} in {line}");
         }
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert!(
+            state["engine"]["gpu_device"].is_null(),
+            "CPU-only start must not report a stale GPU device: {state}"
+        );
         let (status, value) = call(&server.base, "POST", "/api/engine/stop", None);
         assert_eq!(status, 200, "{value}");
     }
