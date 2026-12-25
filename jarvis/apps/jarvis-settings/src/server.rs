@@ -25,11 +25,13 @@ use crate::update::{self, GitHubUpdateSource, UpdateSource};
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(test)]
 const LOCAL_BUILD_LABEL: &str = "local build (not from a release)";
 
 /// Checks that the About version, release tag and commit cannot disagree.
 /// The crate version is the source of truth: a release tag must be exactly
 /// `v<crate version>`, and a local build must use the plain local label.
+#[cfg(test)]
 fn check_about_identity(version: &str, release: &str, commit: &str) -> Result<(), String> {
     if release == LOCAL_BUILD_LABEL {
         if commit != "unknown"

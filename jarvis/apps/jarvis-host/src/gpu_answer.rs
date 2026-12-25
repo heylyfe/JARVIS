@@ -82,6 +82,14 @@ fn top_vram_process(vram: Option<&Value>) -> Option<String> {
         })
 }
 
+/// On Windows the Monitor sums only the running Jarvis engines into VRAM
+/// used, and says so in its note. The spoken answer must keep that scope.
+fn engine_only_vram(vram: Option<&Value>) -> bool {
+    vram.and_then(|vram| vram.get("note"))
+        .and_then(Value::as_str)
+        .is_some_and(|note| note.contains("Jarvis engine"))
+}
+
 /// The spoken answer. Every unknown value says "not reported".
 pub fn answer(monitor: Option<&Value>) -> String {
     let Some(monitor) = monitor else {
@@ -94,9 +102,17 @@ pub fn answer(monitor: Option<&Value>) -> String {
     let gpu = text_at(vram, "gpu_name").unwrap_or_else(|| NOT_REPORTED.to_string());
     let vram_use = match (bytes_at(vram, "used_bytes"), bytes_at(vram, "total_bytes")) {
         (Some(used), Some(total)) if total > 0 => {
-            format!("{} of {} used", human_bytes(used), human_bytes(total))
+            if engine_only_vram(vram) {
+                format!(
+                    "Jarvis engines VRAM: {} of {} total",
+                    human_bytes(used),
+                    human_bytes(total)
+                )
+            } else {
+                format!("VRAM used of total: {} of {} used", human_bytes(used), human_bytes(total))
+            }
         }
-        _ => NOT_REPORTED.to_string(),
+        _ => format!("VRAM used of total: {NOT_REPORTED}"),
     };
     let top = top_vram_process(vram).unwrap_or_else(|| NOT_REPORTED.to_string());
     let model = text_at(Some(monitor), "loaded_model")
@@ -106,7 +122,7 @@ pub fn answer(monitor: Option<&Value>) -> String {
         .or_else(|| text_at(context, "engine_name"))
         .unwrap_or_else(|| NOT_REPORTED.to_string());
     format!(
-        "GPU: {gpu}. VRAM used of total: {vram_use}. Biggest process using VRAM: {top}. Loaded model: {model}. Engine: {engine}."
+        "GPU: {gpu}. {vram_use}. Biggest process using VRAM: {top}. Loaded model: {model}. Engine: {engine}."
     )
 }
 
@@ -147,6 +163,24 @@ mod tests {
         assert!(said.contains("chrome.exe (PID 4242), 2.50 GB"), "{said}");
         assert!(said.contains("Loaded model: qwen.gguf"), "{said}");
         assert!(said.contains("Engine: llama.cpp"), "{said}");
+    }
+
+    #[test]
+    fn engine_only_vram_is_named_as_jarvis_engine_memory() {
+        let monitor = json!({
+            "vram": {
+                "gpu_name": "GPU",
+                "used_bytes": 2_000_000_000u64,
+                "total_bytes": 16_000_000_000u64,
+                "note": "Used is the dedicated graphics memory of the running Jarvis engines (GPU Process Memory counters); total is the adapter's dedicated memory."
+            }
+        });
+        let said = answer(Some(&monitor));
+        assert!(
+            said.contains("Jarvis engines VRAM: 2.00 GB of 16.00 GB total"),
+            "{said}"
+        );
+        assert!(!said.contains("VRAM used of total"), "{said}");
     }
 
     #[test]
