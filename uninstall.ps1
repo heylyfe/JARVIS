@@ -24,7 +24,17 @@ foreach ($name in $Items) {
 
 $VoiceDir = Join-Path $InstallDir 'voice'
 if (Test-Path -LiteralPath $VoiceDir -PathType Container) {
-    Remove-Item -LiteralPath $VoiceDir -Recurse -Force
+    try {
+        Remove-Item -LiteralPath $VoiceDir -Recurse -Force -ErrorAction Stop
+    } catch {
+        throw "Could not remove the voice folder ${VoiceDir}: $($_.Exception.Message). Close jarvis-host.exe or any voice worker that is still running, then run uninstall.ps1 again."
+    }
+    if (Test-Path -LiteralPath $VoiceDir) {
+        throw "The voice folder $VoiceDir is still there after removing it. Close jarvis-host.exe or any voice worker that is still running, then run uninstall.ps1 again."
+    }
+    Write-Host "Removed $VoiceDir"
+} elseif (Test-Path -LiteralPath $VoiceDir -PathType Leaf) {
+    Remove-Item -LiteralPath $VoiceDir -Force
     Write-Host "Removed $VoiceDir"
 } else {
     Write-Host "Not installed: $VoiceDir"

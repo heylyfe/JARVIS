@@ -229,6 +229,8 @@ jobs:
           $models = Join-Path $env:RUNNER_TEMP 'jarvis-voice-models'
           pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/fetch-voice-models.ps1 -OutDir $models
           if ($LASTEXITCODE -ne 0) { throw "fetch-voice-models.ps1 failed ($LASTEXITCODE)" }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/test-voice-models.ps1
+          if ($LASTEXITCODE -ne 0) { throw "test-voice-models.ps1 failed ($LASTEXITCODE)" }
           Get-ChildItem -LiteralPath $models | Select-Object Name, Length
 
       # Runs the real install.ps1 and uninstall.ps1 from a folder with a space
@@ -260,13 +262,65 @@ jobs:
           $voiceFiles = @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'en-ru-uk.tzf', 'silero_vad.onnx')
           $voiceStage = Join-Path $stage 'voice'
           New-Item -ItemType Directory -Force -Path $voiceStage | Out-Null
-          foreach ($name in $voiceFiles) {
-            Set-Content -LiteralPath (Join-Path $voiceStage $name) -Value 'placeholder'
+          $models = Join-Path $env:RUNNER_TEMP 'jarvis-voice-models'
+          foreach ($name in @('tinyasr-worker.exe', 'espeak-ng-worker.exe')) {
+            Copy-Item -LiteralPath "target/release/$name" -Destination (Join-Path $voiceStage $name) -Force
+          }
+          foreach ($name in @('en-ru-uk.tzf', 'silero_vad.onnx')) {
+            Copy-Item -LiteralPath (Join-Path $models $name) -Destination (Join-Path $voiceStage $name) -Force
+          }
+          if (Test-Path -LiteralPath (Join-Path $voiceStage 'fr-de.tzf')) { throw 'the French model must not be in the release stage' }
+          $installDir = Join-Path $env:LOCALAPPDATA 'Jarvis'
+          $installScript = Join-Path $stage 'install.ps1'
+          if (Test-Path -LiteralPath $installDir) { throw "$installDir already exists before the installer test" }
+
+          # Every incomplete or damaged voice folder must fail with a clear
+          # reason before install.ps1 copies anything.
+          function Assert-InstallFails([string]$Needle, [string]$Label) {
+            $output = & powershell -NoProfile -ExecutionPolicy Bypass -File $installScript 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0) { throw "${Label}: install.ps1 succeeded unexpectedly`n$output" }
+            if ($output -notlike "*$Needle*") { throw "${Label}: expected '$Needle', got:`n$output" }
+            if (Test-Path -LiteralPath $installDir) { throw "${Label}: install.ps1 created $installDir" }
+          }
+          $voiceHold = Join-Path $env:RUNNER_TEMP 'Jarvis voice hold'
+          Move-Item -LiteralPath $voiceStage -Destination $voiceHold
+          try {
+            Assert-InstallFails 'voice folder is missing' 'missing voice folder'
+          } finally {
+            Move-Item -LiteralPath $voiceHold -Destination $voiceStage
+          }
+          Remove-Item -LiteralPath (Join-Path $voiceStage 'silero_vad.onnx')
+          try {
+            Assert-InstallFails 'voice folder is incomplete' 'partial voice folder'
+            Assert-InstallFails 'missing voice\silero_vad.onnx' 'partial voice folder names the missing file'
+          } finally {
+            Copy-Item -LiteralPath (Join-Path $models 'silero_vad.onnx') -Destination (Join-Path $voiceStage 'silero_vad.onnx') -Force
+          }
+          $worker = Join-Path $voiceStage 'espeak-ng-worker.exe'
+          [IO.File]::WriteAllBytes($worker, [byte[]]@())
+          try {
+            Assert-InstallFails 'voice\espeak-ng-worker.exe is empty (0 bytes)' 'empty worker'
+          } finally {
+            Copy-Item -LiteralPath 'target/release/espeak-ng-worker.exe' -Destination $worker -Force
+          }
+          $model = Join-Path $voiceStage 'silero_vad.onnx'
+          $bytes = [IO.File]::ReadAllBytes($model)
+          $bytes[0] = $bytes[0] -bxor 0xFF
+          [IO.File]::WriteAllBytes($model, $bytes)
+          try {
+            Assert-InstallFails 'voice\silero_vad.onnx failed its SHA-256 check' 'wrong hash model'
+          } finally {
+            Copy-Item -LiteralPath (Join-Path $models 'silero_vad.onnx') -Destination $model -Force
+          }
+          [IO.File]::WriteAllText((Join-Path $voiceStage 'en-ru-uk.tzf'), 'wrong size')
+          try {
+            Assert-InstallFails 'voice\en-ru-uk.tzf has the wrong size' 'wrong size model'
+          } finally {
+            Copy-Item -LiteralPath (Join-Path $models 'en-ru-uk.tzf') -Destination (Join-Path $voiceStage 'en-ru-uk.tzf') -Force
           }
 
-          & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $stage 'install.ps1')
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $installScript
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed ($LASTEXITCODE)" }
-          $installDir = Join-Path $env:LOCALAPPDATA 'Jarvis'
           foreach ($name in $binaries) {
             $path = Join-Path $installDir $name
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "install.ps1 did not copy $path" }
@@ -280,12 +334,32 @@ jobs:
             $path = Join-Path $installedVoice $name
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "install.ps1 did not copy voice\$name" }
           }
+          if (Test-Path -LiteralPath (Join-Path $installedVoice 'fr-de.tzf')) { throw 'install.ps1 copied a French model' }
+          foreach ($name in @('en-ru-uk.tzf', 'silero_vad.onnx')) {
+            $got = (Get-FileHash -LiteralPath (Join-Path $installedVoice $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $want = (Get-FileHash -LiteralPath (Join-Path $models $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne $want) { throw "install.ps1 copied voice\$name with the wrong hash" }
+          }
           if (-not (Test-Path -LiteralPath (Join-Path $installDir 'uninstall.ps1') -PathType Leaf)) { throw 'install.ps1 did not copy uninstall.ps1' }
           $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Jarvis Settings.lnk'
           if (-not (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) { throw "no Start menu shortcut at $shortcutPath" }
           $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
           if ($shortcut.TargetPath -ne (Join-Path $installDir 'jarvis-settings.exe')) { throw "shortcut target is $($shortcut.TargetPath)" }
           if ($shortcut.Arguments) { throw "shortcut arguments are $($shortcut.Arguments)" }
+
+          # Running install.ps1 again is safe and repairs a damaged copy.
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $installScript
+          if ($LASTEXITCODE -ne 0) { throw "second install.ps1 run failed ($LASTEXITCODE)" }
+          [IO.File]::WriteAllText((Join-Path $installedVoice 'silero_vad.onnx'), 'broken copy')
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $installScript
+          if ($LASTEXITCODE -ne 0) { throw "third install.ps1 run failed ($LASTEXITCODE)" }
+          $repaired = (Get-FileHash -LiteralPath (Join-Path $installedVoice 'silero_vad.onnx') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = (Get-FileHash -LiteralPath (Join-Path $models 'silero_vad.onnx') -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($repaired -ne $expected) { throw 'install.ps1 did not replace a damaged installed model' }
+          foreach ($name in $voiceFiles) {
+            if (-not (Test-Path -LiteralPath (Join-Path $installedVoice $name) -PathType Leaf)) { throw "install.ps1 lost voice\$name on a later run" }
+          }
+          Set-Content -LiteralPath (Join-Path $installedVoice 'stray.tmp') -Value 'stray file'
 
           # Runtime files written by timers, Echo job cards and the agent, plus
           # settings.json which uninstall must keep.
@@ -316,4 +390,10 @@ jobs:
           }
           if (Test-Path -LiteralPath (Join-Path $settingsDir 'echo')) { throw 'uninstall.ps1 left the echo folder behind' }
           if (-not (Test-Path -LiteralPath (Join-Path $settingsDir 'settings.json') -PathType Leaf)) { throw 'uninstall.ps1 removed settings.json' }
+
+          # A second uninstall from the release folder is safe and keeps user data.
+          $again = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $stage 'uninstall.ps1') 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "second uninstall.ps1 run failed ($LASTEXITCODE)`n$again" }
+          if ($again -notlike '*Not installed:*') { throw "second uninstall.ps1 run did not say Not installed:`n$again" }
+          if (-not (Test-Path -LiteralPath (Join-Path $settingsDir 'settings.json') -PathType Leaf)) { throw 'second uninstall.ps1 removed settings.json' }
           Write-Host "install.ps1 and uninstall.ps1 passed from $stage"

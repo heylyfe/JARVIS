@@ -15,6 +15,22 @@ function Quote-Arg([string]$Value) {
     return $Value
 }
 
+function Get-Sha256Hex([string]$Path) {
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+# The release zip carries the voice workers and English TinyASR model under
+# voice\. The French model (fr-de.tzf) is not part of the zip.
+$VoiceFiles = @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'en-ru-uk.tzf', 'silero_vad.onnx')
+$VoiceModelHashes = @{
+    'en-ru-uk.tzf' = '78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69'
+    'silero_vad.onnx' = 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31'
+}
+$VoiceModelSizes = @{
+    'en-ru-uk.tzf' = 38257705
+    'silero_vad.onnx' = 2204103
+}
+
 $Prebuilt = $true
 foreach ($name in $Binaries) {
     if (-not (Test-Path -LiteralPath (Join-Path $SourceDir $name) -PathType Leaf)) {
@@ -92,6 +108,47 @@ Or download a release zip, which already holds the built programs.
     }
 }
 
+# Check the voice files before copying anything, so an incomplete release
+# folder fails with one clear reason.
+$SourceVoice = Join-Path $SourceDir 'voice'
+$HasSourceVoice = Test-Path -LiteralPath $SourceVoice -PathType Container
+if ($Prebuilt -and -not $HasSourceVoice) {
+    if (Test-Path -LiteralPath $SourceVoice -PathType Leaf) {
+        throw "The release folder is incomplete: $SourceVoice is a file, not a folder. Restore the voice folder from the Windows zip and run install.ps1 again."
+    }
+    throw "The release folder is incomplete: the voice folder is missing at $SourceVoice. Download the full Windows zip again, or run install.ps1 from the folder that holds install.ps1 and voice\."
+}
+$CopyVoice = $Prebuilt -or $HasSourceVoice
+if ($CopyVoice) {
+    $missing = @()
+    foreach ($name in $VoiceFiles) {
+        if (-not (Test-Path -LiteralPath (Join-Path $SourceVoice $name) -PathType Leaf)) {
+            $missing += "voice\$name"
+        }
+    }
+    if ($missing.Count -gt 0) {
+        throw "The voice folder is incomplete at ${SourceVoice}: missing $($missing -join ', '). Download the full Windows zip again, or remove the partial voice folder and run install.ps1 from the release zip."
+    }
+    foreach ($name in $VoiceFiles) {
+        $from = Join-Path $SourceVoice $name
+        $size = (Get-Item -LiteralPath $from).Length
+        if ($size -le 0) {
+            throw "voice\$name is empty (0 bytes). The zip is damaged or incomplete; download the Windows zip again."
+        }
+        if ($VoiceModelSizes.ContainsKey($name) -and $size -ne $VoiceModelSizes[$name]) {
+            throw "voice\$name has the wrong size ($size bytes; expected $($VoiceModelSizes[$name])). The zip is damaged or incomplete; download the Windows zip again."
+        }
+        if ($VoiceModelHashes.ContainsKey($name)) {
+            $hash = Get-Sha256Hex $from
+            if ($hash -ne $VoiceModelHashes[$name]) {
+                throw "voice\$name failed its SHA-256 check (got $hash, expected $($VoiceModelHashes[$name])). The zip is damaged or changed; download the Windows zip again."
+            }
+        }
+    }
+} else {
+    Write-Host 'Voice files: this source install has no voice folder, so the workers and English model are not copied. Build them and pass their paths to jarvis-host.exe, or use the Windows release zip.'
+}
+
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 foreach ($name in $Binaries) {
     $from = Join-Path $ReleaseDir $name
@@ -128,19 +185,38 @@ foreach ($extra in $Extras) {
     }
 }
 
-# The release zip carries the voice workers and English TinyASR model under
-# voice\. Copy them beside the programs so jarvis-host.exe can find them.
-$VoiceFiles = @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'en-ru-uk.tzf', 'silero_vad.onnx')
-$SourceVoice = Join-Path $SourceDir 'voice'
-if (Test-Path -LiteralPath $SourceVoice -PathType Container) {
+# Copy the voice files beside the programs so jarvis-host.exe can find them.
+if ($CopyVoice) {
     $VoiceDir = Join-Path $InstallDir 'voice'
+    if (Test-Path -LiteralPath $VoiceDir -PathType Leaf) {
+        throw "$VoiceDir exists as a file, not a folder. Remove it and run install.ps1 again."
+    }
     New-Item -ItemType Directory -Force -Path $VoiceDir | Out-Null
     foreach ($name in $VoiceFiles) {
         $from = Join-Path $SourceVoice $name
-        if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { continue }
         $to = Join-Path $VoiceDir $name
         if ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to)) {
-            Copy-Item -LiteralPath $from -Destination $to -Force
+            try {
+                Copy-Item -LiteralPath $from -Destination $to -Force -ErrorAction Stop
+            } catch {
+                throw "Could not copy voice\$name to ${to}: $($_.Exception.Message). Close jarvis-host.exe or any voice worker using it, then run install.ps1 again."
+            }
+        }
+        if (-not (Test-Path -LiteralPath $to -PathType Leaf)) {
+            throw "voice\$name was not copied to $to. Check free disk space and permissions, then run install.ps1 again."
+        }
+        $sourceSize = (Get-Item -LiteralPath $from).Length
+        $copiedSize = (Get-Item -LiteralPath $to).Length
+        if ($copiedSize -ne $sourceSize) {
+            Remove-Item -LiteralPath $to -Force -ErrorAction SilentlyContinue
+            throw "voice\$name copied to $to has size $copiedSize bytes, expected $sourceSize. The bad copy was removed; check free disk space and run install.ps1 again."
+        }
+        if ($VoiceModelHashes.ContainsKey($name)) {
+            $hash = Get-Sha256Hex $to
+            if ($hash -ne $VoiceModelHashes[$name]) {
+                Remove-Item -LiteralPath $to -Force -ErrorAction SilentlyContinue
+                throw "voice\$name copied to $to failed its SHA-256 check (got $hash, expected $($VoiceModelHashes[$name])). The bad copy was removed; run install.ps1 again."
+            }
         }
         Write-Host "  installed $to"
     }
@@ -169,7 +245,11 @@ Write-Host "  $(Quote-Arg (Join-Path $InstallDir 'jarvis-settings.exe'))"
 Write-Host 'For troubleshooting, add --open to use the default browser instead of the window.'
 Write-Host "Programs are in $InstallDir."
 Write-Host "Your settings and models stay in $env:APPDATA\Jarvis and $(Join-Path $InstallDir 'models')."
-Write-Host 'Voice host files (TinyASR/eSpeak workers and English model) are in the voice folder.'
+if ($CopyVoice) {
+    Write-Host "Voice host files (TinyASR/eSpeak workers and the English TinyASR model; no French model) are in $VoiceDir."
+} else {
+    Write-Host 'Voice host files were not copied: build the workers or use a release zip, then pass their paths to jarvis-host.exe.'
+}
 Write-Host 'Echo desktop agent is included and OFF by default.'
 Write-Host 'Turn on Settings -> Echo, pick a brain and download its model, then start:'
 Write-Host "  $(Quote-Arg (Join-Path $InstallDir 'desktop-agent.exe')) serve"
