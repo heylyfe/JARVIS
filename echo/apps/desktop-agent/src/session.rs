@@ -1139,13 +1139,8 @@ impl<T: Transport> Session<T> {
             return Err("cannot undo this one: the last action is no longer available.".into());
         };
         let now_window = self.frame.as_ref().and_then(|frame| frame.window.clone());
-        if let (Some(then), Some(now)) = (&self.past[index].window, &now_window) {
-            if window_id(then) != window_id(now) {
-                return Err(
-                    "cannot undo this one: another window is in front now. Go back to the app window first."
-                        .into(),
-                );
-            }
+        if let Some(why) = undo_window_error(self.past[index].window.as_ref(), now_window.as_ref()) {
+            return Err(format!("cannot undo this one: {why}"));
         }
         let (line, message, position) = match crate::undo::last_action(&self.past[index].done) {
             crate::undo::LastAction::Undoable { lines, message, position } => {
@@ -1392,14 +1387,16 @@ impl<T: Transport> Session<T> {
             let Some(lines) = crate::undo::lines(&past.done) else {
                 continue;
             };
-            // Ctrl+Z in another window would undo something else.
-            if let (Some(then), Some(now)) = (&past.window, &window) {
-                if window_id(then) != window_id(now) {
-                    self.past.push(past);
-                    return Some(
-                        "done \"Another window is in front now. Go back to the one I worked in, then say undo that.\"".into(),
-                    );
-                }
+            // Ctrl+Z in another window would undo something else. When the
+            // window in front is unknown, take no chance with Ctrl+Z.
+            if let Some(why) = undo_window_error(past.window.as_ref(), window.as_ref()) {
+                self.past.push(past);
+                let reason = if why.starts_with("another window") {
+                    "Another window is in front now. Go back to the one I worked in, then say undo that."
+                } else {
+                    "I cannot see which window is in front now. Go back to the one I worked in, then say undo that."
+                };
+                return Some(format!("done {}", freefall_lines::commands::quote(reason)));
             }
             return Some(lines);
         }
@@ -3371,6 +3368,21 @@ fn window_id(stamp: &str) -> Vec<&str> {
     stamp.split(':').take(2).collect()
 }
 
+/// Refuses an undo unless the window in front is the one the job left. Two
+/// missing stamps mean the platform reports none at all (old tests and some
+/// clients); one missing stamp means the window in front cannot be checked,
+/// so an undo could land in another window.
+fn undo_window_error(then: Option<&String>, now: Option<&String>) -> Option<&'static str> {
+    match (then, now) {
+        (Some(then), Some(now)) if window_id(then) == window_id(now) => None,
+        (None, None) => None,
+        (Some(_), Some(_)) => {
+            Some("another window is in front now. Go back to the app window first.")
+        }
+        _ => Some("I cannot see which window is in front now. Go back to the app window first."),
+    }
+}
+
 /// True if a plan made for the one screen still fits the other.
 fn same_screen(before: &PlanContext, now: &PlanContext) -> bool {
     let window = |context: &PlanContext| {
@@ -3657,5 +3669,53 @@ mod tests {
             panic!("another event");
         };
         assert_eq!(state.ax_focus.unwrap().role, "textfield");
+    }
+
+    #[test]
+    fn undo_job_refuses_when_another_window_is_in_front_or_the_front_window_is_unknown() {
+        let (_client, brain) = mem_pair();
+        let mut session = Session::new(
+            brain,
+            Box::new(crate::LinesPlanner),
+            EchoSettings::default(),
+            None,
+        );
+        let then = "100:42:5:[0, 0, 800, 600]".to_string();
+        session.past.push(Past {
+            id: 1,
+            text: "type hello".into(),
+            done: Vec::new(),
+            window: Some(then.clone()),
+            at: Instant::now(),
+        });
+        session.frame = Some(Frame {
+            window: Some("200:42:5:[0, 0, 800, 600]".into()),
+            ..Frame::default()
+        });
+        let error = session.undo_job(1).unwrap_err();
+        assert!(
+            error.contains("another window is in front now"),
+            "{error}"
+        );
+        assert_eq!(session.past.len(), 1, "a refused undo keeps the job action");
+
+        session.frame = Some(Frame::default());
+        let error = session.undo_job(1).unwrap_err();
+        assert!(
+            error.contains("cannot see which window is in front now"),
+            "{error}"
+        );
+        assert_eq!(session.past.len(), 1);
+
+        assert_eq!(undo_window_error(Some(&then), Some(&then)), None);
+        assert_eq!(
+            undo_window_error(Some(&then), Some(&"background".into())),
+            Some("another window is in front now. Go back to the app window first.")
+        );
+        assert_eq!(
+            undo_window_error(None, Some(&then)),
+            Some("I cannot see which window is in front now. Go back to the app window first.")
+        );
+        assert_eq!(undo_window_error(None, None), None);
     }
 }

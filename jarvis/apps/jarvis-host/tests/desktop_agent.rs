@@ -28,6 +28,7 @@ struct FakePort {
     state: Mutex<FakeState>,
     cancel_on_run: bool,
     fail_stop: bool,
+    fail_freeze: bool,
 }
 
 impl FakePort {
@@ -101,6 +102,11 @@ impl DesktopAgentPort for FakePort {
 
     fn freeze(&self) -> CoreResult<bool> {
         self.state.lock().unwrap().calls.push("freeze".into());
+        if self.fail_freeze {
+            return Err(CoreError::ToolFailed(
+                "Echo is not connected to a session".into(),
+            ));
+        }
         Ok(true)
     }
 
@@ -586,4 +592,116 @@ fn long_echo_job_cards_are_saved_in_the_settings_folder_and_capped() {
     assert_eq!(last.undo_note, "This clears the typed text.");
     assert!(!last.undone);
     assert!(jobs[0].id < last.id);
+}
+
+
+fn run_freeze_host(port: Arc<FakePort>, controls: Vec<HostControl>) -> Vec<PillFrame> {
+    let core = Arc::new(HostCoreAdapter::with_desktop_agent(port).unwrap());
+    let config = PipelineConfig {
+        capture_mode: CaptureMode::PushToTalk,
+        language: Language::English,
+        barge_in: false,
+        ..PipelineConfig::default()
+    };
+    let host = VoiceHost::with_core(
+        config,
+        Arc::new(HoldInput),
+        Arc::new(MockAsrProvider::new("unused", Language::English)),
+        core,
+        Arc::new(MockTtsProvider::default()),
+        Arc::new(NullAudioOutput),
+        Box::new(DisabledWakeWord),
+    )
+    .unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut renderer = TestRenderer::default();
+        let mut activity = FixedActivity::new(notifications_core::PolicyState::Normal);
+        let presence = FixedPresence(SystemPresence::Available);
+        let mut hotkey = NoopHotkey;
+        let result = run_host(
+            host,
+            &mut renderer,
+            &mut activity,
+            &presence,
+            &mut hotkey,
+            PillConfig {
+                reduced_motion: true,
+                ..PillConfig::default()
+            },
+            receiver,
+            false,
+        );
+        (result, renderer)
+    });
+    for control in controls {
+        sender.send(control).unwrap();
+    }
+    thread::sleep(Duration::from_millis(250));
+    sender.send(HostControl::Quit).unwrap();
+    let (result, renderer) = worker.join().unwrap();
+    result.unwrap();
+    renderer.frames
+}
+
+/// Scenario: panic key pressed twice stays safe and keeps the notice.
+#[test]
+fn panic_key_pressed_twice_is_safe() {
+    let port = Arc::new(FakePort::default());
+    let frames = run_freeze_host(
+        port.clone(),
+        vec![HostControl::FreezeEcho, HostControl::FreezeEcho],
+    );
+    let freeze_calls = port
+        .calls()
+        .iter()
+        .filter(|call| call.as_str() == "freeze")
+        .count();
+    assert_eq!(freeze_calls, 2, "{:?}", port.calls());
+    let expected = "Echo stopped. Actions are frozen. It does not close apps or undo clicks already done.";
+    let notices: Vec<String> = frames
+        .iter()
+        .filter_map(|frame| frame.notice.clone())
+        .collect();
+    assert!(notices.iter().any(|notice| notice == expected), "{notices:?}");
+}
+
+/// Scenario: panic key while no Echo session is connected.
+#[test]
+fn panic_key_with_no_echo_session_says_there_is_nothing_to_freeze() {
+    let port = Arc::new(FakePort {
+        fail_freeze: true,
+        ..FakePort::default()
+    });
+    let frames = run_freeze_host(port.clone(), vec![HostControl::FreezeEcho]);
+    assert!(port.calls().contains(&"freeze".to_string()), "{:?}", port.calls());
+    let notices: Vec<String> = frames
+        .iter()
+        .filter_map(|frame| frame.notice.clone())
+        .collect();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice == "Echo is not running, so there is nothing to freeze."),
+        "{notices:?}"
+    );
+}
+
+/// Scenario: "game mode off" when game mode was already off and the engine
+/// fails to start must not claim game mode is still on.
+#[test]
+fn game_mode_off_engine_failure_when_already_off_does_not_say_still_on() {
+    let port = Arc::new(FakePort::default());
+    let bridge = Arc::new(FakeBridge::default());
+    *bridge.fail_start.lock().unwrap() = Some("No model file was found.".into());
+    let mut core = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    core.use_monitor_source(bridge.clone());
+    let answer = handle(&core, 1, "game mode off");
+    assert!(answer.contains("could not start the engine"), "{answer}");
+    assert!(answer.contains("Game mode is off"), "{answer}");
+    assert!(!answer.contains("still on"), "{answer}");
+    assert!(!core.game_mode());
+    assert!(core.take_pill_notice().is_none());
+    assert!(!port.calls().iter().any(|call| call == "resume"));
+    assert_eq!(*bridge.engine_calls.lock().unwrap(), vec!["start"]);
 }

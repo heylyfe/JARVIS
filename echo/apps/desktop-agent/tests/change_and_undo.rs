@@ -806,3 +806,15 @@ fn undo_job_takes_back_only_the_last_action_or_says_it_cannot() {
     let error = pc.agent.call(json!({"op": "undo_job", "id": 1})).unwrap_err();
     assert!(error.contains("cannot undo this one"), "{error}");
 }
+
+
+/// The panic key can arrive twice; freezing again is safe and resume works.
+#[test]
+fn freeze_twice_keeps_echo_frozen_and_resume_is_accepted() {
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    let first = pc.agent.freeze().unwrap();
+    assert_eq!(first["frozen"], true, "{first}");
+    let second = pc.agent.freeze().unwrap();
+    assert_eq!(second["frozen"], true, "{second}");
+    assert!(pc.agent.resume().is_ok());
+}

@@ -308,12 +308,16 @@ impl HostCoreAdapter {
                 }
             }
             game_mode::Intent::Off => {
+                let was_on = self.game_mode();
                 if let Err(error) = self.monitor.engine_start() {
-                    if self.game_mode() {
+                    if was_on {
                         self.set_pill_notice("Game mode stays on: engine did not start");
+                        return format!(
+                            "I could not start the engine: {error} Game mode is still on."
+                        );
                     }
                     return format!(
-                        "I could not start the engine: {error} Game mode is still on."
+                        "I could not start the engine: {error} Game mode is off."
                     );
                 }
                 self.set_game_mode(false);

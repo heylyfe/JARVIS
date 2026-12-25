@@ -161,6 +161,27 @@ mod tests {
     }
 
     #[test]
+    fn recording_into_a_full_log_keeps_the_newest_job_and_its_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = jobs_path(&dir.path().join("settings.json"));
+        let old: Vec<EchoJob> = (1..=10)
+            .map(|n| job(1_000 + n, &format!("Old job {n} {}", "x".repeat(4_000))))
+            .collect();
+        std::fs::write(&path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() as usize > MAX_BYTES);
+        let newest = record(&path, job(2_000, "Newest job")).unwrap();
+        let jobs = load(&path);
+        assert!(!jobs.is_empty() && jobs.len() <= MAX_JOBS, "{}", jobs.len());
+        assert!(!jobs.iter().any(|job| job.title == format!("Old job 1 {}", "x".repeat(4_000))));
+        let last = jobs.last().unwrap();
+        assert_eq!(last.title, "Newest job", "{last:?}");
+        assert_eq!(last.id, newest.id);
+        assert!(std::fs::metadata(&path).unwrap().len() as usize <= MAX_BYTES);
+        let marked = mark_undone(&path, newest.id).unwrap();
+        assert!(marked.undone);
+    }
+
+    #[test]
     fn recorded_jobs_stay_capped_in_count_and_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let path = jobs_path(&dir.path().join("settings.json"));

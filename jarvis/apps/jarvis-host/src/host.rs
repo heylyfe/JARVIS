@@ -350,6 +350,13 @@ where
         let screen_free =
             presence_state == SystemPresence::Available && activity_state != PolicyState::Gaming;
         core.rest_model(activity_state != PolicyState::Normal || core.game_mode());
+        if let Some(watch) = watch.as_mut() {
+            let update = watch.poll(now);
+            model.set_dimmed(update.quiet);
+            for text in update.notices {
+                let _ = model.apply(PillInput::Notice { text }, now);
+            }
+        }
         let now_ms = current_time_ms();
         let timer_alert_quiet = watch
             .as_ref()
@@ -495,13 +502,6 @@ where
                 now,
             );
             last_countdown = countdown;
-        }
-        if let Some(watch) = watch.as_mut() {
-            let update = watch.poll(now);
-            model.set_dimmed(update.quiet);
-            for text in update.notices {
-                let _ = model.apply(PillInput::Notice { text }, now);
-            }
         }
         if worker.is_finished() {
             return Ok(());
