@@ -16,6 +16,8 @@
   let settingsPopulated = false;
   let otherSettingsPopulated = false;
   let monitorSettingsPopulated = false;
+  let startupPopulated = false;
+  let updateCheckBusy = false;
   const openLogs = {};
   let toastTimer = null;
   let refreshing = false;
@@ -128,6 +130,8 @@
     renderFolder();
     renderStorage();
     renderEngine();
+    renderStartup();
+    renderAbout();
     renderModelDownloads();
     if (scan) renderScan();
   }
@@ -142,6 +146,91 @@
   }
 
   /* ---------- header / meta ---------- */
+
+  /* ---------- Start-up ---------- */
+
+  function renderStartup() {
+    if (!S || !S.startup) return;
+    const toggle = $('startup-enabled');
+    if (!toggle) return;
+    const on = !!S.startup.enabled;
+    if (!startupPopulated) {
+      toggle.checked = on;
+      startupPopulated = true;
+    } else if (document.activeElement !== toggle) {
+      toggle.checked = on;
+    }
+    const pill = $('startup-pill');
+    if (pill) {
+      setText('startup-pill', on ? 'On' : 'Off');
+      pill.className = 'pill' + (on ? ' accent' : '');
+    }
+    setText('startup-entry', S.startup.entry || '');
+    setText('startup-note', on
+      ? 'Jarvis starts when you sign in.'
+      : 'Jarvis does not start with the desktop.');
+  }
+
+  async function onStartupToggle() {
+    const toggle = $('startup-enabled');
+    const wanted = toggle.checked;
+    toggle.disabled = true;
+    try {
+      const result = await api('/api/startup', { method: 'POST', body: { enabled: wanted } });
+      startupPopulated = false;
+      note(result.message || 'Start-up setting saved.');
+      await refresh(true);
+    } catch (error) {
+      toggle.checked = S && S.startup ? !!S.startup.enabled : !wanted;
+      note(error.message, 'error');
+    } finally {
+      toggle.disabled = false;
+    }
+  }
+
+  /* ---------- About and updates ---------- */
+
+  function renderAbout() {
+    const about = S && S.about;
+    if (!about) return;
+    setText('about-version', about.version || '');
+    setText('about-commit', about.commit || '');
+    setText('about-engine', about.engine || '');
+    setText('about-model', about.model || '');
+    setText('about-settings', about.settings_file || '');
+    setText('about-models', about.models_dir || '');
+    setText('about-startup', about.startup_entry || (S.startup ? S.startup.entry : '') || '');
+  }
+
+  async function checkForUpdates() {
+    if (updateCheckBusy) return;
+    updateCheckBusy = true;
+    const button = $('about-update-btn');
+    const result = $('about-update-result');
+    const noteLine = $('about-update-note');
+    const linkRow = $('about-update-link-row');
+    const link = $('about-update-link');
+    button.disabled = true;
+    result.hidden = true;
+    linkRow.hidden = true;
+    noteLine.textContent = 'Checking the latest GitHub release…';
+    try {
+      const info = await api('/api/updates/check', { method: 'POST' });
+      noteLine.textContent = info.note || '';
+      if (info.update_available && info.download_url) {
+        link.href = info.download_url;
+        link.textContent = 'Download ' + info.latest_tag + ' from GitHub';
+        linkRow.hidden = false;
+      }
+    } catch (error) {
+      noteLine.textContent = '';
+      result.textContent = error.message;
+      result.hidden = false;
+    } finally {
+      button.disabled = false;
+      updateCheckBusy = false;
+    }
+  }
 
   function renderMeta() {
     const lines = [];
@@ -1560,6 +1649,8 @@
   /* ---------- Echo and setup controls ---------- */
 
   $('echo-enabled').addEventListener('change', onEchoToggle);
+  $('startup-enabled').addEventListener('change', onStartupToggle);
+  $('about-update-btn').addEventListener('click', checkForUpdates);
   $('setup-models').addEventListener('change', (event) => {
     const radio = event.target.closest ? event.target.closest('input[name="setup-brain"]') : null;
     if (!radio) return;
@@ -1592,6 +1683,10 @@
   const savedTheme = document.documentElement.dataset.theme || 'light';
   themeSelect.value = savedTheme;
 
+  window.jarvisShowBanner = function (message, isError) {
+    note(message, isError ? 'error' : undefined);
+  };
+  window.__jarvisReady = true;
   refresh(true);
   setInterval(() => refresh(false), 1500);
 })();

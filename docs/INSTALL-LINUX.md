@@ -9,7 +9,7 @@ bash ./install.sh
 ```
 
 From a source checkout it builds the programs first, so it needs Rust 1.85 or newer. If Rust is missing, the script prints the exact install command:
-`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`. You also need a C compiler and `pkg-config` (`build-essential pkg-config` on Debian/Ubuntu).
+`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`. You also need a C compiler and `pkg-config` (`build-essential pkg-config` on Debian/Ubuntu). To build the native window helper, install WebKitGTK and GTK 3 development files too (`libwebkit2gtk-4.1-dev libgtk-3-dev` on Debian/Ubuntu); without them `install.sh` skips the helper and the settings screen opens in the browser.
 
 ## Start
 
@@ -17,12 +17,15 @@ From a source checkout it builds the programs first, so it needs Rust 1.85 or ne
 ~/.local/bin/jarvis-settings
 ```
 
-That serves the settings screen and Monitor at `http://127.0.0.1:5199/`. Add `--open` to open it in your browser too. The **Jarvis Settings** desktop entry does the same from the applications menu. `~/.local/bin/jarvis-host` is the host (for example `jarvis-host mic-test`). Run `./install.sh` again after an update; it is safe to run twice.
+That opens the settings screen and Monitor in a native window using WebKitGTK, with the same LyfeOS look as the page. If WebKitGTK is missing, it prints one line that says so and opens the page in your browser instead. Add `--open` to open the page in your browser directly for debugging. The **Jarvis Settings** desktop entry does the same from the applications menu. `~/.local/bin/jarvis-host` is the host (for example `jarvis-host mic-test`). Run `./install.sh` again after an update; it is safe to run twice.
+
+The tray icon is Windows-first; on Linux the app has no tray icon and closing the window stops running engines and exits.
 
 ## Where things live
 
-- Binaries: `~/.local/bin/jarvis-settings`, `~/.local/bin/jarvis-host`, `~/.local/bin/jarvis-pill-demo`.
+- Binaries: `~/.local/bin/jarvis-settings`, `~/.local/bin/jarvis-settings-window`, `~/.local/bin/jarvis-host`, `~/.local/bin/jarvis-pill-demo`.
 - Desktop entry: `~/.local/share/applications/jarvis.desktop` (or `$XDG_DATA_HOME/applications/jarvis.desktop`).
+- Autostart entry (when the Start-up switch is on): `~/.config/autostart/jarvis-settings.desktop` (or `$XDG_CONFIG_HOME/autostart/jarvis-settings.desktop`).
 - Settings: `~/.config/Jarvis/settings.json` (or `$XDG_CONFIG_HOME/Jarvis/settings.json`).
 - API key and engine logs: next to the settings file (`llama-api-key.txt`, `engine.log`, `engine-<id>.log`).
 - Models and downloaded engines: `~/.local/share/Jarvis/models` (or `$XDG_DATA_HOME/Jarvis/models`); engines go under `models/engines/<id>/<version>/`.
@@ -34,7 +37,7 @@ That serves the settings screen and Monitor at `http://127.0.0.1:5199/`. Add `--
 ./uninstall.sh
 ```
 
-It removes the three binaries, `jarvis.desktop` and the default build cache. It leaves your settings and models in place, and is safe to run twice. The old LyfeOS settings file is only ever read, never written.
+It removes the four binaries, `jarvis.desktop` and the default build cache. It leaves your settings and models in place, and is safe to run twice. Turn the Start-up switch off before uninstalling to remove the autostart entry. The old LyfeOS settings file is only ever read, never written.
 
 ## What works on Linux
 

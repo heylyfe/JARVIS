@@ -1,0 +1,440 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+//! Native window for the Jarvis settings page, with a Windows tray icon.
+//!
+//! The window is a tao window with a wry webview (WebView2 on Windows,
+//! WebKitGTK on Linux) that loads the existing page from the loopback server.
+//! The server is bound before the webview loads, so the page never races the
+//! server. Missing page script files are shown by the page's own fallback.
+//!
+//! On Windows the tray icon has Open settings, Start engine, Stop engine,
+//! Unload model and Quit. Closing the window hides it to the tray; Quit stops
+//! any running engine before the process exits. Linux has no tray here, so
+//! closing the window stops running engines and exits.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use jarvis_settings::app::{self, Args};
+use jarvis_settings::server::{self, AppState};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::{Icon as WindowIcon, Window, WindowBuilder};
+use wry::{NewWindowResponse, WebView, WebViewBuilder};
+
+const MENU_OPEN_SETTINGS: &str = "open-settings";
+const MENU_START_ENGINE: &str = "start-engine";
+const MENU_STOP_ENGINE: &str = "stop-engine";
+const MENU_UNLOAD_MODEL: &str = "unload-model";
+const MENU_QUIT: &str = "quit";
+
+const MENU_ITEMS: [(&str, &str); 5] = [
+    (MENU_OPEN_SETTINGS, "Open settings"),
+    (MENU_START_ENGINE, "Start engine"),
+    (MENU_STOP_ENGINE, "Stop engine"),
+    (MENU_UNLOAD_MODEL, "Unload model"),
+    (MENU_QUIT, "Quit"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayAction {
+    OpenSettings,
+    StartEngine,
+    StopEngine,
+    UnloadModel,
+    Quit,
+}
+
+fn tray_action(id: &str) -> Option<TrayAction> {
+    match id {
+        MENU_OPEN_SETTINGS => Some(TrayAction::OpenSettings),
+        MENU_START_ENGINE => Some(TrayAction::StartEngine),
+        MENU_STOP_ENGINE => Some(TrayAction::StopEngine),
+        MENU_UNLOAD_MODEL => Some(TrayAction::UnloadModel),
+        MENU_QUIT => Some(TrayAction::Quit),
+        _ => None,
+    }
+}
+
+#[derive(Debug)]
+enum UserEvent {
+    Focus,
+    TrayMenu(String),
+    TrayActionDone(Result<String, String>),
+}
+
+fn main() -> ExitCode {
+    let args = match app::parse_args(std::env::args()) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("jarvis-settings-window: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("jarvis-settings-window: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(args: Args) -> Result<(), String> {
+    if args.open_browser {
+        let paths = app::paths_for(&args)?;
+        let state = AppState::new(paths)?;
+        return app::serve_in_browser(state, &args.host, args.port);
+    }
+    if let Some(existing) = app::find_existing(&args.host, args.port) {
+        if !existing.window_focused {
+            app::open_browser(&existing.base_url);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        return Ok(());
+    }
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let paths = app::paths_for(&args)?;
+    // AppState::new loads the settings file once before the address is used, so
+    // first-run setup is offered and a broken/read-only file has its real state.
+    let state = AppState::new(paths)?;
+    let focus_proxy = proxy.clone();
+    state.set_focus_handler(Some(Box::new(move || {
+        let _ = focus_proxy.send_event(UserEvent::Focus);
+    })));
+    let (_base, addr) = server::start_server(Arc::clone(&state), &args.host, args.port)?;
+    let url = format!("http://{}:{}/", app::client_host(&args.host), addr.port());
+
+    let window = match WindowBuilder::new()
+        .with_title("Jarvis Settings")
+        .with_inner_size(LogicalSize::new(1180.0, 820.0))
+        .with_min_inner_size(LogicalSize::new(880.0, 560.0))
+        .with_window_icon(logo_icon())
+        .build(&event_loop)
+    {
+        Ok(window) => window,
+        Err(error) => {
+            eprintln!(
+                "jarvis-settings-window: could not create the window ({error}); opening the settings page in your browser instead."
+            );
+            return fallback_to_browser(&url);
+        }
+    };
+
+    let webview = build_webview(&url, &window);
+    let webview = match webview {
+        Ok(webview) => webview,
+        Err(error) => {
+            eprintln!(
+                "jarvis-settings-window: the webview could not start ({error}); opening the settings page in your browser instead."
+            );
+            return fallback_to_browser(&url);
+        }
+    };
+
+    let host = args.host.clone();
+    let port = addr.port();
+    let mut tray: Option<TrayHandle> = None;
+    let mut tray_available = false;
+    let mut quitting = false;
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::NewEvents(StartCause::Init) => {
+                #[cfg(windows)]
+                {
+                    match create_tray(proxy.clone()) {
+                        Ok(handle) => {
+                            tray = Some(handle);
+                            tray_available = true;
+                        }
+                        Err(error) => {
+                            eprintln!("jarvis-settings-window: tray icon unavailable: {error}");
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = &proxy;
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if tray_available && !quitting {
+                    // Keep the server and tray alive; Open settings brings the
+                    // window back. Quit from the tray exits and stops engines.
+                    window.set_visible(false);
+                } else {
+                    quitting = true;
+                    let _ = state.stop_running_engines();
+                    tray = None;
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(UserEvent::Focus) => focus_window(&window),
+            Event::UserEvent(UserEvent::TrayMenu(id)) => match tray_action(&id) {
+                Some(TrayAction::OpenSettings) => focus_window(&window),
+                Some(TrayAction::Quit) => {
+                    // Stop every running managed engine before exiting, so no
+                    // engine process is left behind.
+                    quitting = true;
+                    let _ = state.stop_running_engines();
+                    tray = None;
+                    *control_flow = ControlFlow::Exit;
+                }
+                Some(action @ (TrayAction::StartEngine
+                | TrayAction::StopEngine
+                | TrayAction::UnloadModel)) => {
+                    let host = host.clone();
+                    let proxy = proxy.clone();
+                    std::thread::spawn(move || {
+                        let result = run_tray_action(&host, port, action);
+                        let _ = proxy.send_event(UserEvent::TrayActionDone(result));
+                    });
+                }
+                _ => {}
+            },
+            Event::UserEvent(UserEvent::TrayActionDone(result)) => match result {
+                Ok(message) => {
+                    let script = format!(
+                        "window.jarvisShowBanner && window.jarvisShowBanner({}, false);",
+                        serde_json::to_string(&message).unwrap_or_else(|_| "\"\"".to_string())
+                    );
+                    let _ = webview.evaluate_script(&script);
+                }
+                Err(error) => {
+                    focus_window(&window);
+                    let script = format!(
+                        "window.jarvisShowBanner && window.jarvisShowBanner({}, true);",
+                        serde_json::to_string(&error).unwrap_or_else(|_| "\"\"".to_string())
+                    );
+                    let _ = webview.evaluate_script(&script);
+                }
+            },
+            _ => {}
+        }
+    });
+}
+
+fn focus_window(window: &Window) {
+    window.set_visible(true);
+    window.set_minimized(false);
+    window.set_focus();
+}
+
+fn fallback_to_browser(url: &str) -> Result<(), String> {
+    app::open_browser(url);
+    // The loopback server thread from start_server keeps serving the page.
+    loop {
+        std::thread::park();
+    }
+}
+
+fn build_webview(url: &str, window: &Window) -> Result<WebView, String> {
+    let base = url.to_string();
+    let nav_base = base.clone();
+    let new_window_base = base.clone();
+    let builder = WebViewBuilder::new()
+        .with_url(&base)
+        .with_background_color((245, 245, 242, 255))
+        .with_navigation_handler(move |target| {
+            if target.starts_with(&nav_base) {
+                true
+            } else {
+                // Links to GitHub releases open in the default browser, not in
+                // the settings window.
+                app::open_browser(&target);
+                false
+            }
+        })
+        .with_new_window_req_handler(move |target, _features| {
+            if !target.starts_with(&new_window_base) {
+                app::open_browser(&target);
+            }
+            NewWindowResponse::Deny
+        });
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder
+            .build_gtk(window.gtk_window())
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        builder.build(window).map_err(|error| error.to_string())
+    }
+}
+
+fn run_tray_action(host: &str, port: u16, action: TrayAction) -> Result<String, String> {
+    let path = match action {
+        TrayAction::StartEngine => "/api/engine/start",
+        TrayAction::StopEngine => "/api/engine/stop",
+        TrayAction::UnloadModel => "/api/monitor/unload",
+        _ => return Ok(String::new()),
+    };
+    let Some((status, body)) = app::http_request(host, port, "POST", path, &[]) else {
+        return Err("Jarvis settings did not answer.".to_string());
+    };
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    if status != 200 {
+        let message = value
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("The engine action failed.");
+        return Err(message.to_string());
+    }
+    let message = match action {
+        TrayAction::StartEngine => {
+            let state = value
+                .pointer("/engine/state")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("running");
+            format!("Engine started ({state}).")
+        }
+        TrayAction::StopEngine => "Engine stopped.".to_string(),
+        TrayAction::UnloadModel => value
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Model unloaded.")
+            .to_string(),
+        _ => String::new(),
+    };
+    Ok(message)
+}
+
+/// A small 32x32 LyfeOS-style mark for the window and tray: cobalt rounded
+/// square with a paper-coloured J.
+fn logo_rgba() -> (Vec<u8>, u32, u32) {
+    const SIZE: i32 = 32;
+    let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let index = ((y * SIZE + x) * 4) as usize;
+            // Rounded corners (radius 7).
+            let dx = if x < 7 { 7 - x } else if x > SIZE - 8 { x - (SIZE - 8) } else { 0 };
+            let dy = if y < 7 { 7 - y } else if y > SIZE - 8 { y - (SIZE - 8) } else { 0 };
+            if dx * dx + dy * dy > 49 {
+                continue;
+            }
+            let paper = (x >= 10 && x <= 21 && y >= 7 && y <= 25)
+                && (x >= 17 && y <= 21
+                    || (y >= 22 && y <= 25 && x >= 11 && x <= 20)
+                    || (x <= 13 && y >= 18 && y <= 25));
+            let color = if paper {
+                [245, 245, 242, 255]
+            } else {
+                [24, 69, 245, 255]
+            };
+            pixels[index..index + 4].copy_from_slice(&color);
+        }
+    }
+    (pixels, SIZE as u32, SIZE as u32)
+}
+
+fn logo_icon() -> Option<WindowIcon> {
+    let (rgba, width, height) = logo_rgba();
+    WindowIcon::from_rgba(rgba, width, height).ok()
+}
+
+#[cfg(windows)]
+struct TrayHandle {
+    _icon: tray_icon::TrayIcon,
+    _menu: tray_icon::menu::Menu,
+    _items: Vec<tray_icon::menu::MenuItem>,
+}
+
+/// Linux has no tray icon here; the placeholder keeps the event-loop state
+/// shape the same so closing the window exits cleanly.
+#[cfg(not(windows))]
+struct TrayHandle;
+
+#[cfg(windows)]
+fn create_tray(proxy: EventLoopProxy<UserEvent>) -> Result<TrayHandle, String> {
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, TrayIconBuilder};
+
+    let menu = Menu::new();
+    let mut items = Vec::new();
+    for (id, label) in MENU_ITEMS {
+        items.push(MenuItem::with_id(id, label, true, None));
+    }
+    menu.append_items(&[
+        &items[0],
+        &PredefinedMenuItem::separator(),
+        &items[1],
+        &items[2],
+        &items[3],
+        &PredefinedMenuItem::separator(),
+        &items[4],
+    ])
+    .map_err(|error| error.to_string())?;
+
+    let menu_proxy = proxy;
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let _ = menu_proxy.send_event(UserEvent::TrayMenu(event.id.0));
+    }));
+
+    let (rgba, width, height) = logo_rgba();
+    let icon = Icon::from_rgba(rgba, width, height).map_err(|error| error.to_string())?;
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu.clone()))
+        .with_tooltip("Jarvis")
+        .with_icon(icon)
+        .with_menu_on_left_click(false)
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok(TrayHandle {
+        _icon: tray,
+        _menu: menu,
+        _items: items,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_menu_has_the_five_requested_actions() {
+        let labels: Vec<&str> = MENU_ITEMS.iter().map(|(_, label)| *label).collect();
+        assert_eq!(
+            labels,
+            vec!["Open settings", "Start engine", "Stop engine", "Unload model", "Quit"]
+        );
+        assert_eq!(tray_action("open-settings"), Some(TrayAction::OpenSettings));
+        assert_eq!(tray_action("start-engine"), Some(TrayAction::StartEngine));
+        assert_eq!(tray_action("stop-engine"), Some(TrayAction::StopEngine));
+        assert_eq!(tray_action("unload-model"), Some(TrayAction::UnloadModel));
+        assert_eq!(tray_action("quit"), Some(TrayAction::Quit));
+        assert_eq!(tray_action("anything-else"), None);
+    }
+
+    #[test]
+    fn logo_icon_is_a_valid_rgba_image() {
+        let (rgba, width, height) = logo_rgba();
+        assert_eq!(width, 32);
+        assert_eq!(height, 32);
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        assert!(logo_icon().is_some());
+        // Corners are transparent, center is the cobalt accent fill.
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
+        let center = ((16 * 32 + 16) * 4) as usize;
+        assert_eq!(&rgba[center..center + 4], &[24, 69, 245, 255]);
+    }
+
+    #[test]
+    fn tray_actions_report_missing_server_clearly() {
+        // A port with nothing listening must not panic and gives one message.
+        let error = run_tray_action("127.0.0.1", 9, TrayAction::StartEngine).unwrap_err();
+        assert!(!error.is_empty());
+    }
+}

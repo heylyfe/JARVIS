@@ -18,7 +18,7 @@ fi
 # A release zip holds the built programs next to this script. A source folder
 # does not, so it builds them with Cargo instead.
 PREBUILT=0
-if [[ -f "$ROOT/jarvis-settings" && -f "$ROOT/jarvis-host" && -f "$ROOT/jarvis-pill-demo" ]]; then
+if [[ -f "$ROOT/jarvis-settings" && -f "$ROOT/jarvis-settings-window" && -f "$ROOT/jarvis-host" && -f "$ROOT/jarvis-pill-demo" ]]; then
   PREBUILT=1
 fi
 
@@ -79,19 +79,30 @@ build_and_install() {
 if [[ "$PREBUILT" -eq 1 ]]; then
   echo "Installing the prebuilt programs from $ROOT..."
   install_binary "jarvis-settings" "$ROOT/jarvis-settings"
+  install_binary "jarvis-settings-window" "$ROOT/jarvis-settings-window"
   install_binary "jarvis-host" "$ROOT/jarvis-host"
   install_binary "jarvis-pill-demo" "$ROOT/jarvis-pill-demo"
 else
   build_and_install "jarvis/apps/jarvis-settings/Cargo.toml" "jarvis-settings"
+  # The native window helper needs WebKitGTK and GTK 3 headers at build time.
+  # Without them, install the rest; the settings screen then opens in the browser.
+  if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists webkit2gtk-4.1 && pkg-config --exists gtk+-3.0; then
+    build_and_install "jarvis/apps/jarvis-window/Cargo.toml" "jarvis-settings-window"
+  else
+    echo "Note: WebKitGTK development files were not found. The native window helper is skipped;"
+    echo "      Jarvis Settings will open in your browser. Install libwebkit2gtk-4.1-dev libgtk-3-dev"
+    echo "      and run install.sh again to get the native window."
+    rm -f "$BIN_DIR/jarvis-settings-window"
+  fi
   build_and_install "jarvis/apps/jarvis-host/Cargo.toml" "jarvis-host"
   build_and_install "jarvis/apps/jarvis-pill/Cargo.toml" "jarvis-pill-demo"
 fi
 
-# Quote the path only if the home folder has spaces; --open stays outside.
+# The desktop entry opens the native window; --open stays for browser debugging.
 if [[ "$BIN_DIR" == *" "* ]]; then
-  EXEC_LINE="\"$BIN_DIR/jarvis-settings\" --open"
+  EXEC_LINE="\"$BIN_DIR/jarvis-settings\""
 else
-  EXEC_LINE="$BIN_DIR/jarvis-settings --open"
+  EXEC_LINE="$BIN_DIR/jarvis-settings"
 fi
 
 mkdir -p "$APPLICATIONS_DIR"
@@ -117,7 +128,7 @@ echo
 echo "Jarvis is installed."
 echo "Start the settings screen with:"
 echo "  $BIN_DIR/jarvis-settings"
-echo "  $BIN_DIR/jarvis-settings --open   # also opens it in the browser"
+echo "  $BIN_DIR/jarvis-settings --open   # browser debugging mode"
 echo "Or launch Jarvis Settings from the applications menu."
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
   echo "Note: $BIN_DIR is not in PATH; use the full path above or add ~/.local/bin to PATH."

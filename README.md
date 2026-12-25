@@ -77,11 +77,11 @@ how to build and start it, and what does not work yet.
 
 ## Install from a release zip
 
-GitHub Releases has ready-built zips for Windows and Linux (three programs,
+GitHub Releases has ready-built zips for Windows and Linux (the programs,
 the install and remove scripts, and a short `README.txt`).
 
-- **Windows:** extract the zip and run `powershell -ExecutionPolicy Bypass -File .\install.ps1`, then `& "$env:LOCALAPPDATA\Jarvis\jarvis-settings.exe" --open`. The Start menu gets a **Jarvis Settings** shortcut. See [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md).
-- **Linux:** extract the zip and run `bash ./install.sh`, then `"$HOME/.local/bin/jarvis-settings" --open`. See [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md).
+- **Windows:** extract the zip and run `powershell -ExecutionPolicy Bypass -File .\install.ps1`, then `& "$env:LOCALAPPDATA\Jarvis\jarvis-settings.exe"`. The settings screen opens in its own native window with a tray icon. The Start menu gets a **Jarvis Settings** shortcut. Add `--open` to use the browser for debugging. See [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md).
+- **Linux:** extract the zip and run `bash ./install.sh`, then `"$HOME/.local/bin/jarvis-settings"`. The settings screen opens in a native WebKitGTK window; if WebKitGTK is missing it prints one line and falls back to the browser. Add `--open` for browser debugging. See [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md).
 
 CI (`.github/workflows/ci.yml`) runs `cargo check --locked` and
 `cargo test --locked` on Ubuntu and Windows for the Jarvis/Echo crates and

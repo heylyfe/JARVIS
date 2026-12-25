@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Jarvis'
 $SourceDir = $PSScriptRoot
-$Binaries = @('jarvis-settings.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')
+$Binaries = @('jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')
 
 function Quote-Arg([string]$Value) {
     if ($Value -match '[\s"]') { return '"' + ($Value -replace '"', '\"') + '"' }
@@ -25,6 +25,7 @@ if ($Prebuilt) {
     $ReleaseDir = $SourceDir
 } else {
     $settingsManifest = Join-Path $SourceDir 'jarvis\apps\jarvis-settings\Cargo.toml'
+    $windowManifest = Join-Path $SourceDir 'jarvis\apps\jarvis-window\Cargo.toml'
     $hostManifest = Join-Path $SourceDir 'jarvis\apps\jarvis-host\Cargo.toml'
     $pillManifest = Join-Path $SourceDir 'jarvis\apps\jarvis-pill\Cargo.toml'
     if (-not (Test-Path -LiteralPath $settingsManifest -PathType Leaf)) {
@@ -64,6 +65,10 @@ Or download a release zip, which already holds the built programs.
     & $cargoExe build --release --locked --manifest-path $settingsManifest
     if ($LASTEXITCODE -ne 0) { throw "Building jarvis-settings failed ($LASTEXITCODE)." }
 
+    Write-Host 'Building jarvis-settings-window (release)...'
+    & $cargoExe build --release --locked --manifest-path $windowManifest
+    if ($LASTEXITCODE -ne 0) { throw "Building jarvis-settings-window failed ($LASTEXITCODE)." }
+
     Write-Host 'Building jarvis-host (release, native audio)...'
     & $cargoExe build --release --locked --manifest-path $hostManifest --features native-audio
     if ($LASTEXITCODE -ne 0) { throw "Building jarvis-host failed ($LASTEXITCODE)." }
@@ -99,7 +104,7 @@ foreach ($extra in @('uninstall.ps1', 'README.txt')) {
     }
 }
 
-# Start menu shortcut: opens the settings screen in the default browser.
+# Start menu shortcut: opens the native settings window and tray icon.
 $ProgramsDir = [Environment]::GetFolderPath('Programs')
 if (-not $ProgramsDir) {
     $ProgramsDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
@@ -109,7 +114,7 @@ $ShortcutPath = Join-Path $ProgramsDir 'Jarvis Settings.lnk'
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($ShortcutPath)
 $shortcut.TargetPath = Join-Path $InstallDir 'jarvis-settings.exe'
-$shortcut.Arguments = '--open'
+$shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $InstallDir
 $shortcut.Description = 'Open Jarvis settings and live Monitor'
 $shortcut.Save()
@@ -118,6 +123,7 @@ Write-Host "  installed $ShortcutPath"
 Write-Host ''
 Write-Host 'Jarvis is installed.'
 Write-Host 'Start Jarvis Settings from the Start menu, or run:'
-Write-Host "  $(Quote-Arg (Join-Path $InstallDir 'jarvis-settings.exe')) --open"
+Write-Host "  $(Quote-Arg (Join-Path $InstallDir 'jarvis-settings.exe'))"
+Write-Host 'For troubleshooting, add --open to use the default browser instead of the window.'
 Write-Host "Programs are in $InstallDir."
 Write-Host "Your settings and models stay in $env:APPDATA\Jarvis and $(Join-Path $InstallDir 'models')."

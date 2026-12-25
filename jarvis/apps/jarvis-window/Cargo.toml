@@ -1,0 +1,24 @@
+[package]
+name = "jarvis-window"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "UNLICENSED"
+publish = false
+description = "Native window and Windows tray icon for the Jarvis settings screen"
+
+[[bin]]
+name = "jarvis-settings-window"
+path = "src/main.rs"
+
+[dependencies]
+jarvis-settings = { path = "../jarvis-settings" }
+serde_json = "1"
+tao = "=0.34.0"
+wry = "=0.53.0"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "=0.21.0"
+
+[lints.rust]
+unsafe_code = "deny"

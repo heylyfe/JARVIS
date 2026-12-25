@@ -18,10 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ALSA, CMake and build tools
+      - name: Install ALSA, CMake, WebKitGTK and build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake libasound2-dev pkg-config
+          sudo apt-get install -y build-essential cmake pkg-config libasound2-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libx11-dev
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -38,13 +39,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      # The four Jarvis/Echo crates plus every shared crate that has tests.
+      # The Jarvis/Echo crates (including the native window helper) plus every
+      # shared crate that has tests.
       - name: Check and test crates
         shell: bash
         run: |
           set -euo pipefail
           crates=(
             jarvis/apps/jarvis-settings
+            jarvis/apps/jarvis-window
             jarvis/apps/jarvis-host
             jarvis/apps/jarvis-pill
             jarvis/services/voice
@@ -128,6 +131,7 @@ jobs:
           set -euo pipefail
           crates=(
             jarvis/apps/jarvis-settings
+            jarvis/apps/jarvis-window
             jarvis/apps/jarvis-host
             jarvis/apps/jarvis-pill
             jarvis/services/voice
@@ -172,7 +176,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stage = Join-Path $env:RUNNER_TEMP 'Jarvis Nate Test'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          foreach ($name in @('jarvis-settings.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')) {
+          $binaries = @('jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')
+          foreach ($name in $binaries) {
             Copy-Item -LiteralPath "target/debug/$name" -Destination (Join-Path $stage $name) -Force
           }
           Copy-Item -LiteralPath 'install.ps1' -Destination (Join-Path $stage 'install.ps1') -Force
@@ -182,7 +187,7 @@ jobs:
           & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $stage 'install.ps1')
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed ($LASTEXITCODE)" }
           $installDir = Join-Path $env:LOCALAPPDATA 'Jarvis'
-          foreach ($name in @('jarvis-settings.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')) {
+          foreach ($name in $binaries) {
             $path = Join-Path $installDir $name
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "install.ps1 did not copy $path" }
           }
@@ -190,11 +195,11 @@ jobs:
           if (-not (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) { throw "no Start menu shortcut at $shortcutPath" }
           $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
           if ($shortcut.TargetPath -ne (Join-Path $installDir 'jarvis-settings.exe')) { throw "shortcut target is $($shortcut.TargetPath)" }
-          if ($shortcut.Arguments -ne '--open') { throw "shortcut arguments are $($shortcut.Arguments)" }
+          if ($shortcut.Arguments) { throw "shortcut arguments are $($shortcut.Arguments)" }
 
           & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $installDir 'uninstall.ps1')
           if ($LASTEXITCODE -ne 0) { throw "uninstall.ps1 failed ($LASTEXITCODE)" }
-          foreach ($name in @('jarvis-settings.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')) {
+          foreach ($name in $binaries) {
             if (Test-Path -LiteralPath (Join-Path $installDir $name)) { throw "uninstall.ps1 left $name behind" }
           }
           if (Test-Path -LiteralPath $shortcutPath) { throw 'uninstall.ps1 left the shortcut behind' }

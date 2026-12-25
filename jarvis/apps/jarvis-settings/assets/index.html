@@ -39,6 +39,8 @@
       <a href="#model-checker" class="nav-link" data-nav="model-checker">Model checker</a>
       <a href="#storage" class="nav-link" data-nav="storage">Storage</a>
       <a href="#engine" class="nav-link" data-nav="engine">Headless engine</a>
+      <a href="#startup" class="nav-link" data-nav="startup">Start-up</a>
+      <a href="#about" class="nav-link" data-nav="about">About</a>
     </nav>
     <div class="side-note">
       Saved in Jarvis's own settings file. The LyfeOS settings file is read once for old values and is never written.
@@ -47,6 +49,9 @@
 
   <main>
     <p id="banner" class="banner" role="status" hidden></p>
+    <div id="load-failure" class="alert" role="alert" hidden>
+      Jarvis Settings could not load its page script. The page may be missing a file. Close this window and start Jarvis Settings again. For debugging, run <code>jarvis-settings --open</code> to open the page in your browser.
+    </div>
     <p id="settings-note" class="hint settings-note"></p>
 
     <!-- Monitor -->
@@ -316,6 +321,65 @@
       </div>
     </section>
 
+    <!-- Start-up -->
+    <section id="startup" class="section">
+      <div class="section-head">
+        <h2>Start-up</h2>
+        <p>Choose whether Jarvis opens with your desktop. Off by default. The switch is saved in Jarvis's settings file and applied to your Start-up entry.</p>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <div class="grow">
+            <label class="switch-row" for="startup-enabled">
+              <input id="startup-enabled" type="checkbox" role="switch">
+              <span class="switch-label">Start Jarvis when I sign in</span>
+            </label>
+            <p class="hint" id="startup-note"></p>
+            <p class="hint">Saved as <code>startup.enabled</code> in Jarvis's settings file. Turning it off removes only Jarvis's own Start-up entry.</p>
+          </div>
+          <div class="btn-row">
+            <span id="startup-pill" class="pill">Off</span>
+          </div>
+        </div>
+        <dl class="facts">
+          <div><dt>Start-up entry</dt><dd><code id="startup-entry"></code></dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- About -->
+    <section id="about" class="section">
+      <div class="section-head">
+        <h2>About</h2>
+        <p>Version, commit, the engine and model in use, and where Jarvis keeps your settings and models.</p>
+      </div>
+      <div class="card">
+        <dl class="facts">
+          <div><dt>Version</dt><dd id="about-version">…</dd></div>
+          <div><dt>Commit</dt><dd><code id="about-commit">…</code></dd></div>
+          <div><dt>Engine in use</dt><dd id="about-engine">…</dd></div>
+          <div><dt>Model in use</dt><dd id="about-model">…</dd></div>
+          <div><dt>Settings file</dt><dd><code id="about-settings" class="path"></code></dd></div>
+          <div><dt>Models folder</dt><dd><code id="about-models" class="path"></code></dd></div>
+          <div><dt>Start-up entry</dt><dd><code id="about-startup" class="path"></code></dd></div>
+        </dl>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <div class="grow">
+            <h3>Check for updates</h3>
+            <p class="hint">Compares this version with the latest GitHub release. Jarvis never downloads or installs an update by itself; it gives you the release link.</p>
+          </div>
+          <div class="btn-row">
+            <button id="about-update-btn" class="btn primary" type="button">Check for updates</button>
+          </div>
+        </div>
+        <p id="about-update-note" class="hint" role="status"></p>
+        <p id="about-update-result" class="alert" hidden></p>
+        <p id="about-update-link-row" hidden><a id="about-update-link" href="#" target="_blank" rel="noreferrer">Open the release page</a></p>
+      </div>
+    </section>
+
     <footer class="footer" id="footer"></footer>
   </main>
 </div>
@@ -409,6 +473,21 @@
   </div>
 </dialog>
 
+<script>
+  /* Fallback when the page script is missing or fails before it is ready. */
+  (function () {
+    function showLoadFailure() {
+      var el = document.getElementById('load-failure');
+      if (el) el.hidden = false;
+    }
+    window.addEventListener('error', function (event) {
+      if (event && event.target && event.target.tagName === 'SCRIPT') showLoadFailure();
+    }, true);
+    window.addEventListener('load', function () {
+      setTimeout(function () { if (!window.__jarvisReady) showLoadFailure(); }, 1200);
+    });
+  })();
+</script>
 <script src="/assets/app.js"></script>
 </body>
 </html>

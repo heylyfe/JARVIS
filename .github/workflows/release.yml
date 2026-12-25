@@ -43,20 +43,24 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-settings/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-window/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-host/Cargo.toml --features native-audio
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-pill/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # The settings program must be a GUI-subsystem exe (2), else Windows
-          # opens a terminal window with it.
-          $bytes = [IO.File]::ReadAllBytes('target/release/jarvis-settings.exe')
-          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
-          $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5c)
-          if ($subsystem -ne 2) {
-            throw "jarvis-settings.exe subsystem is $subsystem, expected 2 (Windows GUI)"
+          # Both settings programs must be GUI-subsystem exes (2), else Windows
+          # opens a terminal window with them.
+          foreach ($name in @('jarvis-settings.exe', 'jarvis-settings-window.exe')) {
+            $bytes = [IO.File]::ReadAllBytes("target/release/$name")
+            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+            $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5c)
+            if ($subsystem -ne 2) {
+              throw "$name subsystem is $subsystem, expected 2 (Windows GUI)"
+            }
+            Write-Host "$name subsystem: $subsystem (Windows GUI, no console)"
           }
-          Write-Host "jarvis-settings.exe subsystem: $subsystem (Windows GUI, no console)"
 
       - name: Make Windows zip
         shell: pwsh
@@ -64,7 +68,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stage = 'dist/windows'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          foreach ($name in @('jarvis-settings.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')) {
+          foreach ($name in @('jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe')) {
             Copy-Item -LiteralPath "target/release/$name" -Destination "$stage/$name" -Force
           }
           Copy-Item -LiteralPath 'install.ps1' -Destination "$stage/install.ps1" -Force
@@ -87,10 +91,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ALSA, CMake and zip
+      - name: Install ALSA, CMake, WebKitGTK and zip
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake libasound2-dev pkg-config zip
+          sudo apt-get install -y build-essential cmake pkg-config libasound2-dev zip \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libx11-dev
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -112,6 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-settings/Cargo.toml
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-window/Cargo.toml
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-host/Cargo.toml --features native-audio
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-pill/Cargo.toml
 
@@ -121,7 +127,7 @@ jobs:
           set -euo pipefail
           stage=dist/linux
           mkdir -p "$stage" dist
-          for name in jarvis-settings jarvis-host jarvis-pill-demo; do
+          for name in jarvis-settings jarvis-settings-window jarvis-host jarvis-pill-demo; do
             install -m 0755 "target/release/$name" "$stage/$name"
           done
           install -m 0755 install.sh "$stage/install.sh"

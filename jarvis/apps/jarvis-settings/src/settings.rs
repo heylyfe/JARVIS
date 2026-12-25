@@ -159,6 +159,21 @@ impl Default for SetupConfig {
     }
 }
 
+/// Start Jarvis with the desktop. Off by default. Turning it on writes this
+/// value and applies the platform Start-up entry; turning it off removes the
+/// entry.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct StartupConfig {
+    pub enabled: bool,
+}
+
+impl Default for StartupConfig {
+    fn default() -> Self {
+        Self { enabled: false }
+    }
+}
+
 fn default_version() -> u32 {
     SETTINGS_VERSION
 }
@@ -193,6 +208,8 @@ pub struct JarvisSettings {
     pub echo: EchoConfig,
     #[serde(default)]
     pub setup: SetupConfig,
+    #[serde(default)]
+    pub startup: StartupConfig,
     #[serde(default)]
     pub imported_models: Vec<crate::scanner::ImportedModel>,
     /// Explicit `llama-server` path. `None` finds the engine in the models folder or PATH.
@@ -304,6 +321,7 @@ impl JarvisSettings {
             monitor: MonitorConfig::default(),
             echo: EchoConfig::default(),
             setup: SetupConfig::default(),
+            startup: StartupConfig::default(),
             imported_models: Vec::new(),
             llama_server_path: None,
             legacy_lyfeos: BTreeMap::new(),
@@ -364,8 +382,17 @@ impl JarvisSettings {
         Ok((settings, status))
     }
 
-    /// Saves atomically (temp file + rename).
+    /// Saves atomically (temp file + rename). A read-only settings file is
+    /// left untouched and the error says how to fix it.
     pub fn save(&self, paths: &Paths) -> Result<(), String> {
+        if let Ok(meta) = fs::metadata(&paths.config_file) {
+            if meta.permissions().readonly() {
+                return Err(format!(
+                    "cannot write {}: the settings file is read-only. Clear the read-only attribute or give write permission, then try again.",
+                    paths.config_file.display()
+                ));
+            }
+        }
         if let Some(parent) = paths.config_file.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -382,14 +409,24 @@ impl JarvisSettings {
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes)?;
+    if let Err(error) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
     match fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(first) => {
             // Windows cannot rename over an existing file.
             if path.exists() {
-                fs::remove_file(path)?;
-                fs::rename(&tmp, path)
+                if let Err(error) = fs::remove_file(path) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(error);
+                }
+                if let Err(error) = fs::rename(&tmp, path) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(error);
+                }
+                Ok(())
             } else {
                 let _ = fs::remove_file(&tmp);
                 Err(first)
@@ -575,6 +612,7 @@ mod tests {
         assert_eq!(settings.magnitude.port, 10100);
         assert_eq!(settings.monitor.vram_warn_percent, 80);
         assert_eq!(settings.monitor.context_warn_percent, DEFAULT_CONTEXT_WARN_PERCENT);
+        assert_eq!(settings.startup.enabled, false);
         assert_eq!(settings.models_dir, dir.path().join("models"));
         // Saving the repaired shape keeps loading after a restart.
         settings.save(&paths).unwrap();
@@ -631,6 +669,74 @@ mod tests {
         assert!(bad.validate().is_err());
         bad.vram_warn_percent = 100;
         assert!(bad.validate().is_ok());
+    }
+
+    #[cfg(any(unix, windows))]
+    fn set_read_only(path: &Path, read_only: bool) {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(if read_only { 0o444 } else { 0o644 });
+        }
+        #[cfg(windows)]
+        {
+            permissions.set_readonly(read_only);
+        }
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn read_only_settings_file_loads_but_saves_are_refused_without_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Jarvis/settings.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let paths = Paths::custom(file.clone(), dir.path().join("models"), None);
+        let (mut settings, _) = JarvisSettings::load(&paths).unwrap();
+        settings.startup.enabled = true;
+        settings.save(&paths).unwrap();
+        let original = fs::read_to_string(&file).unwrap();
+        set_read_only(&file, true);
+
+        // The read-only file still loads and the screen can start.
+        let (mut loaded, status) = JarvisSettings::load(&paths).unwrap();
+        assert!(!status.created);
+        assert_eq!(loaded.startup.enabled, true);
+
+        // A save fails with a clear line and leaves the file and no temp file.
+        loaded.startup.enabled = false;
+        let error = loaded.save(&paths).unwrap_err();
+        assert!(error.contains("read-only"), "{error}");
+        assert!(error.contains(&file.display().to_string()), "{error}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert!(!paths.config_file.with_extension("json.tmp").exists());
+
+        set_read_only(&file, false);
+        loaded.startup.enabled = false;
+        loaded.save(&paths).unwrap();
+        let (again, _) = JarvisSettings::load(&paths).unwrap();
+        assert_eq!(again.startup.enabled, false);
+    }
+
+    #[test]
+    fn startup_switch_is_off_by_default_and_saved_in_jarvis_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::custom(
+            dir.path().join("Jarvis/settings.json"),
+            dir.path().join("models"),
+            None,
+        );
+        let (mut settings, _) = JarvisSettings::load(&paths).unwrap();
+        assert_eq!(settings.startup.enabled, false);
+        let raw: Value = serde_json::from_str(&fs::read_to_string(&paths.config_file).unwrap()).unwrap();
+        assert_eq!(raw["startup"]["enabled"], false);
+        settings.startup.enabled = true;
+        settings.save(&paths).unwrap();
+        let (loaded, _) = JarvisSettings::load(&paths).unwrap();
+        assert_eq!(loaded.startup.enabled, true);
+        let raw: Value = serde_json::from_str(&fs::read_to_string(&paths.config_file).unwrap()).unwrap();
+        assert_eq!(raw["startup"]["enabled"], true);
     }
 
     #[test]

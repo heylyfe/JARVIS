@@ -10,7 +10,7 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 struct Server {
     child: Child,
@@ -69,6 +69,7 @@ fn fresh_binary_offers_first_run_setup_and_keeps_defaults_on_skip() {
     let port = free_port();
     let child = Command::new(env!("CARGO_BIN_EXE_jarvis-settings"))
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .env("JARVIS_SETTINGS_NO_BROWSER", "1")
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_DATA_HOME", &data_home)

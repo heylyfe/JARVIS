@@ -18,7 +18,9 @@ use crate::monitor::{MonitoredEngine, MonitorService};
 use crate::release::{self, GitHubSource, ReleaseSource};
 use crate::scanner;
 use crate::settings::{JarvisSettings, LoadStatus, MonitorConfig, Paths};
+use crate::startup::{Autostart, SystemAutostart};
 use crate::storage::{self, human_bytes};
+use crate::update::{self, GitHubUpdateSource, UpdateSource};
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -32,6 +34,9 @@ pub struct AppState {
     pub engines: EngineManager,
     pub monitor: MonitorService,
     pub platform: Platform,
+    pub autostart: Arc<dyn Autostart>,
+    pub updates: Arc<dyn UpdateSource>,
+    focus_handler: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Test-only hook: pauses llama.cpp start while the settings lock is held,
     /// so a test can prove a settings save cannot slip into the middle of it.
     #[cfg(test)]
@@ -60,6 +65,24 @@ impl AppState {
         source: Arc<dyn ReleaseSource>,
         client: Arc<dyn DownloadClient>,
     ) -> Result<Arc<Self>, String> {
+        Self::with_services(
+            paths,
+            source,
+            client,
+            Arc::new(SystemAutostart::current()),
+            Arc::new(GitHubUpdateSource::new()),
+        )
+    }
+
+    /// Full constructor with injectable Start-up and update services, so tests
+    /// never touch the real Start-up entry or the network.
+    pub fn with_services(
+        paths: Paths,
+        source: Arc<dyn ReleaseSource>,
+        client: Arc<dyn DownloadClient>,
+        autostart: Arc<dyn Autostart>,
+        updates: Arc<dyn UpdateSource>,
+    ) -> Result<Arc<Self>, String> {
         let (settings, load_status) = JarvisSettings::load(&paths)?;
         let downloads = Arc::new(DownloadManager::with_client(
             settings.models_dir.clone(),
@@ -75,9 +98,36 @@ impl AppState {
             downloads,
             engines,
             monitor: MonitorService::system(),
+            autostart,
+            updates,
+            focus_handler: Mutex::new(None),
             #[cfg(test)]
             start_pause: Mutex::new(None),
         }))
+    }
+
+    /// Registers what the native window does when another launch asks it to
+    /// come to the front. The browser-only server leaves this unset.
+    pub fn set_focus_handler(&self, handler: Option<Box<dyn Fn() + Send + Sync>>) {
+        *self.focus_handler.lock().unwrap() = handler;
+    }
+
+    /// Stops every running managed engine. Used by Quit from the tray and by
+    /// the window close button, so no engine is left behind.
+    pub fn stop_running_engines(&self) -> Result<Vec<String>, String> {
+        let mut stopped = Vec::new();
+        for (id, engine) in self.engines.all() {
+            if engine.status().state != "running" {
+                continue;
+            }
+            engine.stop()?;
+            stopped.push(
+                catalog::engine(id)
+                    .map(|choice| choice.name.to_string())
+                    .unwrap_or_else(|| id.to_string()),
+            );
+        }
+        Ok(stopped)
     }
 
     fn settings_snapshot(&self) -> JarvisSettings {
@@ -89,25 +139,56 @@ impl AppState {
     }
 }
 
-/// Starts serving in a background thread (used by tests). Returns the base
-/// URL and bound address.
-pub fn spawn_server(state: Arc<AppState>, addr: &str) -> Result<(String, SocketAddr), String> {
-    let listener = TcpListener::bind(addr).map_err(|e| format!("Cannot listen on {addr}: {e}"))?;
-    let local = listener.local_addr().map_err(|e| e.to_string())?;
-    thread::spawn(move || accept_loop(listener, state));
-    Ok((format!("http://{local}"), local))
+/// Binds the loopback listener before anything prints a URL or opens a window.
+pub fn bind_listener(host: &str, port: u16) -> Result<TcpListener, String> {
+    TcpListener::bind((host, port)).map_err(|e| format!("Cannot listen on {host}:{port}: {e}"))
 }
 
-/// Serves until the process ends.
-pub fn serve(state: Arc<AppState>, host: &str, port: u16) -> Result<(), String> {
-    let listener =
-        TcpListener::bind((host, port)).map_err(|e| format!("Cannot listen on {host}:{port}: {e}"))?;
+/// Serves on an already bound listener until the process ends. Prints the
+/// address and paths, which is useful in `--open` mode and in a terminal.
+pub fn serve_listener(listener: TcpListener, state: Arc<AppState>) -> Result<(), String> {
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     println!("Jarvis settings: http://{addr}/");
     println!("Settings file: {}", state.paths.config_file.display());
     println!("Models folder: {}", state.models_dir().display());
     accept_loop(listener, state);
     Ok(())
+}
+
+/// Serves on an already bound listener in a background thread. Returns the
+/// bound address, so the native window only loads the page after the server
+/// is ready.
+pub fn spawn_listener(listener: TcpListener, state: Arc<AppState>) -> Result<SocketAddr, String> {
+    let local = listener.local_addr().map_err(|e| e.to_string())?;
+    thread::spawn(move || accept_loop(listener, state));
+    Ok(local)
+}
+
+/// Starts serving in a background thread (used by tests). Returns the base
+/// URL and bound address.
+pub fn spawn_server(state: Arc<AppState>, addr: &str) -> Result<(String, SocketAddr), String> {
+    let listener = TcpListener::bind(addr).map_err(|e| format!("Cannot listen on {addr}: {e}"))?;
+    let local = spawn_listener(listener, state)?;
+    Ok((format!("http://{local}"), local))
+}
+
+/// Binds `host:port`, starts the background server thread and returns the base
+/// URL. Used by the native window helper so the page is never loaded before
+/// the server accepts connections.
+pub fn start_server(
+    state: Arc<AppState>,
+    host: &str,
+    port: u16,
+) -> Result<(String, SocketAddr), String> {
+    let listener = bind_listener(host, port)?;
+    let local = spawn_listener(listener, state)?;
+    Ok((format!("http://{local}"), local))
+}
+
+/// Serves until the process ends.
+pub fn serve(state: Arc<AppState>, host: &str, port: u16) -> Result<(), String> {
+    let listener = bind_listener(host, port)?;
+    serve_listener(listener, state)
 }
 
 fn accept_loop(listener: TcpListener, state: Arc<AppState>) {
@@ -249,6 +330,11 @@ fn route(state: &AppState, method: &str, path: &str, body: &[u8]) -> ApiResponse
             "version": env!("CARGO_PKG_VERSION"),
         })),
         ("GET", ["api", "state"]) => ok(snapshot(state)),
+        ("GET", ["api", "about"]) => ok(about_snapshot(state)),
+        ("POST", ["api", "updates", "check"]) => check_updates(state),
+        ("GET", ["api", "startup"]) => ok(startup_snapshot(state)),
+        ("POST", ["api", "startup"]) => set_startup(state, body),
+        ("POST", ["api", "window", "focus"]) => focus_window(state),
         ("GET", ["api", "downloads"]) => ok(json!({ "jobs": state.downloads.jobs() })),
         ("POST", ["api", "downloads", "cancel"]) => download_cancel(state, body),
         ("POST", ["api", "setup", "start"]) => setup_start(state, body),
@@ -1032,12 +1118,133 @@ fn snapshot(state: &AppState) -> Value {
             "monitor": settings.monitor,
             "echo": settings.echo,
             "setup": settings.setup,
+            "startup": settings.startup,
             "llama_server_path": settings.llama_server_path,
             "imported_count": settings.imported_models.len(),
             "legacy_keys": legacy_keys,
         },
+        "startup": startup_snapshot(state),
+        "about": about_snapshot(state),
         "reserve_bytes": RESERVE_BYTES,
         "reserve_text": human_bytes(RESERVE_BYTES),
+    })
+}
+
+fn startup_snapshot(state: &AppState) -> Value {
+    let settings = state.settings_snapshot();
+    json!({
+        "enabled": settings.startup.enabled,
+        "entry": state.autostart.entry_label(),
+    })
+}
+
+fn set_startup(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return fail(400, "enabled must be true or false.");
+    };
+    let previous = state.settings_snapshot().startup.enabled;
+    // Save first. If the settings file is read-only, the Start-up entry is not
+    // touched at all.
+    if let Err(error) = update_settings(state, |settings| {
+        settings.startup.enabled = enabled;
+        Ok(())
+    }) {
+        return fail(500, error);
+    }
+    if let Err(error) = state.autostart.apply(enabled) {
+        // Roll the saved value back so the switch matches the real entry.
+        let _ = update_settings(state, |settings| {
+            settings.startup.enabled = previous;
+            Ok(())
+        });
+        return fail(500, format!("Could not update the Start-up entry: {error}"));
+    }
+    let message = if enabled {
+        "Jarvis will start when you sign in."
+    } else {
+        "Jarvis will no longer start when you sign in."
+    };
+    ok(json!({
+        "ok": true,
+        "startup": startup_snapshot(state),
+        "message": message,
+    }))
+}
+
+fn focus_window(state: &AppState) -> ApiResponse {
+    let handler = state.focus_handler.lock().unwrap();
+    match handler.as_ref() {
+        Some(handler) => {
+            handler();
+            ok(json!({ "ok": true, "window": true }))
+        }
+        None => ok(json!({ "ok": true, "window": false })),
+    }
+}
+
+fn check_updates(state: &AppState) -> ApiResponse {
+    match update::check_update(state.updates.as_ref(), env!("CARGO_PKG_VERSION")) {
+        Ok(info) => ok(json!(info)),
+        Err(error) => fail(502, error),
+    }
+}
+
+fn file_name_of(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string())
+}
+
+fn about_snapshot(state: &AppState) -> Value {
+    let settings = state.settings_snapshot();
+    let mut running_engines: Vec<String> = Vec::new();
+    let mut loaded_model: Option<String> = None;
+    for (id, engine) in state.engines.all() {
+        let status = engine.status();
+        if status.state != "running" {
+            continue;
+        }
+        running_engines.push(
+            catalog::engine(id)
+                .map(|choice| choice.name.to_string())
+                .unwrap_or_else(|| id.to_string()),
+        );
+        if loaded_model.is_none() {
+            if let Some(model) = status.model {
+                loaded_model = Some(file_name_of(&model));
+            }
+        }
+    }
+    let main_brain = catalog::model(&settings.main_brain)
+        .map(|choice| choice.name.to_string())
+        .unwrap_or_else(|| settings.main_brain.clone());
+    let (engine, model) = if running_engines.is_empty() {
+        (
+            "llama.cpp (stopped)".to_string(),
+            format!("{main_brain} (not loaded)"),
+        )
+    } else {
+        (
+            running_engines.join(", "),
+            loaded_model.unwrap_or_else(|| "No model reported".to_string()),
+        )
+    };
+    let commit = option_env!("JARVIS_COMMIT").unwrap_or("unknown");
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": commit,
+        "engine": engine,
+        "model": model,
+        "settings_file": state.paths.config_file,
+        "models_dir": settings.models_dir,
+        "startup_entry": state.autostart.entry_label(),
+        "repo_url": format!("https://github.com/{}", update::REPO),
+        "releases_url": update::RELEASES_URL,
     })
 }
 
@@ -1377,20 +1584,10 @@ fn monitored_engines(state: &AppState, settings: &JarvisSettings) -> Vec<Monitor
 
 /// Stops every running managed engine so its model memory is free for games.
 fn monitor_unload(state: &AppState) -> ApiResponse {
-    let mut stopped: Vec<String> = Vec::new();
-    for (id, engine) in state.engines.all() {
-        if engine.status().state != "running" {
-            continue;
-        }
-        if let Err(error) = engine.stop() {
-            return fail(500, error);
-        }
-        stopped.push(
-            catalog::engine(id)
-                .map(|choice| choice.name.to_string())
-                .unwrap_or_else(|| id.to_string()),
-        );
-    }
+    let stopped = match state.stop_running_engines() {
+        Ok(stopped) => stopped,
+        Err(error) => return fail(500, error),
+    };
     let message = if stopped.is_empty() {
         "No engine was running.".to_string()
     } else {
@@ -1648,6 +1845,7 @@ mod tests {
     use super::*;
     use crate::download::{DownloadJob, DownloadKind, FetchError};
     use crate::release::{Asset, Release};
+    use crate::update::LatestRelease;
     use std::io;
 
     struct FakeSource {
@@ -1769,9 +1967,53 @@ mod tests {
         bytes
     }
 
+    #[derive(Default)]
+    struct FakeAutostart {
+        calls: Mutex<Vec<bool>>,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl Autostart for FakeAutostart {
+        fn apply(&self, enabled: bool) -> Result<(), String> {
+            self.calls.lock().unwrap().push(enabled);
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                Err("simulated Start-up entry failure".to_string())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn entry_label(&self) -> String {
+            "fake Start-up entry".to_string()
+        }
+    }
+
+    struct FakeUpdates {
+        release: Result<LatestRelease, String>,
+    }
+
+    impl FakeUpdates {
+        fn newer() -> Self {
+            Self {
+                release: Ok(LatestRelease {
+                    tag_name: "v9.9.9".to_string(),
+                    html_url: Some("https://github.com/heylyfe/JARVIS/releases/tag/v9.9.9".to_string()),
+                    published_at: Some("2026-12-25T00:00:00Z".to_string()),
+                }),
+            }
+        }
+    }
+
+    impl UpdateSource for FakeUpdates {
+        fn latest(&self) -> Result<LatestRelease, String> {
+            self.release.clone()
+        }
+    }
+
     struct TestServer {
         base: String,
         state: Arc<AppState>,
+        autostart: Arc<FakeAutostart>,
         _dir: tempfile::TempDir,
     }
 
@@ -1791,18 +2033,22 @@ mod tests {
             dir.path().join("Jarvis/models"),
             Some(legacy_path),
         );
-        let state = AppState::with_client(
+        let autostart = Arc::new(FakeAutostart::default());
+        let state = AppState::with_services(
             paths,
             Arc::new(FakeSource {
                 llama: fake_releases(),
             }),
             client,
+            autostart.clone(),
+            Arc::new(FakeUpdates::newer()),
         )
         .unwrap();
         let (base, _) = spawn_server(Arc::clone(&state), "127.0.0.1:0").unwrap();
         TestServer {
             base,
             state,
+            autostart,
             _dir: dir,
         }
     }
@@ -2198,10 +2444,13 @@ mod tests {
                     let error = state["engine"]["error"].as_str().unwrap();
                     assert!(error.contains("exited with code 3"), "{error}");
                     let log = state["engine"]["log_tail"].as_array().unwrap();
-                    assert!(log.iter().any(|line| line.as_str().unwrap().contains("unsupported model")));
-                    break;
+                    // The stderr reader thread can log its last line just after
+                    // the process exit is noticed; wait for that line.
+                    if log.iter().any(|line| line.as_str().unwrap().contains("unsupported model")) {
+                        break;
+                    }
                 }
-                assert!(std::time::Instant::now() < deadline, "engine never failed: {state}");
+                assert!(std::time::Instant::now() < deadline, "engine never failed with its log: {state}");
                 thread::sleep(Duration::from_millis(20));
             }
             // The API key file exists with a random key.
@@ -2247,6 +2496,24 @@ mod tests {
     }
 
     #[test]
+    fn missing_page_asset_route_is_a_clear_404_and_page_script_reports_load_failure() {
+        let server = start_test_server(None);
+        let (status, error) = call(&server.base, "GET", "/assets/missing.js", None);
+        assert_eq!(status, 404, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("No route"), "{error}");
+        let (status, _, html) = {
+            let url = format!("{}/", server.base);
+            let response = ureq::get(&url).call().unwrap();
+            let status = response.status();
+            let html = response.into_string().unwrap();
+            (status, String::new(), html)
+        };
+        assert_eq!(status, 200);
+        assert!(html.contains("load-failure"));
+        assert!(html.contains("__jarvisReady"));
+    }
+
+    #[test]
     fn page_has_all_sections_and_uses_design_tokens() {
         let server = start_test_server(None);
         let url = format!("{}/", server.base);
@@ -2270,9 +2537,28 @@ mod tests {
             "id=\"model-downloads\"",
             "id=\"strata-form\"",
             "id=\"magnitude-form\"",
+            "id=\"startup\"",
+            "id=\"startup-enabled\"",
+            "id=\"startup-entry\"",
+            "id=\"about\"",
+            "id=\"about-version\"",
+            "id=\"about-commit\"",
+            "id=\"about-engine\"",
+            "id=\"about-model\"",
+            "id=\"about-settings\"",
+            "id=\"about-models\"",
+            "id=\"about-update-btn\"",
+            "id=\"about-update-link\"",
+            "id=\"load-failure\"",
         ] {
             assert!(html.contains(id), "page is missing {id}");
         }
+        // The page has an inline fallback if its script file fails to load.
+        assert!(html.contains("__jarvisReady"), "missing page-load fallback");
+        assert!(html.contains("could not load its page script"), "missing fallback text");
+        // Every local asset the page names must answer while the server runs.
+        assert!(html.contains("src=\"/assets/app.js\""));
+        assert_eq!(ureq::get(&format!("{}/assets/app.js", server.base)).call().unwrap().status(), 200);
         // Colours come from the shared design tokens.
         let tokens = design_tokens::TokenSet::embedded();
         let cobalt = tokens.palette_color("cobalt").unwrap().to_hex();
@@ -2288,6 +2574,8 @@ mod tests {
         assert!(js.contains("/api/monitor"));
         assert!(js.contains("/api/monitor/unload"));
         assert!(js.contains("/api/monitor/settings"));
+        assert!(js.contains("/api/startup"));
+        assert!(js.contains("/api/updates/check"));
         assert!(js.contains("/api/engines/"));
         assert!(js.contains("/download"));
         let css = ureq::get(&format!("{}/", server.base)).call().unwrap().into_string().unwrap();
@@ -2931,5 +3219,153 @@ os._exit(0)
         assert!(log.iter().any(|line| line.as_str().unwrap().contains("on 127.0.0.1:9931")), "{state}");
         let (status, value) = call(&server.base, "POST", "/api/engine/stop", None);
         assert_eq!(status, 200, "{value}");
+    }
+
+    #[test]
+    fn startup_switch_is_saved_and_applied_to_the_entry_and_readonly_settings_are_safe() {
+        let server = start_test_server(None);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["startup"]["enabled"], false);
+        assert_eq!(state["startup"]["entry"], "fake Start-up entry");
+
+        let (status, value) = call(&server.base, "POST", "/api/startup", Some(json!({"enabled": true})));
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["startup"]["enabled"], true);
+        assert_eq!(*server.autostart.calls.lock().unwrap(), vec![true]);
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(&server.state.paths.config_file).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["startup"]["enabled"], true);
+
+        let (status, value) = call(&server.base, "POST", "/api/startup", Some(json!({"enabled": false})));
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(*server.autostart.calls.lock().unwrap(), vec![true, false]);
+
+        // An OS failure rolls the setting back and reports why.
+        server.autostart.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (status, error) = call(&server.base, "POST", "/api/startup", Some(json!({"enabled": true})));
+        assert_eq!(status, 500, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("simulated Start-up entry failure"), "{error}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["startup"]["enabled"], false);
+        server.autostart.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+
+        // A read-only settings file refuses the change before touching the entry.
+        let file = &server.state.paths.config_file;
+        let mut permissions = std::fs::metadata(file).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o444);
+        }
+        #[cfg(windows)]
+        {
+            permissions.set_readonly(true);
+        }
+        std::fs::set_permissions(file, permissions).unwrap();
+        let before = server.autostart.calls.lock().unwrap().len();
+        let (status, error) = call(&server.base, "POST", "/api/startup", Some(json!({"enabled": true})));
+        assert_eq!(status, 500, "{error}");
+        let message = error["error"].as_str().unwrap();
+        assert!(message.contains("read-only"), "{message}");
+        assert_eq!(server.autostart.calls.lock().unwrap().len(), before);
+        let (status, _) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(status, 200, "server must still answer with a read-only settings file");
+        // Restore write permission for tempdir cleanup.
+        let mut permissions = std::fs::metadata(file).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o644);
+        }
+        #[cfg(windows)]
+        {
+            permissions.set_readonly(false);
+        }
+        std::fs::set_permissions(file, permissions).unwrap();
+    }
+
+    #[test]
+    fn about_lists_version_commit_engine_model_paths_and_update_link() {
+        let server = start_test_server(None);
+        let (status, about) = call(&server.base, "GET", "/api/about", None);
+        assert_eq!(status, 200, "{about}");
+        assert_eq!(about["version"], env!("CARGO_PKG_VERSION"));
+        assert!(!about["commit"].as_str().unwrap().is_empty());
+        assert_eq!(about["engine"], "llama.cpp (stopped)");
+        assert!(about["model"].as_str().unwrap().contains("not loaded"), "{about}");
+        assert!(about["settings_file"].as_str().unwrap().ends_with("settings.json"), "{about}");
+        assert!(about["models_dir"].as_str().unwrap().contains("models"), "{about}");
+        assert_eq!(about["startup_entry"], "fake Start-up entry");
+        assert_eq!(about["releases_url"], update::RELEASES_URL);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["about"]["version"], about["version"]);
+
+        let (status, info) = call(&server.base, "POST", "/api/updates/check", None);
+        assert_eq!(status, 200, "{info}");
+        assert_eq!(info["current_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(info["latest_version"], "9.9.9");
+        assert_eq!(info["update_available"], true);
+        assert_eq!(info["download_url"], "https://github.com/heylyfe/JARVIS/releases/tag/v9.9.9");
+        assert!(info["note"].as_str().unwrap().contains("does not update itself"), "{info}");
+
+    }
+
+    #[test]
+    fn focus_endpoint_calls_the_window_focus_handler_and_reports_when_absent() {
+        let server = start_test_server(None);
+        let (status, value) = call(&server.base, "POST", "/api/window/focus", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["window"], false);
+
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hit = Arc::clone(&count);
+        server.state.set_focus_handler(Some(Box::new(move || {
+            hit.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })));
+        let (status, value) = call(&server.base, "POST", "/api/window/focus", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["window"], true);
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // A second launch uses the same probe: it finds the first server and
+        // asks its window to focus instead of binding a second one.
+        let port = server
+            .base
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .trim_end_matches('/')
+            .parse::<u16>()
+            .unwrap();
+        let existing = crate::app::find_existing("127.0.0.1", port).expect("existing server not found");
+        assert!(existing.window_focused);
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn quit_stops_a_running_engine_before_exit() {
+        let server = start_test_server(None);
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let free_port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": free_port, "context_tokens": 8192, "threads": null, "gpu_device": null})),
+        );
+        assert_eq!(status, 200, "{value}");
+        install_fake_llama(&server, "#!/bin/sh\nexec sleep 30\n");
+        let (status, value) = call(&server.base, "POST", "/api/engine/start", None);
+        assert_eq!(status, 200, "{value}");
+        wait_engine_running(&server.base);
+        let stopped = server.state.stop_running_engines().unwrap();
+        assert_eq!(stopped, vec!["llama.cpp".to_string()]);
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["engine"]["state"], "stopped");
+        // Nothing is left to stop on a second quit.
+        assert!(server.state.stop_running_engines().unwrap().is_empty());
     }
 }

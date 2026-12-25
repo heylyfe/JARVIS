@@ -93,6 +93,7 @@ fn release_binary_runs_alone_in_a_folder_with_spaces_from_another_cwd() {
     let port = free_port();
     command
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .env("JARVIS_SETTINGS_NO_BROWSER", "1")
         .current_dir(&cwd)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -172,4 +173,95 @@ fn release_binary_runs_alone_in_a_folder_with_spaces_from_another_cwd() {
     assert!(headers.to_ascii_lowercase().contains("text/javascript"));
     assert!(script.contains("fetch("), "page script looks empty");
     drop(server);
+}
+
+#[test]
+fn second_launch_asks_the_first_window_to_focus_instead_of_starting_a_second_server() {
+    use jarvis_settings::server::{spawn_server, AppState};
+    use jarvis_settings::settings::Paths;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::custom(
+        dir.path().join("Jarvis/settings.json"),
+        dir.path().join("Jarvis/models"),
+        None,
+    );
+    let state = AppState::new(paths).unwrap();
+    let focus_count = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&focus_count);
+    state.set_focus_handler(Some(Box::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    })));
+    let (base, _) = spawn_server(Arc::clone(&state), "127.0.0.1:0").unwrap();
+    let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_jarvis-settings"))
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .env("JARVIS_SETTINGS_NO_BROWSER", "1")
+        .output()
+        .expect("run second jarvis-settings");
+    assert!(
+        output.status.success(),
+        "second launch failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(focus_count.load(Ordering::SeqCst), 1, "first window was not focused");
+    let (status, _, body) = get(port, "/api/health");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("jarvis-settings"), "{body}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_binary_without_helper_falls_back_to_browser_with_one_clear_line() {
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app_dir = dir.path().join("Only This Binary");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let exe = app_dir.join("jarvis-settings");
+    std::fs::copy(env!("CARGO_BIN_EXE_jarvis-settings"), &exe).unwrap();
+    let port = free_port();
+    let config_home = dir.path().join("config");
+    let data_home = dir.path().join("data");
+    let mut child = Command::new(&exe)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .env("JARVIS_SETTINGS_NO_BROWSER", "1")
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", &data_home)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start jarvis-settings without helper");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok()
+            && get(port, "/api/health").0 == 200
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "fallback server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (status, _, html) = get(port, "/");
+    assert_eq!(status, 200, "{html}");
+    assert!(html.contains("id=\"load-failure\""));
+    let _ = child.kill();
+    let _ = child.wait();
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        pipe.read_to_string(&mut stderr).unwrap();
+    }
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    assert_eq!(lines.len(), 1, "expected one fallback line, got: {stderr:?}");
+    assert!(lines[0].contains("browser"), "{}", lines[0]);
+    assert!(
+        lines[0].contains("WebKitGTK") || lines[0].contains("helper"),
+        "the line must say why: {}",
+        lines[0]
+    );
+    assert!(lines[0].contains("--open") || lines[0].contains("browser"), "{}", lines[0]);
 }
