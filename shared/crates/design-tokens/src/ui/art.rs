@@ -83,10 +83,17 @@ impl Art {
         let part = |layer: &'static str| {
             layer
                 .split('~')
-                .map(|part| {
-                    part.strip_prefix("\r\n")
-                        .or_else(|| part.strip_prefix('\n'))
-                        .unwrap_or(part)
+                .enumerate()
+                .map(|(index, part)| {
+                    if index == 0 {
+                        // The first frame has no `~` before it, so a blank
+                        // first row is part of the drawing.
+                        part
+                    } else {
+                        part.strip_prefix("\r\n")
+                            .or_else(|| part.strip_prefix('\n'))
+                            .unwrap_or(part)
+                    }
                 })
                 .nth(frame.unwrap_or(last))
         };

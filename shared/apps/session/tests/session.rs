@@ -86,10 +86,13 @@ impl Test {
     }
 
     fn save(&self, values: &str) {
-        // As Settings does it: a new file that then takes the old one's name.
+        // Session reads the Jarvis settings file, where the values Echo,
+        // Session and the other shared apps still read live in `legacy_lyfeos`.
+        // It writes a new file that then takes the old one's name.
         let path = self.folder.join("Settings/config.json");
         let new = path.with_extension("new");
-        std::fs::write(&new, format!(r#"{{"version":2,"values":{values}}}"#)).unwrap();
+        let text = format!(r#"{{"version":1,"legacy_lyfeos":{values}}}"#);
+        std::fs::write(&new, text).unwrap();
         std::fs::rename(new, path).unwrap();
     }
 
@@ -325,7 +328,7 @@ fn a_full_screen_game_and_the_switch_reach_every_app() {
     running.wait().unwrap();
     assert_eq!(test.news(&events), Event::Gaming { on: false });
 
-    test.save(r#"{"gaming.mode":{"type":"string","value":"on"}}"#);
+    test.save(r#"{"gaming.mode":"on"}"#);
     let gaming = std::iter::repeat_with(|| next(&events))
         .find(|event| matches!(event, Event::Gaming { .. }));
     assert_eq!(gaming, Some(Event::Gaming { on: true }));
@@ -345,14 +348,14 @@ fn a_performance_mode_reaches_every_app() {
     let ai = Event::Performance {
         mode: Performance::Ai,
     };
-    test.save(r#"{"performance.mode":{"type":"string","value":"ai"}}"#);
+    test.save(r#"{"performance.mode":"ai"}"#);
     hears(ai.clone());
     assert_eq!(next(&test.events()), ai);
     let status = ask(&test.pipe, Ask::Status).unwrap();
     let mode = Performance::Ai;
     assert!(matches!(status, Reply::Status { performance, .. } if performance == mode));
 
-    test.save(r#"{"performance.mode":{"type":"string","value":"gaming"}}"#);
+    test.save(r#"{"performance.mode":"gaming"}"#);
     hears(Event::Gaming { on: true });
     test.save("{}");
     hears(Event::Gaming { on: false });

@@ -127,7 +127,9 @@ fn llama_cpp_gets_the_grammar_and_the_words_and_other_engines_do_not_get_the_gra
     config.words = vec!["Tern".into(), "Obsidian".into()];
     stream(config.build().unwrap().as_mut(), "refresh it").unwrap();
     let body = next(&requests).body;
-    assert!(body["grammar"].as_str().unwrap().contains("root ::="));
+    let grammar = body["grammar"].as_str().unwrap();
+    assert!(grammar.contains("root ::="));
+    assert!(!grammar.contains('\r'), "grammar must use LF line endings");
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
     let asked = body["messages"].as_array().unwrap().last().unwrap();
     let asked = asked["content"].as_str().unwrap();

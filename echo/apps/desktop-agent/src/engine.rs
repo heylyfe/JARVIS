@@ -145,7 +145,8 @@ impl Engine {
         match self {
             Self::LlamaCpp => json!({
                 "cache_prompt": true,
-                "grammar": GRAMMAR,
+                // A Windows checkout embeds the grammar with CRLF; send LF only.
+                "grammar": GRAMMAR.replace("\r\n", "\n"),
                 "chat_template_kwargs": {"enable_thinking": false},
             }),
             Self::Unsloth => json!({"enable_thinking": false}),
