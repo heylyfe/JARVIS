@@ -2,6 +2,7 @@ use crate::core_adapter::HostCoreAdapter;
 use crate::desktop_agent::DesktopTask;
 use crate::hotkey::HotkeyBackend;
 use crate::resource::ActivityPoll;
+use crate::watch::HostWatch;
 use jarvis_pill::{apply_voice_event, PillConfig, PillFrame, PillInput, PillModel, PillState};
 use lyfe_voice::asr::AsrProvider;
 use lyfe_voice::contract::{Language, VoiceEvent, VoiceInputEvent};
@@ -207,6 +208,38 @@ where
     A: ActivityPoll,
     P: SystemPresenceSource,
 {
+    run_host_watched(
+        host,
+        renderer,
+        activity,
+        presence,
+        hotkey,
+        pill_config,
+        controls,
+        initial_push_to_talk,
+        None,
+    )
+}
+
+/// Like [`run_host`], and also reads the settings server's quiet-hours setting
+/// and pill notices from disk about once a second.
+#[allow(clippy::too_many_arguments)]
+pub fn run_host_watched<R, A, P>(
+    host: VoiceHost,
+    renderer: &mut R,
+    activity: &mut A,
+    presence: &P,
+    hotkey: &mut dyn HotkeyBackend,
+    pill_config: PillConfig,
+    controls: Receiver<HostControl>,
+    initial_push_to_talk: bool,
+    mut watch: Option<HostWatch>,
+) -> Result<MetricsSnapshot, String>
+where
+    R: HostRenderer,
+    A: ActivityPoll,
+    P: SystemPresenceSource,
+{
     let VoiceHost {
         pipeline,
         core,
@@ -241,6 +274,7 @@ where
         presence,
         hotkey,
         &mut model,
+        &mut watch,
         &controls,
         initial_push_to_talk,
     );
@@ -269,6 +303,7 @@ fn event_loop<R, A, P>(
     presence: &P,
     hotkey: &mut dyn HotkeyBackend,
     model: &mut PillModel,
+    watch: &mut Option<HostWatch>,
     controls: &Receiver<HostControl>,
     initial_push_to_talk: bool,
 ) -> Result<(), String>
@@ -378,6 +413,13 @@ where
                 &mut desktop_key,
                 &mut desktop_active,
             );
+        }
+        if let Some(watch) = watch.as_mut() {
+            let update = watch.poll(now);
+            model.set_dimmed(update.quiet);
+            for text in update.notices {
+                let _ = model.apply(PillInput::Notice { text }, now);
+            }
         }
         if worker.is_finished() {
             return Ok(());

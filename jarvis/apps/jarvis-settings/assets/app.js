@@ -17,6 +17,8 @@
   let otherSettingsPopulated = false;
   let monitorSettingsPopulated = false;
   let startupPopulated = false;
+  let quietPopulated = false;
+  let quietSaving = false;
   let petPopulated = false;
   let petSaving = false;
   let updateCheckBusy = false;
@@ -140,6 +142,7 @@
     renderEngine();
     renderPet();
     renderStartup();
+    renderQuietHours();
     renderAbout();
     renderModelDownloads();
     if (scan) renderScan();
@@ -195,6 +198,57 @@
     } finally {
       toggle.disabled = false;
     }
+  }
+
+  /* ---------- Quiet hours ---------- */
+
+  function renderQuietHours() {
+    if (!S || !S.quiet_hours) return;
+    const quiet = S.quiet_hours;
+    const enabled = $('quiet-enabled');
+    const start = $('quiet-start');
+    const end = $('quiet-end');
+    if (!enabled || !start || !end) return;
+    if (!quietPopulated) {
+      quietPopulated = true;
+      enabled.checked = !!quiet.enabled;
+      start.value = quiet.start || '22:00';
+      end.value = quiet.end || '07:00';
+    }
+    if (!quietSaving && document.activeElement !== enabled) enabled.checked = !!quiet.enabled;
+    if (!quietSaving && document.activeElement !== start) start.value = quiet.start || '22:00';
+    if (!quietSaving && document.activeElement !== end) end.value = quiet.end || '07:00';
+    const pill = $('quiet-pill');
+    if (pill) {
+      pill.textContent = quiet.enabled ? 'On' : 'Off';
+      pill.className = 'pill' + (quiet.enabled ? ' accent' : '');
+    }
+    setText('quiet-note', quiet.enabled
+      ? 'On: quiet from ' + quiet.start + ' to ' + quiet.end + '. Jarvis does not speak and the pill dims during this window.'
+      : 'Off: Jarvis speaks at all times and the pill stays bright.');
+  }
+
+  async function saveQuietHours() {
+    if (quietSaving) return;
+    const wanted = {
+      enabled: !!$('quiet-enabled').checked,
+      start: $('quiet-start').value,
+      end: $('quiet-end').value
+    };
+    quietSaving = true;
+    $('quiet-save').disabled = true;
+    try {
+      const result = await api('/api/quiet-hours', { method: 'POST', body: wanted });
+      $('quiet-message').textContent = result.message || 'Quiet hours saved.';
+      note(result.message || 'Quiet hours saved.');
+    } catch (error) {
+      $('quiet-message').textContent = error.message;
+      note(error.message, 'error');
+    } finally {
+      quietSaving = false;
+      $('quiet-save').disabled = false;
+    }
+    await refresh(true);
   }
 
   /* ---------- About and updates ---------- */
@@ -1995,8 +2049,25 @@
 
   $('echo-enabled').addEventListener('change', onEchoToggle);
   $('startup-enabled').addEventListener('change', onStartupToggle);
+  $('quiet-enabled').addEventListener('change', saveQuietHours);
+  $('quiet-save').addEventListener('click', saveQuietHours);
   $('about-update-btn').addEventListener('click', checkForUpdates);
+  $('watchdog-enabled').addEventListener('change', async (event) => {
+    const box = event.target;
+    box.disabled = true;
+    try {
+      const result = await api('/api/engine/watchdog', { method: 'POST', body: { enabled: !!box.checked } });
+      note(result.message || 'Engine crash watchdog saved.');
+    } catch (error) {
+      box.checked = !box.checked;
+      note(error.message, 'error');
+    } finally {
+      box.disabled = false;
+    }
+    await refresh(true);
+  });
   $('pet-enabled').addEventListener('change', savePetSettings);
+  $('pet-reactions').addEventListener('change', savePetSettings);
   $('pet-size').addEventListener('change', savePetSettings);
   $('pet-save').addEventListener('click', savePetSettings);
   $('pet-choices').addEventListener('change', (event) => {

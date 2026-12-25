@@ -13,7 +13,7 @@ native-audio = ["lyfe-voice/native-audio"]
 
 [dependencies]
 audio-core = { path = "../../../shared/apps/audio" }
-chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["std", "clock"] }
 chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
 daily-core = { path = "../../../shared/apps/daily-core" }
 desktop-agent = { path = "../../../echo/apps/desktop-agent" }

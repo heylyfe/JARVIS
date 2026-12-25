@@ -40,6 +40,7 @@
       <a href="#model-checker" class="nav-link" data-nav="model-checker">Model checker</a>
       <a href="#storage" class="nav-link" data-nav="storage">Storage</a>
       <a href="#engine" class="nav-link" data-nav="engine">Headless engine</a>
+      <a href="#quiet-hours" class="nav-link" data-nav="quiet-hours">Quiet hours</a>
       <a href="#startup" class="nav-link" data-nav="startup">Start-up</a>
       <a href="#about" class="nav-link" data-nav="about">About</a>
     </nav>
@@ -419,6 +420,39 @@
           <span class="hint mono" id="log-file"></span>
         </div>
         <pre id="engine-log" class="log" tabindex="0">No log lines yet.</pre>
+      </div>
+    </section>
+
+    <!-- Quiet hours -->
+    <section id="quiet-hours" class="section">
+      <div class="section-head">
+        <h2>Quiet hours</h2>
+        <p>Two local times. Inside the window Jarvis does not speak and the wake pill dims. Echo stays quiet too, because Echo's spoken answers use the same host voice. Off by default.</p>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <div class="grow">
+            <label class="switch-row" for="quiet-enabled">
+              <input id="quiet-enabled" type="checkbox" role="switch">
+              <span class="switch-label">Use quiet hours</span>
+            </label>
+            <p class="hint" id="quiet-note"></p>
+          </div>
+          <div class="btn-row"><span id="quiet-pill" class="pill">Off</span></div>
+        </div>
+        <div class="engine-form">
+          <label>Quiet from
+            <input id="quiet-start" type="time" step="60" required>
+          </label>
+          <label>Quiet until
+            <input id="quiet-end" type="time" step="60" required>
+          </label>
+        </div>
+        <p class="hint">Saved as <code>quiet_hours.enabled</code>, <code>quiet_hours.start</code> and <code>quiet_hours.end</code> in Jarvis's settings file. The window includes the start time and ends at the end time; it can run past midnight, for example 22:00 to 07:00. <code>jarvis-host</code> reads the settings file every second, so a change applies within about a second. The pill still shows its state if you speak, but dimmed.</p>
+        <div class="btn-row">
+          <button id="quiet-save" class="btn primary" type="button">Save quiet hours</button>
+        </div>
+        <p id="quiet-message" class="hint" role="status"></p>
       </div>
     </section>
 

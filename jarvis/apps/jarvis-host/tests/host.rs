@@ -1,7 +1,9 @@
 use jarvis_host::{
-    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter,
-    HostRenderer, HotkeyBackend, NoopHotkey, ResourceEngineActivity, VoiceHost,
+    run_host, run_host_watched, ActivityPoll, FakeAudioInput, FixedActivity, HostControl,
+    HostCoreAdapter, HostRenderer, HostWatch, HotkeyBackend, NoopHotkey, ResourceEngineActivity,
+    VoiceHost,
 };
+use jarvis_settings::settings::{JarvisSettings, Paths, QuietHoursConfig};
 use jarvis_pill::{PillConfig, PillFrame, PillInput, PillModel, PillState};
 use lyfe_voice::asr::MockAsrProvider;
 use lyfe_voice::contract::{Language, Transcription, VoiceInputEvent, VOICE_CONTRACT_VERSION};
@@ -260,6 +262,89 @@ impl HotkeyBackend for FakeHotkey {
         }
         Ok(())
     }
+}
+
+#[test]
+fn quiet_hours_dim_the_pill_and_new_pill_notices_show_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::custom(
+        dir.path().join("Jarvis/settings.json"),
+        dir.path().join("Jarvis/models"),
+        None,
+    );
+    let (mut settings, _) = JarvisSettings::load(&paths).unwrap();
+    settings.quiet_hours = QuietHoursConfig {
+        enabled: true,
+        start: "11:00".to_string(),
+        end: "13:00".to_string(),
+    };
+    settings.save(&paths).unwrap();
+    std::fs::write(&paths.pill_events, "{\"text\":\"Old notice\"}\n").unwrap();
+
+    let watch = HostWatch::new(paths.clone()).with_fixed_minute(12 * 60);
+    let pill_events = paths.pill_events.clone();
+    let (started_sender, started) = mpsc::channel();
+    let host = host_with_input(Arc::new(BlockingInput {
+        started: started_sender,
+    }));
+    let (control_sender, controls) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let mut activity = FixedActivity::new(PolicyState::Normal);
+        let presence = FixedPresence(SystemPresence::Available);
+        let mut renderer = TestRenderer::default();
+        let mut hotkey = NoopHotkey;
+        let result = run_host_watched(
+            host,
+            &mut renderer,
+            &mut activity,
+            &presence,
+            &mut hotkey,
+            PillConfig {
+                reduced_motion: true,
+                // Keep the pill on screen while idle so the test can see dimming.
+                full_access: true,
+                ..PillConfig::default()
+            },
+            controls,
+            false,
+            Some(watch),
+        );
+        (result, renderer)
+    });
+    started.recv_timeout(Duration::from_secs(1)).unwrap();
+    thread::sleep(Duration::from_millis(150));
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&pill_events)
+            .unwrap();
+        writeln!(file, "{{\"text\":\"Download finished\"}}").unwrap();
+    }
+    thread::sleep(Duration::from_millis(1_300));
+    control_sender.send(HostControl::Quit).unwrap();
+    let (result, renderer) = handle.join().unwrap();
+    result.unwrap();
+
+    assert!(
+        renderer.frames.iter().any(|frame| frame.dimmed),
+        "quiet hours dim the pill"
+    );
+    let notices: Vec<&str> = renderer
+        .frames
+        .iter()
+        .filter_map(|frame| frame.notice.as_deref())
+        .collect();
+    assert!(
+        notices.contains(&"Download finished"),
+        "new pill notice is shown: {notices:?}"
+    );
+    assert!(
+        !notices.contains(&"Old notice"),
+        "lines written before the host started do not replay: {notices:?}"
+    );
+    assert!(renderer.frames.iter().all(|frame| frame.dimmed),
+        "every frame seen in quiet hours is dimmed");
 }
 
 #[test]

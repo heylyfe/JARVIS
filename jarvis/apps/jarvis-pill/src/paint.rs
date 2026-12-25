@@ -185,7 +185,10 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
         pixels: vec![0; (width * height * 4) as usize],
     };
     let s = frame.shape;
-    let alpha = s.opacity.clamp(0.0, 1.0);
+    // Quiet hours dim the whole pill, outline and contents, without changing
+    // its state or layout.
+    let dim = if frame.dimmed { 0.35 } else { 1.0 };
+    let alpha = s.opacity.clamp(0.0, 1.0) * dim;
     if alpha <= 0.0 {
         return c;
     }

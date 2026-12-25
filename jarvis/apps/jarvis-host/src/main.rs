@@ -2,9 +2,10 @@ use desktop_agent::control::ControlClient;
 use jarvis_core::llama_server::{LlamaDevice, LlamaServerConfig, LlamaServerProvider};
 use jarvis_core::model::{ModelRole, ModelSpec};
 use jarvis_host::{
-    load_host_settings, look_for_engine_updates, platform_hotkey, run_host, ActivityPoll,
+    load_host_settings, look_for_engine_updates, platform_hotkey, run_host_watched, ActivityPoll,
     FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter, HostRenderer, HostSettings,
-    HotkeyBackend, NoopHotkey, NoteVault, RestartingTtsProvider, VoiceAppTable, VoiceHost,
+    HostWatch, HotkeyBackend, NoopHotkey, NoteVault, QuietTts, RestartingTtsProvider, VoiceAppTable,
+    VoiceHost,
 };
 #[cfg(windows)]
 use jarvis_host::{ResourceEngineActivity, WithSession};
@@ -31,6 +32,7 @@ use notifications_core::{FixedPresence, SystemPresence};
 use resource_engine::PolicyConfig;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -262,6 +264,7 @@ fn run_mic_test(options: SettingsOptions) -> Result<(), String> {
         pill_config,
         controls,
         true,
+        None,
     )?;
     println!("mic-test complete: {metrics:?}");
     Ok(())
@@ -292,6 +295,12 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         Some(pocket) => Arc::clone(pocket) as Arc<dyn TtsProvider>,
         None => espeak,
     };
+    // Quiet hours mute speech inside the host's TTS wrapper, so Jarvis and
+    // Echo stay quiet without changing Echo or the voice pipeline.
+    let quiet_speech = Arc::new(AtomicBool::new(false));
+    let tts: Arc<dyn TtsProvider> = Arc::new(QuietTts::new(tts, Arc::clone(&quiet_speech)));
+    let watch = HostWatch::new(settings.jarvis_paths.clone())
+        .with_quiet_flag(Arc::clone(&quiet_speech));
     let wake_word = make_wake_word(&options.wake_refs)?;
     let apps = VoiceAppTable::load_system()?;
     let notes = match &options.vault_root {
@@ -382,6 +391,7 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         pill_config,
         controls,
         false,
+        Some(watch),
     )?;
     println!("jarvis-host stopped: {metrics:?}");
     Ok(())
@@ -716,6 +726,7 @@ fn run_frontend<A: ActivityPoll>(
     pill_config: PillConfig,
     controls: mpsc::Receiver<HostControl>,
     initial_push_to_talk: bool,
+    watch: Option<HostWatch>,
 ) -> Result<MetricsSnapshot, String> {
     #[cfg(windows)]
     let mut renderer = OverlayRenderer::new()?;
@@ -725,7 +736,7 @@ fn run_frontend<A: ActivityPoll>(
     let presence = WindowsPresence;
     #[cfg(not(windows))]
     let presence = FixedPresence(SystemPresence::Available);
-    run_host(
+    run_host_watched(
         host,
         &mut renderer,
         activity,
@@ -734,6 +745,7 @@ fn run_frontend<A: ActivityPoll>(
         pill_config,
         controls,
         initial_push_to_talk,
+        watch,
     )
 }
 
@@ -777,13 +789,15 @@ struct ConsoleRenderer {
 impl HostRenderer for ConsoleRenderer {
     fn show(&mut self, frame: &PillFrame) -> Result<(), String> {
         let line = format!(
-            "pill: {:?} with={} level={}/20 dots={} progress={:?} error={:?}",
+            "pill: {:?} with={} level={}/20 dots={} progress={:?} error={:?} notice={:?} dimmed={}",
             frame.state,
             frame.guest.unwrap_or("JARVIS"),
             (frame.level * 20.0).round() as u8,
             frame.dots,
             frame.progress.map(|value| (value * 20.0).round() as u8),
-            frame.error
+            frame.error,
+            frame.notice,
+            frame.dimmed
         );
         if self.last.as_deref() != Some(&line) {
             println!("{line}");

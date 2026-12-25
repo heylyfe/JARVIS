@@ -275,6 +275,11 @@ impl PillModel {
         &self.config
     }
 
+    /// Quiet hours: true while the pill should draw dimmer.
+    pub fn set_dimmed(&mut self, dimmed: bool) {
+        self.dimmed = dimmed;
+    }
+
     /// Turning JARVIS off hides the pill at once, mid-animation included.
     pub fn set_enabled(&mut self, enabled: bool, now: Instant) {
         self.config.enabled = enabled;

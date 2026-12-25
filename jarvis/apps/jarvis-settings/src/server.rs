@@ -2973,6 +2973,17 @@ mod tests {
             "id=\"monitor-warnings\"",
             "id=\"monitor-unload-btn\"",
             "id=\"monitor-marks-form\"",
+            "id=\"mon-speed\"",
+            "id=\"mon-speed-tps\"",
+            "id=\"mon-speed-load\"",
+            "id=\"mon-speed-latency\"",
+            "id=\"engine-watchdog\"",
+            "id=\"watchdog-enabled\"",
+            "id=\"quiet-hours\"",
+            "id=\"quiet-enabled\"",
+            "id=\"quiet-start\"",
+            "id=\"quiet-end\"",
+            "id=\"quiet-save\"",
             "id=\"model-downloads\"",
             "id=\"strata-form\"",
             "id=\"magnitude-form\"",
@@ -3031,6 +3042,7 @@ mod tests {
         assert!(js.contains("/api/updates/check"));
         assert!(js.contains("/api/engines/"));
         assert!(js.contains("/api/pet/settings"));
+        assert!(js.contains("/api/quiet-hours"));
         assert!(js.contains("setup-quant"));
         assert!(js.contains("{ engine: setup.selectedEngine, model: setup.selected, quant: quantId }"));
         assert!(js.contains("/download"));

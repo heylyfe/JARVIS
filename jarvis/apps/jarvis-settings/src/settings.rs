@@ -1050,6 +1050,71 @@ mod tests {
     }
 
     #[test]
+    fn quiet_hours_are_off_by_default_wrap_midnight_and_reject_bad_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::custom(
+            dir.path().join("Jarvis/settings.json"),
+            dir.path().join("models"),
+            None,
+        );
+        let (mut settings, _) = JarvisSettings::load(&paths).unwrap();
+        assert!(!settings.quiet_hours.enabled, "off by default");
+        assert_eq!(settings.quiet_hours.start, "22:00");
+        assert_eq!(settings.quiet_hours.end, "07:00");
+        assert_eq!(parse_hhmm("22:00"), Some(22 * 60));
+        assert_eq!(parse_hhmm("07:00"), Some(7 * 60));
+        assert_eq!(parse_hhmm("7:00"), None);
+        assert_eq!(parse_hhmm("24:00"), None);
+        assert_eq!(parse_hhmm("22:60"), None);
+        assert_eq!(parse_hhmm("22:00:00"), None);
+
+        let mut quiet = QuietHoursConfig::default();
+        assert!(!quiet.is_quiet_minute(23 * 60), "off means never quiet");
+        quiet.enabled = true;
+        assert!(!quiet.is_quiet_minute(21 * 60 + 59));
+        assert!(quiet.is_quiet_minute(22 * 60), "start is inside");
+        assert!(quiet.is_quiet_minute(23 * 60 + 59));
+        assert!(quiet.is_quiet_minute(0), "wraps over midnight");
+        assert!(quiet.is_quiet_minute(6 * 60 + 59));
+        assert!(!quiet.is_quiet_minute(7 * 60), "end is outside");
+        assert!(!quiet.is_quiet_minute(12 * 60));
+
+        let day = QuietHoursConfig {
+            enabled: true,
+            start: "09:30".to_string(),
+            end: "17:00".to_string(),
+        };
+        assert!(!day.is_quiet_minute(9 * 60 + 29));
+        assert!(day.is_quiet_minute(9 * 60 + 30));
+        assert!(day.is_quiet_minute(16 * 60 + 59));
+        assert!(!day.is_quiet_minute(17 * 60));
+
+        let equal = QuietHoursConfig {
+            enabled: true,
+            start: "08:00".to_string(),
+            end: "08:00".to_string(),
+        };
+        assert!(equal.validate().is_err());
+        assert!(!equal.is_quiet_minute(8 * 60));
+        assert!(QuietHoursConfig { start: "25:00".into(), ..quiet.clone() }.validate().is_err());
+        assert!(QuietHoursConfig { end: "7:00".into(), ..quiet.clone() }.validate().is_err());
+
+        settings.quiet_hours = QuietHoursConfig {
+            enabled: true,
+            start: "23:15".to_string(),
+            end: "06:45".to_string(),
+        };
+        settings.save(&paths).unwrap();
+        let (loaded, _) = JarvisSettings::load(&paths).unwrap();
+        assert!(loaded.quiet_hours.enabled);
+        assert_eq!(loaded.quiet_hours.start, "23:15");
+        assert_eq!(loaded.quiet_hours.end, "06:45");
+        let raw: Value = serde_json::from_str(&fs::read_to_string(&paths.config_file).unwrap()).unwrap();
+        assert_eq!(raw["quiet_hours"]["enabled"], true);
+        assert_eq!(raw["quiet_hours"]["start"], "23:15");
+    }
+
+    #[test]
     fn engine_logs_and_hotkeys_are_kept_per_engine_and_imported() {
         let paths = Paths::custom(
             PathBuf::from("/tmp/j/config/settings.json"),
