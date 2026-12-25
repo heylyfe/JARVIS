@@ -1,7 +1,7 @@
 use crate::asr::AsrProvider;
 use crate::audio::{AudioData, CancellationToken};
 use crate::contract::{
-    Language, Transcription, VoiceEvent, VoiceInputEvent, WakeWordEvent,
+    Language, Transcription, TtsRequest, VoiceEvent, VoiceInputEvent, WakeWordEvent,
     VOICE_CONTRACT_VERSION,
 };
 use crate::core::{CoreAdapter, CoreDirective};
@@ -231,6 +231,25 @@ impl VoicePipeline {
 
     pub fn drain_speech(&self) {
         self.speech.shutdown();
+    }
+
+    /// Speaks one short line outside a question, such as a finished timer.
+    pub fn speak_notice(&self, text: &str, language: Language) -> VoiceResult<()> {
+        self.cancel.check()?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(VoiceError::InvalidConfig(
+                "notice text is empty".to_string(),
+            ));
+        }
+        if text.chars().count() > 8_000 {
+            return Err(VoiceError::InvalidConfig(
+                "notice text exceeds 8000 characters".to_string(),
+            ));
+        }
+        let request_id = self.next_text_segment_id.fetch_add(1, Ordering::Relaxed);
+        self.speech
+            .speak(TtsRequest::new(request_id, text.to_string(), language))
     }
 
     pub fn submit_text(&self, text: &str, language: Language) -> VoiceResult<u64> {

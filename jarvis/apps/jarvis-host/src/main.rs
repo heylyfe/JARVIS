@@ -310,6 +310,7 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     let mut core = HostCoreAdapter::with_native_apps_and_notes(apps, notes)
         .map_err(|error| error.to_string())?;
     core.use_settings(options.settings.path.clone());
+    core.use_jarvis_paths(&settings.jarvis_paths);
     match model {
         Some((spec, provider)) => core
             .attach_model(spec, Box::new(provider), options.language)

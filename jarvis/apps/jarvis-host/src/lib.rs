@@ -16,6 +16,7 @@ mod resource;
 mod sound_control;
 mod supervision;
 mod timers;
+mod voice_timers;
 mod watch;
 mod weather;
 
@@ -31,4 +32,5 @@ pub use hotkey::{platform_hotkey, HotkeyBackend, NoopHotkey};
 pub use notes::{NoteReading, NoteVault, MAX_NOTE_CHARS};
 pub use resource::{ActivityPoll, FixedActivity, ResourceEngineActivity, WithSession};
 pub use supervision::{QuietTts, RestartingTtsProvider};
+pub use voice_timers::TimerAlert;
 pub use watch::{HostWatch, WatchUpdate};

@@ -19,6 +19,7 @@ pub enum PillState {
     Acting,
     Speaking,
     Done,
+    Timer,
     Error,
 }
 
@@ -49,6 +50,9 @@ pub enum PillInput {
     /// A short notice such as a finished download or an engine restart. It
     /// shows the done shape with this text and the pet hops once.
     Notice { text: String },
+    /// The running timer countdown, or None when no timer is running. It stays
+    /// on the pill while idle and comes back after a notice or speech.
+    Countdown { text: Option<String> },
 }
 
 /// Defaults are the choices noted in `docs/jarvis/WAKE-PILL.md`.
@@ -126,6 +130,7 @@ impl Shape {
             PillState::Acting => (136.0, 1.0),
             PillState::Speaking => (248.0, 1.0),
             PillState::Done => (96.0, 1.0),
+            PillState::Timer => (140.0, 1.0),
             PillState::Error => (136.0, 1.0),
         };
         let height = if state == PillState::Hidden {
@@ -234,6 +239,7 @@ pub struct PillModel {
     speak_duration: Option<Duration>,
     error: Option<String>,
     notice: Option<String>,
+    countdown: Option<String>,
     /// When the last input or state change happened; idle sleep starts here.
     last_active: Instant,
     suppressed: bool,
@@ -260,6 +266,7 @@ impl PillModel {
             speak_duration: None,
             error: None,
             notice: None,
+            countdown: None,
             last_active: now,
             suppressed: false,
             dimmed: false,
@@ -322,8 +329,12 @@ impl PillModel {
             shape.height = 56.0;
             shape.width += 16.0;
         }
-        if state == PillState::Done {
-            if let Some(text) = &self.notice {
+        if matches!(state, PillState::Done | PillState::Timer) {
+            let text = match state {
+                PillState::Timer => self.countdown.as_ref(),
+                _ => self.notice.as_ref(),
+            };
+            if let Some(text) = text {
                 let left = if self.config.pet.is_some() {
                     10.0 + self.config.pet_px.clamp(1, 3) as f32 * 16.0 + 6.0
                 } else {
@@ -400,7 +411,12 @@ impl PillModel {
             }
             PillInput::Cancelled if visible => {
                 self.notice = None;
-                self.enter(PillState::Hidden, now)
+                if let Some(text) = self.countdown.clone() {
+                    self.notice = Some(text);
+                    self.enter(PillState::Timer, now)
+                } else {
+                    self.enter(PillState::Hidden, now)
+                }
             }
             PillInput::Failed { reason } => {
                 self.notice = None;
@@ -417,6 +433,35 @@ impl PillModel {
                 self.error = None;
                 self.notice = Some(text);
                 self.enter(PillState::Done, now);
+            }
+            PillInput::Countdown { text } => {
+                let changed = self.countdown != text;
+                self.countdown = text;
+                if let Some(text) = self.countdown.clone() {
+                    if self.state == PillState::Timer {
+                        self.notice = Some(text);
+                        if changed {
+                            let from = self.shape_at(now);
+                            let to = self.target(PillState::Timer);
+                            self.transition = Transition {
+                                from,
+                                to,
+                                start: now,
+                                length: if self.config.reduced_motion {
+                                    Duration::ZERO
+                                } else {
+                                    MORPH
+                                },
+                            };
+                        }
+                    } else if self.state == PillState::Hidden {
+                        self.notice = Some(text);
+                        self.enter(PillState::Timer, now);
+                    }
+                } else if self.state == PillState::Timer {
+                    self.notice = None;
+                    self.enter(PillState::Hidden, now);
+                }
             }
             _ => {}
         }
@@ -446,15 +491,32 @@ impl PillModel {
         let held = now.saturating_duration_since(self.entered);
         match self.state {
             PillState::Listening if !self.speaking && held >= self.config.listen_timeout => {
-                self.enter(PillState::Hidden, now)
+                if let Some(text) = self.countdown.clone() {
+                    self.notice = Some(text);
+                    self.enter(PillState::Timer, now)
+                } else {
+                    self.enter(PillState::Hidden, now)
+                }
             }
             PillState::Thinking if held >= self.config.think_timeout => {
                 self.error = Some("No answer".into());
                 self.enter(PillState::Error, now);
             }
-            PillState::Done if held >= self.done_hold() => self.enter(PillState::Hidden, now),
+            PillState::Done if held >= self.done_hold() => {
+                if let Some(text) = self.countdown.clone() {
+                    self.notice = Some(text);
+                    self.enter(PillState::Timer, now)
+                } else {
+                    self.enter(PillState::Hidden, now)
+                }
+            }
             PillState::Error if held >= self.config.error_hold => {
-                self.enter(PillState::Hidden, now)
+                if let Some(text) = self.countdown.clone() {
+                    self.notice = Some(text);
+                    self.enter(PillState::Timer, now)
+                } else {
+                    self.enter(PillState::Hidden, now)
+                }
             }
             _ => {}
         }
@@ -517,7 +579,7 @@ impl PillModel {
             pet: self.config.pet.clone().map(|pet| self.pose(pet, held)),
             pet_px: self.config.pet_px.clamp(1, 3),
             guest: self.guest,
-            notice: (self.state == PillState::Done)
+            notice: matches!(self.state, PillState::Done | PillState::Timer)
                 .then(|| self.notice.clone())
                 .flatten(),
             dimmed: self.dimmed,
@@ -631,6 +693,7 @@ impl PillModel {
                 }
             }
             PillState::Done => at(self.entered + self.done_hold()),
+            PillState::Timer => {}
             PillState::Error => at(self.entered + c.error_hold),
         }
         next
@@ -650,7 +713,7 @@ impl PillModel {
         if state != PillState::Error {
             self.error = None;
         }
-        if state != PillState::Done {
+        if !matches!(state, PillState::Done | PillState::Timer) {
             self.notice = None;
         }
         self.last_active = now;

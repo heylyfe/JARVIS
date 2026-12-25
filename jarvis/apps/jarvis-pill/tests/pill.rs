@@ -854,3 +854,69 @@ fn a_guest_who_comes_or_leaves_stretches_the_open_pill() {
     let after = model.frame(t2).unwrap().shape.width;
     assert_eq!(after, before + jarvis_pill::GUEST_WIDTH);
 }
+
+#[test]
+fn a_running_timer_stays_on_the_pill_and_counts_down() {
+    let t0 = Instant::now();
+    let mut model = PillModel::new(
+        PillConfig {
+            reduced_motion: true,
+            ..PillConfig::default()
+        },
+        t0,
+    );
+    model.apply(
+        PillInput::Countdown {
+            text: Some("Timer 20:00".into()),
+        },
+        t0,
+    );
+    let frame = model.frame(t0).unwrap();
+    assert_eq!(frame.state, PillState::Timer);
+    assert_eq!(frame.notice.as_deref(), Some("Timer 20:00"));
+    let colors = jarvis_pill::Colors::from_tokens();
+    assert_eq!(
+        jarvis_pill::paint::pill_notice_text(&frame, 1.0, &colors)
+            .unwrap()
+            .text,
+        "Timer 20:00"
+    );
+
+    // A tick later with the same words keeps it visible past done_hold.
+    model.tick(t0 + NOTICE_HOLD + ms(500));
+    assert_eq!(model.state(), PillState::Timer);
+
+    // A voice notice comes first, then the countdown returns after it.
+    let t1 = t0 + Duration::from_secs(1);
+    model.apply(
+        PillInput::Notice {
+            text: "Timer finished".into(),
+        },
+        t1,
+    );
+    assert_eq!(model.state(), PillState::Done);
+    let t2 = t1 + NOTICE_HOLD;
+    model.tick(t2);
+    assert_eq!(model.state(), PillState::Timer);
+    assert_eq!(
+        model.frame(t2).unwrap().notice.as_deref(),
+        Some("Timer 20:00")
+    );
+
+    // Updating the words replaces them.
+    model.apply(
+        PillInput::Countdown {
+            text: Some("Timer 19:59".into()),
+        },
+        t2,
+    );
+    assert_eq!(
+        model.frame(t2).unwrap().notice.as_deref(),
+        Some("Timer 19:59")
+    );
+
+    // No timer means the pill hides.
+    model.apply(PillInput::Countdown { text: None }, t2 + ms(100));
+    model.tick(t2 + ms(500));
+    assert_eq!(model.state(), PillState::Hidden);
+}

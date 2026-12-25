@@ -9,8 +9,9 @@ use crate::model_keeper::ModelKeeper;
 use crate::notes::{parse_note_command, NoteVault};
 use crate::pc_control::{self, sorry};
 use crate::quick_answers;
+use crate::voice_timers::{self, TimerAlert, TimerIntent, VoiceTimers};
 use crate::{sound_control, timers, weather};
-use chrono::DateTime;
+use chrono::{DateTime, Local};
 use daily_core::time::{system_now, system_zone};
 use jarvis_core::adapters::LauncherPort;
 use jarvis_core::macros::LocalMacros;
@@ -49,6 +50,8 @@ pub struct HostCoreAdapter {
     apps: VoiceAppTable,
     notes: NoteVault,
     desktop: Option<DesktopContext>,
+    /// Voice timers saved beside Jarvis's settings file, when configured.
+    timers: Mutex<Option<VoiceTimers>>,
     /// False while a game, a full-screen app or the lock screen is in front.
     screen_free: AtomicBool,
     /// Echo works, so a spoken "stop" ends it, also without the talk key.
@@ -159,6 +162,7 @@ impl HostCoreAdapter {
             apps,
             notes,
             desktop: None,
+            timers: Mutex::new(None),
             screen_free: AtomicBool::new(false),
             stoppable: AtomicBool::new(false),
             screen_watcher: None,
@@ -209,6 +213,89 @@ impl HostCoreAdapter {
             self.interrupt_answer();
             self.dismiss_gemma();
         }
+    }
+
+    /// Files beside the Jarvis settings file: voice timers live in the same
+    /// settings folder.
+    pub fn use_jarvis_paths(&mut self, paths: &jarvis_settings::settings::Paths) {
+        let path = voice_timers::timers_path(&paths.config_file);
+        let store = match VoiceTimers::load(path.clone()) {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!("jarvis-host: could not load voice timers: {error}");
+                VoiceTimers::empty(path)
+            }
+        };
+        if let Ok(mut timers) = self.timers.lock() {
+            *timers = Some(store);
+        }
+    }
+
+    /// Answers a timer command. None when the words are not one.
+    pub fn timer_answer(&self, text: &str, now: DateTime<Local>) -> Option<String> {
+        let intent = voice_timers::parse(text, now)?;
+        let mut guard = self.timers.lock().ok()?;
+        let store = guard.as_mut()?;
+        let now_ms = now.timestamp_millis();
+        let answer = match intent {
+            TimerIntent::Add {
+                kind,
+                label,
+                due_ms,
+            } => match store.add(kind, label, due_ms, now_ms) {
+                Ok(entry) => match entry.kind {
+                    voice_timers::TimerKind::Timer => format!(
+                        "Timer set for {}.",
+                        voice_timers::human_duration(entry.due_ms.saturating_sub(now_ms))
+                    ),
+                    voice_timers::TimerKind::Reminder => format!(
+                        "Reminder set for {}: {}.",
+                        voice_timers::format_clock(entry.due_ms),
+                        entry.label
+                    ),
+                },
+                Err(error) => format!("I could not save that timer: {error}."),
+            },
+            TimerIntent::CancelOne { kind } => match store.cancel_one(kind) {
+                Ok(Some(entry)) => match entry.kind {
+                    voice_timers::TimerKind::Timer => "Timer cancelled.".to_string(),
+                    voice_timers::TimerKind::Reminder => "Reminder cancelled.".to_string(),
+                },
+                Ok(None) => "There is no timer running.".to_string(),
+                Err(error) => format!("I could not cancel that timer: {error}."),
+            },
+            TimerIntent::CancelAll => match store.cancel_all() {
+                Ok(0) => "There are no timers running.".to_string(),
+                Ok(_) => "All timers cancelled.".to_string(),
+                Err(error) => format!("I could not cancel the timers: {error}."),
+            },
+            TimerIntent::Invalid { message } => message,
+        };
+        Some(answer)
+    }
+
+    /// Removes and returns timers that are due. Saved before speaking so a
+    /// crash cannot fire the same timer twice.
+    pub fn poll_voice_timers(&self, now_ms: i64) -> Vec<TimerAlert> {
+        let Ok(mut guard) = self.timers.lock() else {
+            return Vec::new();
+        };
+        let Some(store) = guard.as_mut() else {
+            return Vec::new();
+        };
+        match store.take_due(now_ms) {
+            Ok(due) => due.iter().map(voice_timers::alert_for).collect(),
+            Err(error) => {
+                eprintln!("jarvis-host: could not fire voice timers: {error}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Text for the soonest running timer, for the pill.
+    pub fn timer_countdown(&self, now_ms: i64) -> Option<String> {
+        let store = self.timers.lock().ok()?;
+        store.as_ref()?.countdown(now_ms)
     }
 
     /// Where the bigger model is picked: the Jarvis settings file. None is
@@ -387,6 +474,9 @@ impl HostCoreAdapter {
             );
             if answer.is_some() {
                 return answer;
+            }
+            if let Some(answer) = self.timer_answer(text, Local::now()) {
+                return Some((answer, Language::English));
             }
             if let Some((ask, language)) = timers::parse(text, now.with_timezone(&here)) {
                 let said = daily_core::runtime::system_app()

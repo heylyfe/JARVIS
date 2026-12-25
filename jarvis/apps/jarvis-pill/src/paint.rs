@@ -122,7 +122,7 @@ pub fn pill_notice_text(frame: &PillFrame, scale: f32, colors: &Colors) -> Optio
     let notice = frame
         .notice
         .as_deref()
-        .filter(|_| frame.state == PillState::Done)?;
+        .filter(|_| matches!(frame.state, PillState::Done | PillState::Timer))?;
     let total = canvas_size(scale).0 as f32;
     let left = total / 2.0
         + (content_left(frame) + frame.guest.map_or(0.0, |_| GUEST_WIDTH) - frame.shape.width / 2.0)
@@ -286,7 +286,7 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
                 c.fill(colors.mark, a, |x, y| capsule(x, y, x0 + w, cy, end, cy, w));
             }
         }
-        PillState::Done => {
+        PillState::Done | PillState::Timer => {
             if frame.notice.is_none() {
                 let w = u(1.4);
                 let (p0, p1, p2) = (

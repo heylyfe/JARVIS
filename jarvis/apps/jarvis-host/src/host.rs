@@ -5,7 +5,7 @@ use crate::resource::ActivityPoll;
 use crate::watch::HostWatch;
 use jarvis_pill::{apply_voice_event, PillConfig, PillFrame, PillInput, PillModel, PillState};
 use lyfe_voice::asr::AsrProvider;
-use lyfe_voice::contract::{Language, VoiceEvent, VoiceInputEvent};
+use lyfe_voice::contract::{AudioOutputEvent, Language, VoiceEvent, VoiceInputEvent};
 use lyfe_voice::error::VoiceResult;
 use lyfe_voice::io::{AudioDeviceInfo, AudioInput, AudioOutput};
 use lyfe_voice::metrics::MetricsSnapshot;
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub enum HostControl {
     TogglePushToTalk,
@@ -321,6 +321,8 @@ where
     let mut desktop_active = false;
     let mut desktop_failed = false;
     let mut last_desktop_poll = None;
+    let mut pending_notice: Option<String> = None;
+    let mut last_countdown: Option<String> = None;
     loop {
         hotkey.pump()?;
         let now = Instant::now();
@@ -346,6 +348,26 @@ where
         let screen_free =
             presence_state == SystemPresence::Available && activity_state != PolicyState::Gaming;
         core.rest_model(activity_state != PolicyState::Normal);
+        let now_ms = current_time_ms();
+        let timer_alert_quiet = watch
+            .as_ref()
+            .is_some_and(|watch| watch.current_quiet());
+        for alert in core.poll_voice_timers(now_ms) {
+            let mut spoke = false;
+            if !timer_alert_quiet {
+                match pipeline.speak_notice(&alert.speech, Language::English) {
+                    Ok(()) => spoke = true,
+                    Err(error) => {
+                        eprintln!("jarvis-host: could not speak timer alert: {error}");
+                    }
+                }
+            }
+            if spoke {
+                pending_notice = Some(alert.pill);
+            } else {
+                let _ = model.apply(PillInput::Notice { text: alert.pill }, now);
+            }
+        }
         if let Err(error) = core.set_screen_free(screen_free) {
             eprintln!("jarvis-host: could not stop Echo for a full-screen app: {error}");
         }
@@ -405,7 +427,7 @@ where
             }
         }
         for event in events.try_iter() {
-            forward_host_event(
+            let playback_finished = forward_host_event(
                 core,
                 model,
                 &event,
@@ -413,6 +435,25 @@ where
                 &mut desktop_key,
                 &mut desktop_active,
             );
+            if playback_finished {
+                if let Some(text) = pending_notice.take() {
+                    if matches!(model.state(), PillState::Done | PillState::Hidden) {
+                        let _ = model.apply(PillInput::Notice { text }, now);
+                    } else {
+                        pending_notice = Some(text);
+                    }
+                }
+            }
+        }
+        let countdown = core.timer_countdown(now_ms);
+        if countdown != last_countdown {
+            let _ = model.apply(
+                PillInput::Countdown {
+                    text: countdown.clone(),
+                },
+                now,
+            );
+            last_countdown = countdown;
         }
         if let Some(watch) = watch.as_mut() {
             let update = watch.poll(now);
@@ -430,14 +471,26 @@ where
             .unwrap_or(Duration::from_millis(100))
             .clamp(Duration::from_millis(16), Duration::from_millis(100));
         match events.recv_timeout(wait) {
-            Ok(event) => forward_host_event(
-                core,
-                model,
-                &event,
-                Instant::now(),
-                &mut desktop_key,
-                &mut desktop_active,
-            ),
+            Ok(event) => {
+                let now = Instant::now();
+                let playback_finished = forward_host_event(
+                    core,
+                    model,
+                    &event,
+                    now,
+                    &mut desktop_key,
+                    &mut desktop_active,
+                );
+                if playback_finished {
+                    if let Some(text) = pending_notice.take() {
+                        if matches!(model.state(), PillState::Done | PillState::Hidden) {
+                            let _ = model.apply(PillInput::Notice { text }, now);
+                        } else {
+                            pending_notice = Some(text);
+                        }
+                    }
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -494,7 +547,11 @@ fn forward_host_event(
     now: Instant,
     desktop_key: &mut Option<DesktopKey>,
     desktop_active: &mut bool,
-) {
+) -> bool {
+    let playback_finished = matches!(
+        event,
+        VoiceEvent::Output(AudioOutputEvent::PlaybackFinished { .. })
+    );
     let wake = matches!(
         event,
         VoiceEvent::Input(VoiceInputEvent::PushToTalk { pressed: true, .. })
@@ -520,7 +577,7 @@ fn forward_host_event(
                     },
                     now,
                 );
-                return;
+                return false;
             }
         }
     }
@@ -531,6 +588,14 @@ fn forward_host_event(
         // Only its first sentences were said.
         let _ = model.apply(PillInput::Heard, now);
     }
+    playback_finished
+}
+
+fn current_time_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 fn forward_event(model: &mut PillModel, event: &VoiceEvent, now: Instant) {
