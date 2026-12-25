@@ -2,7 +2,7 @@ use crate::audio::{AudioData, CancellationToken};
 use crate::error::{VoiceError, VoiceResult};
 use crate::io::{AudioDeviceInfo, AudioInput, AudioOutput};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Data, Device, Host, SampleFormat, Stream, StreamConfig};
+use cpal::{Data, Device, Host, Sample, SampleFormat, Stream, StreamConfig, I24, U24};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -20,10 +20,55 @@ enum CaptureMessage {
     Error(String),
 }
 
+/// Full silent output callbacks kept after the last sample, so dropping the
+/// stream does not cut the last words still sitting in the device buffer.
+const TRAILING_SILENT_CALLBACKS: u8 = 2;
+
 struct PlaybackState {
     samples: Vec<f32>,
     position: usize,
     finished: bool,
+    trailing: u8,
+}
+
+impl PlaybackState {
+    fn new(samples: Vec<f32>) -> Self {
+        Self {
+            samples,
+            position: 0,
+            finished: false,
+            trailing: TRAILING_SILENT_CALLBACKS,
+        }
+    }
+}
+
+/// Fills one interleaved output buffer from the mono samples. After the last
+/// sample has been written, later callbacks count down the silent tail before
+/// reporting finished.
+fn fill_playback(state: &mut PlaybackState, channels: usize, frames: usize) -> Vec<f32> {
+    let channels = channels.max(1);
+    let mut interleaved = vec![0.0; frames * channels];
+    let had_samples = state.position < state.samples.len();
+    for frame in 0..frames {
+        let sample = state
+            .samples
+            .get(state.position)
+            .copied()
+            .unwrap_or(0.0);
+        if state.position < state.samples.len() {
+            state.position += 1;
+        }
+        for channel in 0..channels {
+            interleaved[frame * channels + channel] = sample;
+        }
+    }
+    if state.position >= state.samples.len() && !state.finished && !had_samples {
+        state.trailing = state.trailing.saturating_sub(1);
+        if state.trailing == 0 {
+            state.finished = true;
+        }
+    }
+    interleaved
 }
 
 impl AudioInput for CpalAudioInput {
@@ -83,9 +128,18 @@ impl AudioInput for CpalAudioInput {
                 break Err(VoiceError::Cancelled);
             }
             if stream_cancel.is_cancelled() {
-                break Err(VoiceError::AudioInput(
-                    "capture stream stopped".to_string(),
-                ));
+                // The callback queues its message before cancelling; prefer
+                // the real device error over the generic stopped text.
+                match receiver.try_recv() {
+                    Ok(CaptureMessage::Error(message)) => {
+                        break Err(VoiceError::AudioInput(message));
+                    }
+                    _ => {
+                        break Err(VoiceError::AudioInput(
+                            "capture stream stopped".to_string(),
+                        ));
+                    }
+                }
             }
             if dropped.swap(0, Ordering::AcqRel) > 0 {
                 break Err(VoiceError::AudioInput(
@@ -162,11 +216,7 @@ impl AudioOutput for CpalAudioOutput {
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.config();
         let converted = audio.resampled(config.sample_rate)?;
-        let state = Arc::new(Mutex::new(PlaybackState {
-            samples: converted.to_mono(),
-            position: 0,
-            finished: false,
-        }));
+        let state = Arc::new(Mutex::new(PlaybackState::new(converted.to_mono())));
         let stream_cancel = CancellationToken::new();
         let (error_sender, error_receiver) = mpsc::channel();
         let stream = build_output_stream(
@@ -337,29 +387,12 @@ fn build_output_stream(
             stream_config,
             sample_format,
             move |data, _| {
-                let channels = stream_config.channels as usize;
-                let mut interleaved = vec![0.0; data.len()];
-                match state.try_lock() {
-                    Ok(mut state) => {
-                        for frame in 0..data.len() / channels {
-                            let sample = state
-                                .samples
-                                .get(state.position)
-                                .copied()
-                                .unwrap_or(0.0);
-                            if state.position < state.samples.len() {
-                                state.position += 1;
-                            }
-                            for channel in 0..channels {
-                                interleaved[frame * channels + channel] = sample;
-                            }
-                        }
-                        if state.position >= state.samples.len() {
-                            state.finished = true;
-                        }
-                    }
-                    Err(_) => {}
-                }
+                let channels = (stream_config.channels as usize).max(1);
+                let frames = data.len() / channels;
+                let interleaved = match state.try_lock() {
+                    Ok(mut state) => fill_playback(&mut state, channels, frames),
+                    Err(_) => vec![0.0; frames * channels],
+                };
                 if let Err(error) = fill_data(data, &interleaved) {
                     let _ = data_error_sender.send(error.to_string());
                     data_cancel.cancel();
@@ -378,10 +411,14 @@ fn ensure_input_format(format: SampleFormat) -> VoiceResult<()> {
     match format {
         SampleFormat::I8
         | SampleFormat::I16
+        | SampleFormat::I24
         | SampleFormat::I32
+        | SampleFormat::I64
         | SampleFormat::U8
         | SampleFormat::U16
+        | SampleFormat::U24
         | SampleFormat::U32
+        | SampleFormat::U64
         | SampleFormat::F32
         | SampleFormat::F64 => Ok(()),
         other => Err(VoiceError::AudioInput(format!(
@@ -394,10 +431,14 @@ fn ensure_output_format(format: SampleFormat) -> VoiceResult<()> {
     match format {
         SampleFormat::I8
         | SampleFormat::I16
+        | SampleFormat::I24
         | SampleFormat::I32
+        | SampleFormat::I64
         | SampleFormat::U8
         | SampleFormat::U16
+        | SampleFormat::U24
         | SampleFormat::U32
+        | SampleFormat::U64
         | SampleFormat::F32
         | SampleFormat::F64 => Ok(()),
         other => Err(VoiceError::AudioOutput(format!(
@@ -428,10 +469,24 @@ fn data_to_f32(data: &Data) -> VoiceResult<Vec<f32>> {
     let samples = match data.sample_format() {
         SampleFormat::I8 => signed!(i8, 128.0),
         SampleFormat::I16 => signed!(i16, 32_768.0),
+        SampleFormat::I24 => data
+            .as_slice::<I24>()
+            .expect("sample format checked")
+            .iter()
+            .map(|sample| sample.to_sample::<f32>())
+            .collect(),
         SampleFormat::I32 => signed!(i32, 2_147_483_648.0),
+        SampleFormat::I64 => signed!(i64, 9_223_372_036_854_775_808.0),
         SampleFormat::U8 => unsigned!(u8, 128.0),
         SampleFormat::U16 => unsigned!(u16, 32_768.0),
+        SampleFormat::U24 => data
+            .as_slice::<U24>()
+            .expect("sample format checked")
+            .iter()
+            .map(|sample| sample.to_sample::<f32>())
+            .collect(),
         SampleFormat::U32 => unsigned!(u32, 2_147_483_648.0),
+        SampleFormat::U64 => unsigned!(u64, 9_223_372_036_854_775_808.0),
         SampleFormat::F32 => data
             .as_slice::<f32>()
             .expect("sample format checked")
@@ -479,10 +534,28 @@ fn fill_data(data: &mut Data, samples: &[f32]) -> VoiceResult<()> {
     match data.sample_format() {
         SampleFormat::I8 => signed!(i8, 127.0),
         SampleFormat::I16 => signed!(i16, 32_767.0),
+        SampleFormat::I24 => data
+            .as_slice_mut::<I24>()
+            .expect("sample format checked")
+            .iter_mut()
+            .zip(samples)
+            .for_each(|(output, sample)| {
+                *output = sample.clamp(-1.0, 1.0).to_sample::<I24>();
+            }),
         SampleFormat::I32 => signed!(i32, 2_147_483_647.0),
+        SampleFormat::I64 => signed!(i64, 9_223_372_036_854_775_807.0),
         SampleFormat::U8 => unsigned!(u8, 127.5),
         SampleFormat::U16 => unsigned!(u16, 32_767.5),
+        SampleFormat::U24 => data
+            .as_slice_mut::<U24>()
+            .expect("sample format checked")
+            .iter_mut()
+            .zip(samples)
+            .for_each(|(output, sample)| {
+                *output = sample.clamp(-1.0, 1.0).to_sample::<U24>();
+            }),
         SampleFormat::U32 => unsigned!(u32, 2_147_483_647.5),
+        SampleFormat::U64 => unsigned!(u64, 9_223_372_036_854_775_807.5),
         SampleFormat::F32 => data
             .as_slice_mut::<f32>()
             .expect("sample format checked")
@@ -502,4 +575,93 @@ fn fill_data(data: &mut Data, samples: &[f32]) -> VoiceResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data_from<T>(samples: &[T], format: SampleFormat) -> Data {
+        unsafe { Data::from_parts(samples.as_ptr() as *mut (), samples.len(), format) }
+    }
+
+    fn data_from_mut<T>(samples: &mut [T], format: SampleFormat) -> Data {
+        unsafe { Data::from_parts(samples.as_mut_ptr() as *mut (), samples.len(), format) }
+    }
+
+    #[test]
+    fn playback_waits_for_a_silent_tail_before_finishing() {
+        let mut state = PlaybackState::new(vec![0.25, -0.25]);
+        assert_eq!(fill_playback(&mut state, 1, 2), vec![0.25, -0.25]);
+        assert!(!state.finished);
+        assert_eq!(fill_playback(&mut state, 1, 2), vec![0.0, 0.0]);
+        assert!(!state.finished, "one silent buffer is not enough");
+        assert_eq!(fill_playback(&mut state, 1, 2), vec![0.0, 0.0]);
+        assert!(state.finished);
+    }
+
+    #[test]
+    fn playback_spreads_mono_samples_over_every_channel() {
+        let mut state = PlaybackState::new(vec![0.5, -0.5]);
+        assert_eq!(
+            fill_playback(&mut state, 2, 2),
+            vec![0.5, 0.5, -0.5, -0.5]
+        );
+        assert!(!state.finished);
+    }
+
+    #[test]
+    fn wide_and_24_bit_wasapi_formats_convert_both_ways() {
+        for format in [
+            SampleFormat::I24,
+            SampleFormat::I64,
+            SampleFormat::U24,
+            SampleFormat::U64,
+        ] {
+            assert!(ensure_input_format(format).is_ok());
+            assert!(ensure_output_format(format).is_ok());
+        }
+        assert!(ensure_input_format(SampleFormat::DsdU8).is_err());
+
+        let i24 = [I24::from_sample(-0.5f32), I24::from_sample(0.5f32)];
+        let data = data_from(&i24, SampleFormat::I24);
+        let samples = data_to_f32(&data).unwrap();
+        assert!(
+            (samples[0] + 0.5).abs() < 0.01 && (samples[1] - 0.5).abs() < 0.01,
+            "{samples:?}"
+        );
+        let mut out = [I24::from_sample(0.0f32); 2];
+        let mut data = data_from_mut(&mut out, SampleFormat::I24);
+        fill_data(&mut data, &[-0.5, 0.5]).unwrap();
+        let back: Vec<f32> = out.iter().map(|sample| sample.to_sample::<f32>()).collect();
+        assert!(
+            (back[0] + 0.5).abs() < 0.01 && (back[1] - 0.5).abs() < 0.01,
+            "{back:?}"
+        );
+
+        let u24 = [U24::from_sample(0.25f32), U24::from_sample(0.75f32)];
+        let data = data_from(&u24, SampleFormat::U24);
+        let samples = data_to_f32(&data).unwrap();
+        assert!(
+            (samples[0] - 0.25).abs() < 0.01 && (samples[1] - 0.75).abs() < 0.01,
+            "{samples:?}"
+        );
+        let mut out = [U24::from_sample(0.0f32); 2];
+        let mut data = data_from_mut(&mut out, SampleFormat::U24);
+        fill_data(&mut data, &[0.25, 0.75]).unwrap();
+        let back: Vec<f32> = out.iter().map(|sample| sample.to_sample::<f32>()).collect();
+        assert!(
+            (back[0] - 0.25).abs() < 0.01 && (back[1] - 0.75).abs() < 0.01,
+            "{back:?}"
+        );
+
+        let mut wide = [0i64; 2];
+        let mut data = data_from_mut(&mut wide, SampleFormat::I64);
+        fill_data(&mut data, &[-0.5, 0.5]).unwrap();
+        let samples = data_to_f32(&data).unwrap();
+        assert!(
+            (samples[0] + 0.5).abs() < 0.01 && (samples[1] - 0.5).abs() < 0.01,
+            "{samples:?}"
+        );
+    }
 }
