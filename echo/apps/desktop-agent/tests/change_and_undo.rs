@@ -781,3 +781,28 @@ fn a_button_is_circled_or_explained_and_never_clicked() {
     let refused = voice.run_task("circle the send button").unwrap_err();
     assert!(refused.to_string().contains("whole screen"), "{refused}");
 }
+
+#[test]
+fn undo_job_takes_back_only_the_last_action_or_says_it_cannot() {
+    let mut pc = Pc::scripted(Mode::Drive, &["type \"hello\"\ndone \"ok\""]);
+    pc.say("type hello");
+    pc.pump(|pc| pc.ended() == 1);
+    let z = pc.posted().matches("\"z\"").count();
+    let reply = pc
+        .agent
+        .call(json!({"op": "undo_job", "id": 1}))
+        .expect("undo job should be accepted");
+    assert_eq!(reply["undo"], "sent", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("typed text"), "{reply}");
+    pc.pump(|pc| pc.ended() == 2);
+    assert!(pc.posted().matches("\"z\"").count() > z, "{}", pc.posted());
+    // The one action was taken back once. There is no earlier action left.
+    let error = pc.agent.call(json!({"op": "undo_job", "id": 1})).unwrap_err();
+    assert!(error.contains("cannot undo this one"), "{error}");
+
+    let mut pc = Pc::scripted(Mode::Drive, &["click 10 20\ndone \"ok\""]);
+    pc.say("click the button");
+    pc.pump(|pc| pc.ended() == 1);
+    let error = pc.agent.call(json!({"op": "undo_job", "id": 1})).unwrap_err();
+    assert!(error.contains("cannot undo this one"), "{error}");
+}

@@ -55,6 +55,8 @@ pub struct HostCoreAdapter {
     desktop: Option<DesktopContext>,
     /// Voice timers saved beside Jarvis's settings file, when configured.
     timers: Mutex<Option<VoiceTimers>>,
+    /// Long Echo job cards saved beside Jarvis's settings file, when configured.
+    echo_jobs_path: Mutex<Option<PathBuf>>,
     /// Reads the Monitor snapshot and controls the managed engine through the
     /// local settings server.
     monitor: Arc<dyn MonitorSource>,
@@ -173,6 +175,7 @@ impl HostCoreAdapter {
             notes,
             desktop: None,
             timers: Mutex::new(None),
+            echo_jobs_path: Mutex::new(None),
             monitor: Arc::new(SettingsMonitor),
             game_mode: AtomicBool::new(false),
             pill_notice: Mutex::new(None),
@@ -339,6 +342,36 @@ impl HostCoreAdapter {
         };
         if let Ok(mut timers) = self.timers.lock() {
             *timers = Some(store);
+        }
+        if let Ok(mut echo_jobs) = self.echo_jobs_path.lock() {
+            *echo_jobs = Some(paths.echo_jobs.clone());
+        }
+    }
+
+    /// Saves a long Echo job's card in the capped local log in the settings
+    /// folder, when a path was configured.
+    pub fn record_echo_job(&self, task: &DesktopTask, at_ms: u64) {
+        let Some(card) = task.job_card.as_ref() else {
+            return;
+        };
+        let Ok(path) = self.echo_jobs_path.lock().map(|path| path.clone()) else {
+            return;
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let job = jarvis_settings::echo_jobs::EchoJob {
+            id: 0,
+            task_id: task.id,
+            title: task.title.clone(),
+            at_ms,
+            actions: card.actions.clone(),
+            undo: card.undo.clone(),
+            undo_note: card.undo_note.clone(),
+            undone: false,
+        };
+        if let Err(error) = jarvis_settings::echo_jobs::record(&path, job) {
+            eprintln!("jarvis-host: could not save Echo job card: {error}");
         }
     }
 

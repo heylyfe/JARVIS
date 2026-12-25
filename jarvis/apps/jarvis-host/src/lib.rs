@@ -26,7 +26,7 @@ mod weather;
 pub use apps::{VoiceApp, VoiceAppDefinition, VoiceAppRoot, VoiceAppTable, VOICE_APP_DEFINITIONS};
 pub use config::{load_host_settings, HostSettings};
 pub use core_adapter::HostCoreAdapter;
-pub use desktop_agent::{DesktopAgentPort, DesktopTask};
+pub use desktop_agent::{DesktopAgentPort, DesktopJobCard, DesktopTask};
 pub use engine_updates::look_for_engine_updates;
 pub use host::{run_host, run_host_watched, FakeAudioInput, HostControl, HostRenderer, VoiceHost};
 #[cfg(windows)]

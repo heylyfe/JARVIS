@@ -57,6 +57,8 @@
   };
   const SETUP_ENGINES = ['llama.cpp', 'strata', 'magnitude'];
   let echoSaving = false;
+  let echoJobBusy = false;
+  let echoJobs = [];
 
   async function api(path, options) {
     const opts = options || {};
@@ -115,6 +117,12 @@
     refreshing = true;
     try {
       S = await api('/api/state');
+      try {
+        const jobs = await api('/api/echo/jobs');
+        echoJobs = Array.isArray(jobs.jobs) ? jobs.jobs : [];
+      } catch (_) {
+        /* the next poll retries */
+      }
       render();
       try {
         M = await api('/api/monitor');
@@ -133,6 +141,7 @@
     if (!S) return;
     renderMeta();
     renderEcho();
+    renderEchoJobs();
     setupOnState();
     renderBrain();
     renderEngines();
@@ -941,6 +950,49 @@
     const mainText = main ? (main.name + (ready ? '' : ' (model file not in the list yet)')) : 'none picked';
     const biggerText = bigger ? (bigger.name + (bigger.detected ? '' : ' (model file not in the list yet)')) : 'none';
     $('echo-uses').textContent = 'Main brain: ' + mainText + ' · bigger brain: ' + biggerText + ' · engine: llama.cpp at ' + S.echo.engine_url + '.';
+  }
+
+  function renderEchoJobs() {
+    const box = $('echo-jobs');
+    if (!box) return;
+    const jobs = Array.isArray(echoJobs) ? echoJobs.slice().reverse() : [];
+    let html;
+    if (!jobs.length) {
+      html = '<p class="hint">No long Echo jobs yet. Echo lists a job here after more than 30 seconds of actions.</p>';
+    } else {
+      html = jobs.map((job) => {
+        const lines = (job.actions || []).map((line) => '<li>' + esc(line) + '</li>').join('');
+        let undo;
+        if (job.undone) {
+          undo = '<p class="hint">Undone.</p>';
+        } else if (job.undo === 'available') {
+          undo = '<div class="btn-row"><button type="button" class="btn secondary" data-echo-undo="' + esc(job.id) + '">Undo last action</button></div>' +
+            '<p class="hint">' + esc(job.undo_note || '') + '</p>';
+        } else {
+          undo = '<p class="hint">' + esc(job.undo_note || 'cannot undo this one') + '</p>';
+        }
+        const pill = job.undone ? 'Undone' : (job.undo === 'available' ? 'Undo ready' : 'No undo');
+        return '<div class="echo-job">' +
+          '<div class="row-between"><strong>' + esc(job.title) + '</strong><span class="pill">' + pill + '</span></div>' +
+          '<ul class="echo-job-lines">' + lines + '</ul>' + undo +
+          '</div>';
+      }).join('');
+    }
+    if (changed('echo-jobs', html)) box.innerHTML = html;
+  }
+
+  async function undoEchoJob(id) {
+    if (echoJobBusy) return;
+    echoJobBusy = true;
+    try {
+      const result = await api('/api/echo/jobs/undo', { method: 'POST', body: { id: id } });
+      note(result.message || 'Undid the last action.');
+    } catch (error) {
+      note(error.message, 'error');
+    } finally {
+      echoJobBusy = false;
+    }
+    await refresh(true);
   }
 
   async function onEchoToggle() {
@@ -2048,6 +2100,12 @@
   /* ---------- Echo and setup controls ---------- */
 
   $('echo-enabled').addEventListener('change', onEchoToggle);
+  $('echo-jobs').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-echo-undo]');
+    if (!button) return;
+    button.disabled = true;
+    undoEchoJob(Number(button.dataset.echoUndo));
+  });
   $('startup-enabled').addEventListener('change', onStartupToggle);
   $('quiet-enabled').addEventListener('change', saveQuietHours);
   $('quiet-save').addEventListener('click', saveQuietHours);

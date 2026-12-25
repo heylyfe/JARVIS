@@ -54,6 +54,46 @@ enum Back {
     Stays(String),
 }
 
+/// What can be taken back for the last action that changed something.
+pub(crate) enum LastAction {
+    Undoable {
+        lines: Vec<String>,
+        message: String,
+        /// Where that action is in `done`.
+        position: usize,
+    },
+    Cannot {
+        why: String,
+    },
+    Nothing,
+}
+
+/// The last action that changed something, not counting pointer moves and waits.
+/// The undo of a typed text clears it, a tick box goes back, and a drag is taken
+/// back with Ctrl+Z (in Explorer that puts a moved file back).
+pub(crate) fn last_action(done: &[Command]) -> LastAction {
+    for (position, command) in done.iter().enumerate().rev() {
+        match back(command) {
+            Back::Nothing => {}
+            Back::Line(line) => {
+                let message = match command.verb.as_str() {
+                    "type" | "el_type" => "This clears the typed text.".to_string(),
+                    "el_press" => "This changes the setting back.".to_string(),
+                    "drag" => "This moves it back.".to_string(),
+                    _ => "This takes the last action back.".to_string(),
+                };
+                return LastAction::Undoable {
+                    lines: vec![line],
+                    message,
+                    position,
+                };
+            }
+            Back::Stays(why) => return LastAction::Cannot { why },
+        }
+    }
+    LastAction::Nothing
+}
+
 /// The lines that take `done` back, ending with `done "..."`. None when it
 /// changed nothing.
 pub(crate) fn lines(done: &[Command]) -> Option<String> {
@@ -253,5 +293,31 @@ mod tests {
         assert!(is_request("Undo that, please."));
         assert!(is_request("Annule ça"));
         assert!(!is_request("undo"));
+    }
+
+    #[test]
+    fn last_action_names_what_it_can_take_back_and_when_it_cannot() {
+        let parse = |line: &str| match parse_line(line, Some(1280), Some(720), 0, None, true) {
+            Some(Parsed::Command(command)) => command,
+            other => panic!("{line}: {other:?}"),
+        };
+        let done = vec![parse("click 5 5"), parse("type \"hello\"")];
+        match last_action(&done) {
+            LastAction::Undoable { lines, message, position } => {
+                assert_eq!(lines, vec!["press ctrl+z"]);
+                assert!(message.contains("typed text"), "{message}");
+                assert_eq!(position, 1);
+            }
+            _ => panic!("type should be undoable"),
+        }
+        // A pointer move after the typing changes nothing, so typing stays last.
+        let done = vec![parse("type \"hi\""), parse("move 10 10")];
+        assert!(matches!(last_action(&done), LastAction::Undoable { position: 0, .. }));
+        let done = vec![parse("press ctrl+t"), parse("click 5 5")];
+        match last_action(&done) {
+            LastAction::Cannot { why } => assert!(why.contains("click"), "{why}"),
+            _ => panic!("a plain click cannot be undone"),
+        }
+        assert!(matches!(last_action(&[parse("move 10 10")]), LastAction::Nothing));
     }
 }

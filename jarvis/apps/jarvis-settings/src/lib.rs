@@ -7,6 +7,8 @@ pub mod backend;
 pub mod browser;
 pub mod catalog;
 pub mod download;
+pub mod echo_control;
+pub mod echo_jobs;
 pub mod engine;
 pub mod hardware;
 pub mod monitor;

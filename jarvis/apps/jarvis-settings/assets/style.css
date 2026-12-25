@@ -448,3 +448,7 @@ input:focus-visible, select:focus-visible { outline: var(--focus-w) solid var(--
   .engine-actions { align-items: flex-start; flex-direction: row; flex-wrap: wrap; flex: 0 0 auto; }
   .setup-model-card { flex-wrap: wrap; }
 }
+
+.echo-job { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+.echo-job:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.echo-job-lines { margin: 6px 0 8px; padding-left: 18px; }

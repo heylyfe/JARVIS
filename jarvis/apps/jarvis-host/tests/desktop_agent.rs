@@ -1,7 +1,7 @@
 use jarvis_core::{CancelToken, CoreError, Result as CoreResult};
 use jarvis_host::{
-    run_host, DesktopAgentPort, DesktopTask, FixedActivity, HostControl, HostCoreAdapter,
-    HostRenderer, MonitorSource, NoopHotkey, VoiceHost,
+    run_host, DesktopAgentPort, DesktopJobCard, DesktopTask, FixedActivity, HostControl,
+    HostCoreAdapter, HostRenderer, MonitorSource, NoopHotkey, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame, PillState};
 use lyfe_voice::asr::MockAsrProvider;
@@ -63,6 +63,7 @@ impl DesktopAgentPort for FakePort {
             state: "running".into(),
             outcome: None,
             notes: Vec::new(),
+            job_card: None,
         };
         let mut state = self.state.lock().unwrap();
         state.calls.push(format!("run:{task}"));
@@ -548,4 +549,41 @@ fn game_mode_reports_engine_errors_and_stays_on_when_start_fails() {
     assert!(off.contains("could not start the engine"), "{off}");
     assert!(off.contains("still on"), "{off}");
     assert!(core.game_mode(), "failed start leaves game mode on");
+}
+
+#[test]
+fn long_echo_job_cards_are_saved_in_the_settings_folder_and_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = jarvis_settings::settings::Paths::custom(
+        dir.path().join("Jarvis/settings.json"),
+        dir.path().join("Jarvis/models"),
+        None,
+    );
+    let port = Arc::new(FakePort::default());
+    let mut core = HostCoreAdapter::with_desktop_agent(port).unwrap();
+    core.use_jarvis_paths(&paths);
+    let task = DesktopTask {
+        id: 41,
+        title: "Filled a long form".into(),
+        state: "done".into(),
+        outcome: Some("completed".into()),
+        notes: Vec::new(),
+        job_card: Some(DesktopJobCard {
+            actions: vec!["Clicked \"Name\"".into(), "Typed \"Nate\"".into()],
+            undo: "available".into(),
+            undo_note: "This clears the typed text.".into(),
+        }),
+    };
+    for n in 0..12u64 {
+        core.record_echo_job(&task, 1_000_000 + n);
+    }
+    let jobs = jarvis_settings::echo_jobs::load(&paths.echo_jobs);
+    assert_eq!(jobs.len(), jarvis_settings::echo_jobs::MAX_JOBS);
+    let last = jobs.last().unwrap();
+    assert_eq!(last.title, "Filled a long form");
+    assert_eq!(last.actions, vec!["Clicked \"Name\"", "Typed \"Nate\""]);
+    assert_eq!(last.undo, "available");
+    assert_eq!(last.undo_note, "This clears the typed text.");
+    assert!(!last.undone);
+    assert!(jobs[0].id < last.id);
 }

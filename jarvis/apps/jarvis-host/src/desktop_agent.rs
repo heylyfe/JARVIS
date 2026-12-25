@@ -7,12 +7,53 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopJobCard {
+    pub actions: Vec<String>,
+    /// "available" or "cannot".
+    pub undo: String,
+    pub undo_note: String,
+}
+
+impl DesktopJobCard {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let actions = value
+            .get("actions")?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let undo = value.get("undo")?.as_str()?.to_string();
+        let undo_note = value
+            .get("undo_note")
+            .and_then(Value::as_str)
+            .unwrap_or("cannot undo this one.")
+            .to_string();
+        Some(Self {
+            actions,
+            undo,
+            undo_note,
+        })
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "actions": self.actions,
+            "undo": self.undo,
+            "undo_note": self.undo_note,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopTask {
     pub id: u64,
     pub title: String,
     pub state: String,
     pub outcome: Option<String>,
     pub notes: Vec<String>,
+    /// Short card for a long job, when there is one.
+    pub job_card: Option<DesktopJobCard>,
 }
 
 impl DesktopTask {
@@ -55,6 +96,7 @@ impl DesktopTask {
             state: state.to_string(),
             outcome,
             notes,
+            job_card: value.get("job_card").and_then(DesktopJobCard::from_value),
         })
     }
 
@@ -101,6 +143,7 @@ impl DesktopTask {
             "state": self.state,
             "outcome": self.outcome,
             "notes": self.notes,
+            "job_card": self.job_card.as_ref().map(DesktopJobCard::to_value),
         })
     }
 }

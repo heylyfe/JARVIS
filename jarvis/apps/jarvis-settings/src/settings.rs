@@ -412,6 +412,8 @@ pub struct Paths {
     pub engine_log: PathBuf,
     /// Short notices the settings server writes for the wake pill host.
     pub pill_events: PathBuf,
+    /// Long Echo job cards, capped; kept in the same settings folder.
+    pub echo_jobs: PathBuf,
     pub legacy_lyfeos: Option<PathBuf>,
 }
 
@@ -444,6 +446,7 @@ impl Paths {
             api_key_file: config_dir.join("llama-api-key.txt"),
             engine_log: config_dir.join("engine.log"),
             pill_events: config_dir.join("pill-events.jsonl"),
+            echo_jobs: config_dir.join("echo-jobs.json"),
             legacy_lyfeos: PerUserConfigBackend::default_path().ok(),
         })
     }
@@ -461,6 +464,7 @@ impl Paths {
             api_key_file: dir.join("llama-api-key.txt"),
             engine_log: dir.join("engine.log"),
             pill_events: dir.join("pill-events.jsonl"),
+            echo_jobs: dir.join("echo-jobs.json"),
             legacy_lyfeos,
         }
     }

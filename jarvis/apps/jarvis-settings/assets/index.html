@@ -188,6 +188,11 @@
         </div>
         <p class="hint">Echo needs a picked main brain whose model file is in the models folder. The switch is saved as <code>echo.enabled</code> in Jarvis's settings file.</p>
       </div>
+      <div class="card">
+        <h3>Recent long Echo jobs</h3>
+        <p class="hint">After more than 30 seconds of actions, Echo writes a short card here: what it clicked and typed, with an undo for the last action when that can be taken back. The log is local, in <code>echo-jobs.json</code> beside the settings file, and capped. Echo only runs an undo in the app window it worked in; if another window is in front, it says <code>cannot undo this one</code> and changes nothing.</p>
+        <div id="echo-jobs"></div>
+      </div>
     </section>
 
     <!-- Pixel pet -->

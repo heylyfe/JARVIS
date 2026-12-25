@@ -87,6 +87,8 @@ enum Ask {
     Freeze,
     /// Go on again after a freeze.
     Resume,
+    /// Take back the last action of the job with this id.
+    UndoJob { id: u64 },
     /// They pressed a button on the card that shows a message.
     Send {
         card: u64,
@@ -243,6 +245,11 @@ impl SessionHandle {
     /// Lets Echo go on after a freeze.
     pub fn resume(&self) -> Result<Value, String> {
         self.ask("", crate::Mode::Guide, Ask::Resume)
+    }
+
+    /// Takes back the last action of a finished job.
+    pub fn undo_job(&self, id: u64) -> Result<Value, String> {
+        self.ask("", crate::Mode::Guide, Ask::UndoJob { id })
     }
 
     pub fn task_status(&self, id: u64) -> Option<Value> {
@@ -474,6 +481,7 @@ struct Early {
 
 /// A request that ended.
 struct Past {
+    id: u64,
     /// Empty when it cannot be changed: a macro, or from another program.
     text: String,
     done: Vec<Command>,
@@ -692,6 +700,8 @@ struct Task {
     waiting_frame: bool,
     planning_frame: Option<u32>,
     started: Instant,
+    /// When the whole job began; Continue does not reset it.
+    job_started: Instant,
     /// When to look at the screen even if it did not come to rest.
     look_by: Instant,
     /// The model said `wait`: look as soon as something changes.
@@ -1116,6 +1126,57 @@ impl<T: Transport> Session<T> {
         })
     }
 
+    /// Takes back only the last action of a finished job. Where that action
+    /// cannot be taken back, it says so and touches nothing.
+    fn undo_job(&mut self, id: u64) -> Result<Value, String> {
+        if self.frozen {
+            return Err("Echo is stopped: actions are frozen. Resume first.".into());
+        }
+        if self.task.is_some() {
+            return Err("cannot undo this one: Echo is still working on a task.".into());
+        }
+        let Some(index) = self.past.iter().rposition(|past| past.id == id) else {
+            return Err("cannot undo this one: the last action is no longer available.".into());
+        };
+        let now_window = self.frame.as_ref().and_then(|frame| frame.window.clone());
+        if let (Some(then), Some(now)) = (&self.past[index].window, &now_window) {
+            if window_id(then) != window_id(now) {
+                return Err(
+                    "cannot undo this one: another window is in front now. Go back to the app window first."
+                        .into(),
+                );
+            }
+        }
+        let (line, message, position) = match crate::undo::last_action(&self.past[index].done) {
+            crate::undo::LastAction::Undoable { lines, message, position } => {
+                (lines.join("\n"), message, position)
+            }
+            crate::undo::LastAction::Cannot { why } => {
+                return Err(format!("cannot undo this one: {why}."));
+            }
+            crate::undo::LastAction::Nothing => {
+                return Err("cannot undo this one: nothing changed.".into());
+            }
+        };
+        // One action can only be taken back once. Earlier ones stay for another
+        // "undo that" request.
+        if let Some(past) = self.past.get_mut(index) {
+            past.done.remove(position);
+            if past.done.is_empty() {
+                self.past.remove(index);
+            }
+        }
+        let fixed = format!("{line}\ndone {}", freefall_lines::commands::quote("Undone."));
+        self.begin_task_with(
+            "undo that",
+            Extra {
+                fixed: Some(fixed),
+                ..Extra::default()
+            },
+        )
+        .map(|_| json!({ "undo": "sent", "message": message }))
+    }
+
     fn begin_task(&mut self, text: &str) -> Result<Value, String> {
         self.begin_task_with(text, Extra::default())
     }
@@ -1214,6 +1275,7 @@ impl<T: Transport> Session<T> {
             waiting_frame: false,
             planning_frame: None,
             started: Instant::now(),
+            job_started: Instant::now(),
             look_by: Instant::now(),
             until_change: false,
             rested: false,
@@ -1703,6 +1765,12 @@ impl<T: Transport> Session<T> {
         } else if matches!(command.ask, Ask::Stop) {
             self.finish_task("stopped", Some("stopped from the control port".into()))
                 .map(|_| json!({ "stopped": true }))
+        } else if let Ask::UndoJob { id } = command.ask {
+            if self.frozen {
+                Err("Echo is stopped: actions are frozen. Resume first.".into())
+            } else {
+                self.undo_job(id)
+            }
         } else if self.frozen {
             Err("Echo is stopped: actions are frozen. Resume first.".into())
         } else if let Ask::Agent { name, lines } = command.ask {
@@ -2824,6 +2892,14 @@ impl<T: Transport> Session<T> {
                 },
             );
         }
+        // Long jobs leave a short card, with an undo for the last action.
+        if matches!(state, "done" | "stopped") {
+            if let Some(card) = crate::job_card::card(task.job_started.elapsed(), &task.done) {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("job_card".into(), card);
+                }
+            }
+        }
         // The program that asked may see what it did, after a yes to it.
         if task.agent.is_some() && state == "done" && !task.needs_input {
             let table = self.make_context(0, &[]).elements;
@@ -2886,6 +2962,7 @@ impl<T: Transport> Session<T> {
                 }
                 let own = task.agent.is_none() && crate::speed::macro_request(&task.text).is_none();
                 self.past.push(Past {
+                    id: task.id,
                     text: if own {
                         task.text.clone()
                     } else {

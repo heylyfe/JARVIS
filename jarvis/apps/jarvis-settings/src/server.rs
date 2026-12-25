@@ -44,6 +44,8 @@ pub struct AppState {
     watchdog_started: AtomicBool,
     /// Download jobs already announced on the pill, keyed by kind and id.
     notified_downloads: Mutex<std::collections::BTreeSet<String>>,
+    /// Where Echo's desktop agent control endpoint file lives.
+    pub echo_endpoint: Mutex<PathBuf>,
     /// Test-only hook: pauses llama.cpp start while the settings lock is held,
     /// so a test can prove a settings save cannot slip into the middle of it.
     #[cfg(test)]
@@ -111,6 +113,7 @@ impl AppState {
             settings_changed_handler: Mutex::new(None),
             watchdog_started: AtomicBool::new(false),
             notified_downloads: Mutex::new(std::collections::BTreeSet::new()),
+            echo_endpoint: Mutex::new(crate::echo_control::default_endpoint()),
             #[cfg(test)]
             start_pause: Mutex::new(None),
         }))
@@ -454,6 +457,8 @@ fn route(state: &AppState, method: &str, path: &str, body: &[u8]) -> ApiResponse
         ("POST", ["api", "setup", "complete"]) => setup_complete(state),
         ("POST", ["api", "setup", "cancel"]) => setup_cancel(state),
         ("POST", ["api", "echo", "settings"]) => set_echo(state, body),
+        ("GET", ["api", "echo", "jobs"]) => ok(json!({ "jobs": crate::echo_jobs::load(&state.paths.echo_jobs) })),
+        ("POST", ["api", "echo", "jobs", "undo"]) => echo_job_undo(state, body),
         ("POST", ["api", "pet", "settings"]) => pet_settings(state, body),
         ("POST", ["api", "engine", "watchdog"]) => set_watchdog(state, body),
         ("POST", ["api", "quiet-hours"]) => set_quiet_hours(state, body),
@@ -900,6 +905,61 @@ fn set_echo(state: &AppState, body: &[u8]) -> ApiResponse {
         "echo": echo,
         "message": message,
     }))
+}
+
+fn echo_job_undo(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let id = match body.get("id").and_then(Value::as_u64) {
+        Some(id) => id,
+        None => return fail(400, "id must be a number."),
+    };
+    let jobs = crate::echo_jobs::load(&state.paths.echo_jobs);
+    let Some(job) = jobs.iter().find(|job| job.id == id).cloned() else {
+        return fail(404, "No Echo job with that id.");
+    };
+    if job.undone {
+        return fail(400, "The last action in this job was already undone.");
+    }
+    if job.undo != "available" {
+        let message = if job.undo_note.starts_with("cannot undo this one") {
+            job.undo_note.clone()
+        } else {
+            format!("cannot undo this one: {}", job.undo_note)
+        };
+        return fail(400, message);
+    }
+    let endpoint = state
+        .echo_endpoint
+        .lock()
+        .map(|path| path.clone())
+        .unwrap_or_else(|_| crate::echo_control::default_endpoint());
+    match crate::echo_control::request_undo(&endpoint, job.task_id) {
+        Ok(value) => {
+            if let Err(error) = crate::echo_jobs::mark_undone(&state.paths.echo_jobs, id) {
+                eprintln!("jarvis-settings: could not mark Echo job undone: {error}");
+            }
+            let message = value
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Undid the last action.")
+                .to_string();
+            ok(json!({
+                "message": message,
+                "jobs": crate::echo_jobs::load(&state.paths.echo_jobs),
+            }))
+        }
+        Err(error) => {
+            let message = if error.starts_with("cannot undo this one") {
+                error
+            } else {
+                format!("cannot undo this one: {error}")
+            };
+            fail(400, message)
+        }
+    }
 }
 
 fn set_models_dir(state: &AppState, body: &[u8]) -> ApiResponse {
@@ -2961,6 +3021,7 @@ mod tests {
             "id=\"brain\"",
             "id=\"echo\"",
             "id=\"echo-enabled\"",
+            "id=\"echo-jobs\"",
             "id=\"setup-dialog\"",
             "id=\"engines\"",
             "id=\"models-folder\"",
@@ -3734,6 +3795,120 @@ os._exit(0)
         assert_eq!(value["echo"]["enabled"], false);
         let (status, error) = call(&server.base, "POST", "/api/echo/settings", Some(json!({"enabled": "yes"})));
         assert_eq!(status, 400, "{error}");
+    }
+
+    #[test]
+    fn echo_job_cards_list_and_undo_only_what_is_possible() {
+        let server = start_test_server(None);
+        let (status, value) = call(&server.base, "GET", "/api/echo/jobs", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["jobs"].as_array().unwrap().len(), 0);
+        let undoable = crate::echo_jobs::record(
+            &server.state.paths.echo_jobs,
+            crate::echo_jobs::EchoJob {
+                id: 0,
+                task_id: 41,
+                title: "Filled the form".into(),
+                at_ms: 1_000,
+                actions: vec!["Clicked \"Name\"".into(), "Typed \"Nate\"".into()],
+                undo: "available".into(),
+                undo_note: "This clears the typed text.".into(),
+                undone: false,
+            },
+        )
+        .unwrap();
+        let stays = crate::echo_jobs::record(
+            &server.state.paths.echo_jobs,
+            crate::echo_jobs::EchoJob {
+                id: 0,
+                task_id: 42,
+                title: "Opened Notepad".into(),
+                at_ms: 2_000,
+                actions: vec!["Opened \"Notepad\"".into()],
+                undo: "cannot".into(),
+                undo_note: "cannot undo this one: I opened Notepad.".into(),
+                undone: false,
+            },
+        )
+        .unwrap();
+        let (status, value) = call(&server.base, "GET", "/api/echo/jobs", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["jobs"].as_array().unwrap().len(), 2);
+        assert_eq!(value["jobs"][0]["title"], "Filled the form");
+
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/echo/jobs/undo",
+            Some(json!({"id": stays.id})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(
+            error["error"].as_str().unwrap().contains("cannot undo this one"),
+            "{error}"
+        );
+        let (status, _) = call(
+            &server.base,
+            "POST",
+            "/api/echo/jobs/undo",
+            Some(json!({"id": 9999})),
+        );
+        assert_eq!(status, 404);
+
+        // No agent is running at this endpoint yet.
+        *server.state.echo_endpoint.lock().unwrap() = server._dir.path().join("missing.json");
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/echo/jobs/undo",
+            Some(json!({"id": undoable.id})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().starts_with("cannot undo this one"), "{error}");
+
+        // A fake desktop agent endpoint answers the control request.
+        let endpoint = server._dir.path().join("control.json");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            &endpoint,
+            serde_json::json!({"port": port, "token": "fake-token"}).to_string(),
+        )
+        .unwrap();
+        *server.state.echo_endpoint.lock().unwrap() = endpoint;
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["op"], "undo_job");
+            assert_eq!(request["id"], 41);
+            assert_eq!(request["token"], "fake-token");
+            std::io::Write::write_all(
+                &mut stream,
+                b"{\"value\":{\"undo\":\"sent\",\"message\":\"This clears the typed text.\"}}\n",
+            )
+            .unwrap();
+        });
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/echo/jobs/undo",
+            Some(json!({"id": undoable.id})),
+        );
+        worker.join().unwrap();
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["message"], "This clears the typed text.");
+        let (_, jobs) = call(&server.base, "GET", "/api/echo/jobs", None);
+        assert_eq!(jobs["jobs"][0]["undone"], true);
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/echo/jobs/undo",
+            Some(json!({"id": undoable.id})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("already undone"), "{error}");
     }
 
     #[cfg(unix)]

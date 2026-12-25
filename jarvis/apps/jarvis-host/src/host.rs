@@ -380,6 +380,13 @@ where
                 Ok(task) => {
                     desktop_failed = false;
                     if let Some(task) = task {
+                        let key = desktop_key_for(&task);
+                        if desktop_key.as_ref() != Some(&key)
+                            && !task.is_open()
+                            && task.job_card.is_some()
+                        {
+                            core.record_echo_job(&task, u64::try_from(current_time_ms()).unwrap_or(0));
+                        }
                         update_desktop_pill(
                             model,
                             &task,

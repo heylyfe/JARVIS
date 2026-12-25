@@ -13,6 +13,7 @@ pub mod engine;
 mod guide;
 pub mod indicator;
 pub mod instant;
+pub mod job_card;
 pub mod mcp;
 mod outgoing;
 mod phrases;
@@ -603,6 +604,17 @@ impl Brain {
                     .clone()
                     .ok_or_else(|| "Echo is not running".to_string())?;
                 session.resume()
+            }
+            "undo_job" => {
+                let id = req
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or("undo_job needs id")?;
+                let session = self
+                    .session
+                    .clone()
+                    .ok_or_else(|| "Echo is not running".to_string())?;
+                session.undo_job(id)
             }
             "stop" => {
                 if let Some(session) = self.session.clone() {
