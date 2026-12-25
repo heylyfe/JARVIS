@@ -43,7 +43,7 @@ What you can try:
     twice is safe. With no Echo session it says there is nothing to freeze.
   - Echo pauses while game mode is on (game mode on / game mode off by voice).
   - Long Echo jobs (over 30 seconds of actions) write a short card in
-    Settings -> Echo jobs. Undo last action takes back only the last action,
+    Settings -> Echo -> Recent long Echo jobs. Undo last action takes back only the last action,
     and refuses with "cannot undo this one" when another window is in front.
   - First use of Drive asks for confirmation; Guide only points and tells you.
 

@@ -21,9 +21,12 @@ Files in this zip:
                               by jarvis-settings.exe. Has Open settings, Start
                               engine, Stop engine, Unload model and Quit.
   jarvis-host.exe             JARVIS voice host: wake pill, timers, GPU
-                              answer, game mode and Echo control. Run with
-                              --enabled to start voice; jarvis-host --help
-                              lists options. jarvis-host mic-test checks audio.
+                              answer, game mode and Echo control. Start voice
+                              with "jarvis-host.exe run --enabled" plus the
+                              TinyASR/eSpeak worker and model paths (see
+                              --help). This zip does not include those workers
+                              or models. mic-test runs a scripted fake-audio
+                              check, not a real microphone.
   jarvis-pill-demo.exe        Wake status pill demo and overlay (on Windows).
   desktop-agent.exe           Echo desktop agent (the shared brain/engine from
                               Jarvis settings; Echo is off by default).
@@ -87,10 +90,12 @@ Real voice phrases to try with jarvis-host:
 
     Stops Echo mouse and keyboard actions at once. It says it does not close
     apps or undo clicks already done. Pressing it twice is safe; with no Echo
-    session it says there is nothing to freeze.
-  Echo job card and undo (Settings -> Echo jobs):
+    session it says there is nothing to freeze. On Windows the panic key is
+    registered by jarvis-host (run it with the worker paths above), and a
+    key conflict is reported instead of hidden.
+  Echo job card and undo (Settings -> Echo -> Recent long Echo jobs):
     Long Echo jobs (over 30 seconds of actions) leave a short card in
-    Settings -> Echo jobs and in %APPDATA%\Jarvis\echo-jobs.json (capped at
+    Settings -> Echo -> Recent long Echo jobs and in %APPDATA%\Jarvis\echo-jobs.json (capped at
     10 jobs and 24 KiB). "Undo last action" takes back only the last action;
     if another window is in front, Echo says "cannot undo this one" and
     changes nothing.

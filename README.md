@@ -38,9 +38,14 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 `install.ps1` copies the programs to `%LOCALAPPDATA%\Jarvis` and adds **Jarvis
 Settings** to the Start menu. In Settings, the first-run setup asks for an
 engine, a model and a quant, downloads what is missing and starts the engine.
-Start the voice host with `jarvis-host.exe --enabled` (or open a console and
-see `jarvis-host --help`); select **Start engine** in Settings or the tray, and
-turn on **Settings → Echo** before running:
+Start the voice host with `jarvis-host.exe run --enabled` plus the
+`--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad` and `--espeak-worker`
+paths (`jarvis-host --help` lists all options). The Windows release zip does
+not include the TinyASR/eSpeak workers or model files; build them from
+`jarvis\services\voice-tinyasr` and `jarvis\services\voice-espeak` and see
+[docs/TESTING-WINDOWS.md](docs/TESTING-WINDOWS.md) for the exact command and
+model link. Select **Start engine** in Settings or the tray, and turn on
+**Settings → Echo** before running:
 
 ```powershell
 & "$env:LOCALAPPDATA\Jarvis\desktop-agent.exe" serve
@@ -125,7 +130,8 @@ voice host; type them in the Linux console host):
 - **Any question** goes to the local model, for example "what is 2 plus 2".
 - **Echo:** turn Echo on in Settings → Echo, pick a main brain and download
   its model, then start `desktop-agent serve`. Long Echo jobs leave a card in
-  **Settings → Echo jobs**; "Undo last action" takes back only the last action.
+  **Settings → Echo → Recent long Echo jobs**; "Undo last action" takes back
+  only the last action.
 
 ## Keys
 
@@ -179,8 +185,11 @@ reported when the OS or driver gives it:
 
 - **Windows:** check **Windows Settings → Privacy & security → Microphone**
   allows desktop apps, and choose the right input device in Sound settings.
-  Run `jarvis-host.exe mic-test` to test audio. If the host cannot open the
-  microphone or its voice workers, it logs the reason to the console/log.
+  `jarvis-host.exe mic-test` runs a scripted fake-audio check, not your real
+  microphone. For live voice, run `jarvis-host.exe run --enabled` with the
+  TinyASR/eSpeak worker and model paths described above in **Install →
+  Windows**. If the host cannot open the microphone or its voice workers, it
+  prints the reason on the console (worker errors are inherited there).
 - **Linux:** the release host is console-only: it has no microphone, audio
   library or bundled voice workers. Type commands at the prompt instead. For
   microphone support, build `jarvis-host` with `--features native-audio` (needs

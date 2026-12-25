@@ -359,6 +359,7 @@ fn read_uevent_driver(path: &Path) -> Option<String> {
 /// the single `nvidia-smi` GPU query).
 /// Runs `nvidia-smi` without opening a console window on Windows.
 fn nvidia_smi() -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Command::new("nvidia-smi");
     #[cfg(windows)]
     {
