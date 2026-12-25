@@ -30,6 +30,10 @@ pub enum EchoEvent {
     Watching,
     /// The person took the mouse; a button offers to go on.
     Paused,
+    /// The panic stop froze every mouse and keyboard action.
+    Frozen,
+    /// The person resumed Echo after a panic stop.
+    Resumed,
     Done,
     Stopped,
     Disconnected,
@@ -41,10 +45,25 @@ pub enum EchoEvent {
 pub enum EchoButton {
     /// Continue, or Next.
     GoOn,
+    /// Stop every mouse and keyboard action now.
+    Freeze,
+    /// Let Echo go on after a freeze.
+    Resume,
     Send {
         card: u64,
         yes: bool,
     },
+}
+
+impl EchoButton {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GoOn => "Continue",
+            Self::Freeze => "Freeze",
+            Self::Resume => "Resume",
+            Self::Send { .. } => "Send",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +76,7 @@ pub enum EchoState {
     YourTurn,
     Watching,
     Paused,
+    Frozen,
     Done,
     Stopped,
 }
@@ -72,6 +92,7 @@ impl EchoState {
             Self::YourTurn => "Your turn",
             Self::Watching => "Echo · watching for it",
             Self::Paused => "Want me to continue?",
+            Self::Frozen => "Echo · stopped",
             Self::Done => "Echo · done",
             Self::Stopped => "Echo · stopped",
         }
@@ -83,16 +104,28 @@ impl EchoState {
                 Some("Esc Esc to stop")
             }
             Self::YourTurn => Some("Say stop to end"),
+            Self::Frozen => Some("Actions frozen — apps stay open; past clicks stay"),
             Self::Hidden | Self::Sending | Self::Paused | Self::Done | Self::Stopped => None,
         }
     }
 
     /// The words on the pill's button, when it has one.
     pub fn button(self) -> Option<&'static str> {
+        match self.button_action()? {
+            EchoButton::GoOn if self == Self::YourTurn => Some("Next"),
+            action => Some(action.label()),
+        }
+    }
+
+    /// What the pill's button does, when it has one.
+    pub fn button_action(self) -> Option<EchoButton> {
         match self {
-            Self::Paused => Some("Continue"),
-            Self::YourTurn => Some("Next"),
-            _ => None,
+            Self::Paused | Self::YourTurn => Some(EchoButton::GoOn),
+            Self::Frozen => Some(EchoButton::Resume),
+            Self::Pointing | Self::Acting | Self::WaitingForYou | Self::Watching | Self::Sending => {
+                Some(EchoButton::Freeze)
+            }
+            Self::Hidden | Self::Done | Self::Stopped => None,
         }
     }
 
@@ -204,6 +237,12 @@ impl EchoModel {
             EchoEvent::YourTurn => self.enter_active(EchoState::YourTurn, now),
             EchoEvent::Watching => self.enter_active(EchoState::Watching, now),
             EchoEvent::Paused => self.enter_active(EchoState::Paused, now),
+            EchoEvent::Frozen => self.enter_active(EchoState::Frozen, now),
+            EchoEvent::Resumed => {
+                if self.state == EchoState::Frozen {
+                    self.snap_hidden(now);
+                }
+            }
             EchoEvent::Done => self.enter_terminal(EchoState::Done, now),
             EchoEvent::Stopped => self.enter_terminal(EchoState::Stopped, now),
             EchoEvent::Disconnected => {

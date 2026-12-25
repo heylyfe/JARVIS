@@ -314,3 +314,37 @@ fn a_message_card_shows_with_the_pill_off_and_a_quick_click_does_not_count() {
     }
     harness.finish();
 }
+
+#[test]
+fn freeze_and_resume_pill_buttons_send_their_actions() {
+    let mut harness = Harness::start(EchoConfig::default());
+    harness
+        .events
+        .send(EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        })
+        .unwrap();
+    harness.events.send(EchoEvent::Acting).unwrap();
+    harness.wait_for(|log| {
+        log.iter().any(|entry| {
+            matches!(entry, RenderLog::Show(frame) if frame.state.button() == Some("Freeze"))
+        })
+    });
+    *harness.renderer.pressed.lock().unwrap() = Some(0);
+    assert_eq!(
+        harness.presses.recv_timeout(Duration::from_secs(2)),
+        Ok(EchoButton::Freeze)
+    );
+    harness.events.send(EchoEvent::Frozen).unwrap();
+    harness.wait_for(|log| {
+        log.iter().any(|entry| {
+            matches!(entry, RenderLog::Show(frame) if frame.state.button() == Some("Resume"))
+        })
+    });
+    *harness.renderer.pressed.lock().unwrap() = Some(0);
+    assert_eq!(
+        harness.presses.recv_timeout(Duration::from_secs(2)),
+        Ok(EchoButton::Resume)
+    );
+    harness.finish();
+}

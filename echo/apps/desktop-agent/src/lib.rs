@@ -590,6 +590,20 @@ impl Brain {
                     .map(|c| note(c, mode))
                     .collect::<Vec<_>>()))
             }
+            "freeze" => {
+                let session = self
+                    .session
+                    .clone()
+                    .ok_or_else(|| "Echo is not running".to_string())?;
+                session.freeze()
+            }
+            "resume" => {
+                let session = self
+                    .session
+                    .clone()
+                    .ok_or_else(|| "Echo is not running".to_string())?;
+                session.resume()
+            }
             "stop" => {
                 if let Some(session) = self.session.clone() {
                     let value = session.stop()?;

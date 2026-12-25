@@ -614,6 +614,23 @@ impl HostCoreAdapter {
         Ok(state.current.clone())
     }
 
+    /// Stops every mouse and keyboard action Echo is doing. True when Echo
+    /// was there to freeze.
+    pub fn freeze_echo(&self) -> VoiceResult<bool> {
+        let Some(context) = self.desktop.as_ref() else {
+            return Ok(false);
+        };
+        context.port.freeze().map_err(map_core_error)
+    }
+
+    /// Lets Echo go on after a freeze.
+    pub fn resume_echo(&self) -> VoiceResult<bool> {
+        let Some(context) = self.desktop.as_ref() else {
+            return Ok(false);
+        };
+        context.port.resume().map_err(map_core_error)
+    }
+
     /// The talk key went down while Echo works: it waits, because the person
     /// may only want to change something. Without voice control it stops.
     pub fn hold_desktop_task(&self) -> VoiceResult<Option<DesktopTask>> {

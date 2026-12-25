@@ -49,6 +49,8 @@ const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
+/// Why a task waits during the panic stop.
+const FROZEN_WHY: &str = "actions frozen";
 /// How long a plan waits for the person to let go of the talk key.
 const EARLY: Duration = Duration::from_secs(10);
 /// How long a task whose first step already ran waits for the rest.
@@ -81,6 +83,10 @@ enum Ask {
     Stop,
     /// The person pressed Continue after taking the mouse.
     GoOn,
+    /// Stop every mouse and keyboard action at once.
+    Freeze,
+    /// Go on again after a freeze.
+    Resume,
     /// They pressed a button on the card that shows a message.
     Send {
         card: u64,
@@ -181,6 +187,8 @@ impl SessionHandle {
     pub fn press(&self, button: EchoButton) {
         let ask = match button {
             EchoButton::GoOn => Ask::GoOn,
+            EchoButton::Freeze => Ask::Freeze,
+            EchoButton::Resume => Ask::Resume,
             EchoButton::Send { card, yes } => Ask::Send { card, yes },
         };
         let sender = self.inner.lock().ok().and_then(|hub| hub.sender.clone());
@@ -225,6 +233,16 @@ impl SessionHandle {
 
     pub fn stop(&self) -> Result<Value, String> {
         self.ask("", crate::Mode::Guide, Ask::Stop)
+    }
+
+    /// Freezes every mouse and keyboard action Echo is doing.
+    pub fn freeze(&self) -> Result<Value, String> {
+        self.ask("", crate::Mode::Guide, Ask::Freeze)
+    }
+
+    /// Lets Echo go on after a freeze.
+    pub fn resume(&self) -> Result<Value, String> {
+        self.ask("", crate::Mode::Guide, Ask::Resume)
     }
 
     pub fn task_status(&self, id: u64) -> Option<Value> {
@@ -432,6 +450,8 @@ pub struct Session<T: Transport> {
     front: Option<String>,
     /// The last requests, newest last, to change or undo them.
     past: Vec<Past>,
+    /// Every mouse and keyboard action is stopped until the person resumes.
+    frozen: bool,
     control: Option<ControlChannel>,
 }
 
@@ -871,6 +891,7 @@ impl<T: Transport> Session<T> {
             gate: LineGate::default(),
             front: None,
             past: Vec::new(),
+            frozen: false,
             control,
         }
     }
@@ -1100,6 +1121,9 @@ impl<T: Transport> Session<T> {
     }
 
     fn begin_task_with(&mut self, text: &str, extra: Extra) -> Result<Value, String> {
+        if self.frozen {
+            return Err("Echo is stopped: actions are frozen. Resume first.".into());
+        }
         let text = text.trim();
         if text.is_empty() || text.len() > 64 * 1024 {
             return Err("task text must be non-empty and at most 64 KiB".into());
@@ -1248,6 +1272,9 @@ impl<T: Transport> Session<T> {
 
     /// Starts the task once what it waits for shows on the screen.
     fn check_waits(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let context = self.make_context(1, &[]);
         let Some(waits) = self.task.as_mut().and_then(|task| task.waits.as_mut()) else {
             return Ok(());
@@ -1402,6 +1429,9 @@ impl<T: Transport> Session<T> {
 
     /// Starts planning before the task exists. Null when that is not possible.
     fn prepare(&mut self, text: &str) -> Result<Value, String> {
+        if self.frozen {
+            return Ok(Value::Null);
+        }
         let text = text.trim();
         if let Some(ahead) = self.task.as_mut().and_then(|task| task.ahead.as_mut()) {
             ahead.heard = Instant::now();
@@ -1461,6 +1491,9 @@ impl<T: Transport> Session<T> {
 
     /// Stops for as long as the person talks.
     fn hold(&mut self) -> Result<Value, String> {
+        if self.frozen {
+            return Ok(json!({ "held": true }));
+        }
         // It does nothing yet, so it can go on watching.
         if self
             .task
@@ -1480,6 +1513,9 @@ impl<T: Transport> Session<T> {
 
     /// Puts what the person said behind the request, and goes on with both.
     fn change(&mut self, said: &str) -> Result<Value, String> {
+        if self.frozen {
+            return Err("Echo is stopped: actions are frozen. Resume first.".into());
+        }
         let said = said.trim();
         if said.is_empty() {
             if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
@@ -1543,6 +1579,93 @@ impl<T: Transport> Session<T> {
         )
     }
 
+    fn freeze(&mut self) -> Result<Value, String> {
+        if !self.frozen {
+            self.frozen = true;
+            if let Some(task) = self.task.as_mut() {
+                let already_waiting =
+                    task.paused.is_some() || task.waits.is_some() || task.guide.is_some();
+                if !already_waiting {
+                    // Stop the queue and the plan right where it is. A half
+                    // typed text may stand in the app already, so it can be
+                    // undone; everything after it does not run.
+                    if let Some(cut) = task.running.take().filter(|c| c.verb.ends_with("type")) {
+                        task.done.push(cut);
+                    }
+                    if task.awaiting.take().is_some() {
+                        task.history.push(
+                            "The last command was cut off because Echo was stopped.".into(),
+                        );
+                    }
+                    if !task.queue.is_empty() || task.confirm.is_some() {
+                        task.history.push("The lines after it did not run.".into());
+                    }
+                    task.queue.clear();
+                    task.confirm = None;
+                    task.waiting_frame = false;
+                    task.watch = None;
+                    task.paused = Some(Pause {
+                        why: FROZEN_WHY,
+                        offer: None,
+                        until: Instant::now() + Duration::from_secs(365 * 24 * 60 * 60),
+                        go_on: false,
+                    });
+                }
+            }
+            if let Some(cancel) = self.planner_cancel.take() {
+                cancel.cancel();
+            }
+            self.planner_stream = None;
+            if self.is_frozen_pause() {
+                self.send_task_update("paused", Some("actions frozen".into()))?;
+            }
+            self.set_label(
+                "Paused",
+                Some("Echo stopped. Actions frozen. Press Resume to go on."),
+            )?;
+        }
+        self.publish(EchoEvent::Frozen);
+        Ok(json!({ "frozen": true }))
+    }
+
+    fn resume(&mut self) -> Result<Value, String> {
+        if !self.frozen {
+            self.publish(EchoEvent::Resumed);
+            return Ok(json!({ "frozen": false }));
+        }
+        self.frozen = false;
+        self.publish(EchoEvent::Resumed);
+        if self.is_frozen_pause() {
+            if let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) {
+                pause.go_on = true;
+            }
+            self.poll_pause()?;
+            return Ok(self.describe_task());
+        }
+        let waiting = self.task.as_ref().is_some_and(|task| task.waits.is_some());
+        let guiding = self.task.as_ref().is_some_and(|task| task.guide.is_some());
+        if self.task.as_ref().is_some_and(|task| task.paused.is_some()) {
+            self.set_label("Paused", Some("Press Continue to go on"))?;
+            self.publish(EchoEvent::Paused);
+        } else if waiting {
+            self.set_label("Watching the screen", Some("Esc twice to stop"))?;
+            self.publish(EchoEvent::Watching);
+        } else if guiding {
+            self.set_label("Looking", Some("Esc twice to stop"))?;
+            self.publish(EchoEvent::Pointing);
+        } else if self.session_id.is_some() {
+            self.set_label("Listening", Some("Esc twice to stop"))?;
+        }
+        Ok(self.describe_task())
+    }
+
+    fn is_frozen_pause(&self) -> bool {
+        self.task
+            .as_ref()
+            .and_then(|task| task.paused.as_ref())
+            .is_some_and(|pause| pause.why == FROZEN_WHY)
+    }
+
     fn poll_control(&mut self) -> Result<(), String> {
         let command = match self.control.as_ref() {
             Some(control) => control.receiver.try_recv().ok(),
@@ -1561,13 +1684,27 @@ impl<T: Transport> Session<T> {
                     && self.settings.voice_drive
             }
         };
-        let result = if matches!(command.ask, Ask::GoOn) {
-            self.change("")
+        let result = if matches!(command.ask, Ask::Freeze) {
+            self.freeze()
+        } else if matches!(command.ask, Ask::Resume) {
+            self.resume()
+        } else if matches!(command.ask, Ask::GoOn) {
+            if self.frozen {
+                Err("Echo is stopped: actions are frozen. Resume first.".into())
+            } else {
+                self.change("")
+            }
         } else if let Ask::Send { card, yes } = command.ask {
-            self.answer_send(card, yes).map(|_| Value::Null)
+            if self.frozen {
+                Err("Echo is stopped: actions are frozen. Resume first.".into())
+            } else {
+                self.answer_send(card, yes).map(|_| Value::Null)
+            }
         } else if matches!(command.ask, Ask::Stop) {
             self.finish_task("stopped", Some("stopped from the control port".into()))
                 .map(|_| json!({ "stopped": true }))
+        } else if self.frozen {
+            Err("Echo is stopped: actions are frozen. Resume first.".into())
         } else if let Ask::Agent { name, lines } = command.ask {
             if self.task.is_some() {
                 Err("the person is using Echo now; try again later".into())
@@ -1601,6 +1738,9 @@ impl<T: Transport> Session<T> {
 
     /// Taking the mouse stops the task, also while the model thinks.
     fn poll_mouse(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let Some(task) = &self.task else {
             return Ok(());
         };
@@ -1668,6 +1808,9 @@ impl<T: Transport> Session<T> {
     }
 
     fn poll_pause(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) else {
             return Ok(());
         };
@@ -2020,6 +2163,9 @@ impl<T: Transport> Session<T> {
     }
 
     fn drive_queue(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         loop {
             let Some(task) = self.task.as_ref() else {
                 return Ok(());
@@ -2337,6 +2483,9 @@ impl<T: Transport> Session<T> {
     }
 
     fn answer_send(&mut self, card: u64, yes: bool) -> Result<(), String> {
+        if self.frozen {
+            return Err("Echo is stopped: actions are frozen. Resume first.".into());
+        }
         if self.message().map(|message| message.card) != Some(card) {
             return Ok(());
         }
@@ -2718,6 +2867,7 @@ impl<T: Transport> Session<T> {
             cancel.cancel();
         }
         self.planner_stream = None;
+        self.frozen = false;
         let walked = self.task.as_ref().and_then(|task| task.guide.as_ref());
         if walked.is_some_and(|guide| guide.request.kind == Kind::Walk || state == "stopped") {
             self.clear_drawing()?;
@@ -2904,6 +3054,9 @@ impl<T: Transport> Session<T> {
 
     /// The person did the step, or pressed Next.
     fn next_step(&mut self, settles: Duration) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let Some(task) = self.task.as_mut() else {
             return Ok(());
         };
@@ -2976,6 +3129,9 @@ impl<T: Transport> Session<T> {
     }
 
     fn poll_guide(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let Some(guide) = self.task.as_ref().and_then(|task| task.guide.as_ref()) else {
             return Ok(());
         };

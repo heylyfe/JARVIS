@@ -906,6 +906,61 @@ fn escape_twice_is_a_kill_hotkey_even_while_planning() {
 }
 
 #[test]
+fn freeze_stops_actions_at_once_and_refuses_work_until_resumed() {
+    let handle = SessionHandle::new();
+    let events = handle.subscribe().unwrap();
+    let (planner, started, gate) = BlockingPlanner::new();
+    let mut harness = Harness::start_observed(
+        Mode::Drive,
+        Box::new(planner),
+        EchoSettings {
+            drive_enabled: true,
+            ..EchoSettings::default()
+        },
+        handle.clone(),
+    )
+    .unwrap();
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("open my inbox").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !started.load(Ordering::SeqCst) && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+    }
+    assert!(started.load(Ordering::SeqCst));
+
+    handle.freeze().unwrap();
+    wait_for_state(&mut harness, &["paused"]);
+    let mut frozen_seen = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !frozen_seen && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+        frozen_seen = events.try_iter().any(|event| event == EchoEvent::Frozen);
+    }
+    assert!(frozen_seen, "the frozen indicator event is published");
+    assert!(harness.client().labels.iter().any(|label| label == "Paused"));
+    assert!(harness.handles.posted.borrow().is_empty());
+
+    let refused = handle.run_task("open settings", desktop_agent::Mode::Drive).unwrap_err();
+    assert!(refused.contains("frozen"), "{refused}");
+
+    // The canceled planner's late reply must not run anything while frozen.
+    release(&gate);
+    std::thread::sleep(Duration::from_millis(120));
+    let _ = harness.client().pump(Duration::from_millis(40)).unwrap();
+    assert!(harness.handles.posted.borrow().is_empty());
+
+    handle.resume().unwrap();
+    let mut resumed_seen = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !resumed_seen && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+        resumed_seen = events.try_iter().any(|event| event == EchoEvent::Resumed);
+    }
+    assert!(resumed_seen, "the resumed indicator event is published");
+    harness.close();
+}
+
+#[test]
 fn cancel_interrupts_a_blocked_planner_and_ignores_its_late_reply() {
     let (planner, started, release) = BlockingPlanner::new();
     let mut harness = Harness::start(

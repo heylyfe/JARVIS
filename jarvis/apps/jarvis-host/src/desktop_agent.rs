@@ -127,6 +127,17 @@ pub trait DesktopAgentPort: Send + Sync {
         Ok(None)
     }
 
+    /// Stops every mouse and keyboard action Echo is doing. True when Echo
+    /// was there to freeze.
+    fn freeze(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Lets Echo go on after a freeze.
+    fn resume(&self) -> Result<bool> {
+        Ok(false)
+    }
+
     fn is_synthetic(&self) -> bool {
         false
     }
@@ -168,6 +179,14 @@ impl DesktopAgentPort for ControlClient {
         (!value.is_null())
             .then(|| DesktopTask::from_value(&value))
             .transpose()
+    }
+
+    fn freeze(&self) -> Result<bool> {
+        self.freeze().map(|_| true).map_err(agent_error)
+    }
+
+    fn resume(&self) -> Result<bool> {
+        self.resume().map(|_| true).map_err(agent_error)
     }
 }
 

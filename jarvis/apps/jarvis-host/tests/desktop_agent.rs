@@ -98,6 +98,11 @@ impl DesktopAgentPort for FakePort {
         Ok(())
     }
 
+    fn freeze(&self) -> CoreResult<bool> {
+        self.state.lock().unwrap().calls.push("freeze".into());
+        Ok(true)
+    }
+
     fn is_synthetic(&self) -> bool {
         true
     }
@@ -378,4 +383,63 @@ fn host_pill_shows_thinking_acting_then_done() {
     assert!(acting.is_some(), "{states:?}");
     assert!(done_after_acting.is_some(), "{states:?}");
     assert!(thinking.unwrap() < acting.unwrap(), "{states:?}");
+}
+
+#[test]
+fn panic_key_freezes_echo_and_says_what_it_does_not_do() {
+    let port = Arc::new(FakePort::default());
+    let core = Arc::new(HostCoreAdapter::with_desktop_agent(port.clone()).unwrap());
+    let config = PipelineConfig {
+        capture_mode: CaptureMode::PushToTalk,
+        language: Language::English,
+        barge_in: false,
+        ..PipelineConfig::default()
+    };
+    let host = VoiceHost::with_core(
+        config,
+        Arc::new(HoldInput),
+        Arc::new(MockAsrProvider::new("unused", Language::English)),
+        core,
+        Arc::new(MockTtsProvider::default()),
+        Arc::new(NullAudioOutput),
+        Box::new(DisabledWakeWord),
+    )
+    .unwrap();
+    let (sender, controls) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut renderer = TestRenderer::default();
+        let mut activity = FixedActivity::new(notifications_core::PolicyState::Normal);
+        let presence = FixedPresence(SystemPresence::Available);
+        let mut hotkey = NoopHotkey;
+        let result = run_host(
+            host,
+            &mut renderer,
+            &mut activity,
+            &presence,
+            &mut hotkey,
+            PillConfig {
+                reduced_motion: true,
+                ..PillConfig::default()
+            },
+            controls,
+            false,
+        );
+        (result, renderer)
+    });
+    sender.send(HostControl::FreezeEcho).unwrap();
+    thread::sleep(Duration::from_millis(250));
+    sender.send(HostControl::Quit).unwrap();
+    let (result, renderer) = worker.join().unwrap();
+    result.unwrap();
+    assert!(port.calls().contains(&"freeze".to_string()), "{:?}", port.calls());
+    let notices: Vec<String> = renderer
+        .frames
+        .iter()
+        .filter_map(|frame| frame.notice.clone())
+        .collect();
+    let expected = "Echo stopped. Actions are frozen. It does not close apps or undo clicks already done.";
+    assert!(
+        notices.iter().any(|notice| notice == expected),
+        "panic stop notice is shown: {notices:?}"
+    );
 }

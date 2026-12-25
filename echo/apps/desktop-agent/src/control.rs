@@ -101,6 +101,16 @@ impl ControlClient {
         self.call(json!({"op": "stop"}))
     }
 
+    /// Stops every mouse and keyboard action at once.
+    pub fn freeze(&self) -> Result<Value, String> {
+        self.call(json!({"op": "freeze"}))
+    }
+
+    /// Lets Echo go on after a freeze.
+    pub fn resume(&self) -> Result<Value, String> {
+        self.call(json!({"op": "resume"}))
+    }
+
     fn call_with_timeout(&self, request: Value, timeout: Duration) -> Result<Value, String> {
         let file =
             File::open(&self.endpoint).map_err(|_| "Desktop Agent is not running".to_string())?;

@@ -61,6 +61,9 @@ pub struct WindowsHotkey {
 #[cfg(windows)]
 impl WindowsHotkey {
     const ID: i32 = 0x4A52;
+    const PANIC_ID: i32 = 0x4A53;
+    /// The Echo panic key. It works from any app, like the talk key.
+    const PANIC_HOTKEY: &'static str = "Ctrl+Alt+Shift+E";
     const WM_HOTKEY: u32 = 0x0312;
     const PM_REMOVE: u32 = 0x0001;
 
@@ -77,6 +80,15 @@ impl WindowsHotkey {
                 hotkey.label(),
                 error = error
             ));
+        }
+        if let Ok(keys) = hotkeys::Keys::parse(Self::PANIC_HOTKEY) {
+            if !hotkeys::windows::take_keys(std::ptr::null_mut(), Self::PANIC_ID, keys) {
+                eprintln!(
+                    "jarvis-host: cannot register Echo panic key {}: {}",
+                    Self::PANIC_HOTKEY,
+                    std::io::Error::last_os_error()
+                );
+            }
         }
         Ok(Self {
             hotkey,
@@ -132,6 +144,12 @@ impl HotkeyBackend for WindowsHotkey {
                 if let Some(pressed) = self.gate.set(true) {
                     self.send(pressed)?;
                 }
+            } else if message.message == Self::WM_HOTKEY
+                && message.wparam == Self::PANIC_ID as usize
+            {
+                self.sender
+                    .send(HostControl::FreezeEcho)
+                    .map_err(|_| "panic-key control receiver disconnected".to_string())?;
             }
         }
         if self.gate.pressed && !self.keys_down() {
@@ -147,6 +165,7 @@ impl HotkeyBackend for WindowsHotkey {
 impl Drop for WindowsHotkey {
     fn drop(&mut self) {
         hotkeys::windows::let_go(std::ptr::null_mut(), Self::ID);
+        hotkeys::windows::let_go(std::ptr::null_mut(), Self::PANIC_ID);
     }
 }
 

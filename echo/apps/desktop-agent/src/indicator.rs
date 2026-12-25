@@ -98,7 +98,14 @@ where
         };
         if let Some(button) = renderer.pressed() {
             match card {
-                None => press(EchoButton::GoOn),
+                None => {
+                    if let Some(action) = last_frame
+                        .as_ref()
+                        .and_then(|frame| frame.state.button_action())
+                    {
+                        press(action);
+                    }
+                }
                 // A click that was meant for what the card came over.
                 Some((_, since)) if since.elapsed() < SETTLES => {}
                 Some((card, _)) => press(EchoButton::Send {

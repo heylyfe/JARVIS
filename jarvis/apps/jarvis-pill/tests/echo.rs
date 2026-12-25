@@ -1,8 +1,8 @@
 use design_tokens::TokenSet;
 use jarvis_pill::paint::{echo_button, paint_echo, paint_echo_outline};
 use jarvis_pill::{
-    Colors, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoRenderer,
-    EchoState, OUTLINE_THICKNESS_PX,
+    Colors, EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline,
+    EchoRenderer, EchoState, OUTLINE_THICKNESS_PX,
 };
 use notifications_core::{PolicyState, SystemPresence};
 use settings::{
@@ -418,4 +418,43 @@ fn the_question_after_taking_the_mouse_has_a_button_and_stays() {
     };
     let ratio = (luminance(colors.mark) + 0.05) / (luminance(colors.surface) + 0.05);
     assert!(ratio >= 4.5, "the button's words are hard to read: {ratio}");
+}
+
+#[test]
+fn freeze_shows_stopped_and_actions_frozen_until_resumed() {
+    let start = Instant::now();
+    let mut model = EchoModel::new(EchoConfig::default(), start);
+    model.apply(
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        start,
+    );
+    model.apply(EchoEvent::Acting, start + ms(10));
+    let acting = model.frame(start + ms(20)).unwrap();
+    assert_eq!(acting.state.button(), Some("Freeze"));
+    assert_eq!(acting.state.button_action(), Some(EchoButton::Freeze));
+
+    model.apply(EchoEvent::Frozen, start + ms(30));
+    // Heartbeats keep the frozen pill up past the watchdog timeout.
+    for second in 1..=5 {
+        let at = start + ms(30 + second * 500);
+        model.apply(EchoEvent::Heartbeat, at);
+        model.tick(at);
+        let frame = model.frame(at).expect("frozen pill stays up");
+        assert_eq!(frame.state, EchoState::Frozen);
+        assert_eq!(frame.label, "Echo · stopped");
+        assert!(
+            frame.detail.unwrap().contains("Actions frozen"),
+            "frozen note is shown"
+        );
+        assert_eq!(frame.state.button(), Some("Resume"));
+        assert_eq!(frame.state.button_action(), Some(EchoButton::Resume));
+    }
+
+    model.apply(EchoEvent::Resumed, start + ms(3_500));
+    assert_eq!(model.state(), EchoState::Hidden);
+    model.apply(EchoEvent::Acting, start + ms(3_530));
+    assert_eq!(model.state(), EchoState::Acting);
+    assert_eq!(model.state().button(), Some("Freeze"));
 }

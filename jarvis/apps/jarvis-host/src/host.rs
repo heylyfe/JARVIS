@@ -25,6 +25,8 @@ pub enum HostControl {
     TogglePushToTalk,
     SetPushToTalk(bool),
     SubmitText(String),
+    /// The panic key: stop every mouse and keyboard action Echo is doing.
+    FreezeEcho,
     Quit,
 }
 
@@ -422,6 +424,31 @@ where
                             eprintln!("jarvis-host: Core command failed: {error}");
                         }
                     });
+                }
+                HostControl::FreezeEcho => {
+                    const STOPPED: &str = "Echo stopped. Actions are frozen. It does not close apps or undo clicks already done.";
+                    match core.freeze_echo() {
+                        Ok(true) => match pipeline.speak_notice(STOPPED, Language::English) {
+                            Ok(()) => pending_notice = Some(STOPPED.to_string()),
+                            Err(_) => {
+                                let _ = model.apply(
+                                    PillInput::Notice {
+                                        text: STOPPED.to_string(),
+                                    },
+                                    now,
+                                );
+                            }
+                        },
+                        _ => {
+                            let _ = model.apply(
+                                PillInput::Notice {
+                                    text: "Echo is not running, so there is nothing to freeze."
+                                        .to_string(),
+                                },
+                                now,
+                            );
+                        }
+                    }
                 }
                 HostControl::Quit => return Ok(()),
             }
