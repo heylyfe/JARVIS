@@ -160,7 +160,7 @@ impl UreqDownload {
         if cancel.load(Ordering::SeqCst) {
             return Err(FetchError::Cancelled);
         }
-        let mut request = self.agent.get(url).set("User-Agent", "jarvis-settings/0.1");
+        let mut request = self.agent.get(url).set("User-Agent", concat!("jarvis-settings/", env!("CARGO_PKG_VERSION")));
         if offset > 0 {
             request = request.set("Range", &format!("bytes={offset}-"));
         }

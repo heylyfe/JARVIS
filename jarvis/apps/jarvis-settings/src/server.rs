@@ -4331,15 +4331,15 @@ os._exit(0)
         }
 
         assert_eq!(
-            check_about_identity("0.2.0", "v0.3.1", "08a9755"),
-            Err("release \"v0.3.1\" does not match crate version \"0.2.0\" (expected \"v0.2.0\")".to_string())
+            check_about_identity("0.2.0", "v0.3.2", "08a9755"),
+            Err("release \"v0.3.2\" does not match crate version \"0.2.0\" (expected \"v0.2.0\")".to_string())
         );
-        assert_eq!(check_about_identity("0.3.1", "v0.3.1", "08a9755"), Ok(()));
-        assert_eq!(check_about_identity("0.3.1", LOCAL_BUILD_LABEL, "08a9755"), Ok(()));
-        assert_eq!(check_about_identity("0.3.1", LOCAL_BUILD_LABEL, "unknown"), Ok(()));
-        assert!(check_about_identity("0.3.1", "v0.3.0", "08a9755").is_err());
-        assert!(check_about_identity("0.3.1", "v0.3.1", "not-a-sha").is_err());
-        assert!(check_about_identity("0.3.1", LOCAL_BUILD_LABEL, "not-a-sha").is_err());
+        assert_eq!(check_about_identity("0.3.2", "v0.3.2", "08a9755"), Ok(()));
+        assert_eq!(check_about_identity("0.3.2", LOCAL_BUILD_LABEL, "08a9755"), Ok(()));
+        assert_eq!(check_about_identity("0.3.2", LOCAL_BUILD_LABEL, "unknown"), Ok(()));
+        assert!(check_about_identity("0.3.2", "v0.3.1", "08a9755").is_err());
+        assert!(check_about_identity("0.3.2", "v0.3.2", "not-a-sha").is_err());
+        assert!(check_about_identity("0.3.2", LOCAL_BUILD_LABEL, "not-a-sha").is_err());
     }
 
     #[test]

@@ -278,7 +278,7 @@ impl HttpSpeedProbe {
     }
 
     fn get_text(&self, url: &str, bearer: Option<&str>) -> Result<String, String> {
-        let mut request = self.agent.get(url).set("User-Agent", "jarvis-settings/0.1");
+        let mut request = self.agent.get(url).set("User-Agent", concat!("jarvis-settings/", env!("CARGO_PKG_VERSION")));
         if let Some(token) = bearer {
             request = request.set("Authorization", &format!("Bearer {token}"));
         }
@@ -585,7 +585,7 @@ impl HttpContextProbe {
     }
 
     fn get_json(&self, url: &str, bearer: Option<&str>) -> Result<Value, String> {
-        let mut request = self.agent.get(url).set("User-Agent", "jarvis-settings/0.1");
+        let mut request = self.agent.get(url).set("User-Agent", concat!("jarvis-settings/", env!("CARGO_PKG_VERSION")));
         if let Some(token) = bearer {
             request = request.set("Authorization", &format!("Bearer {token}"));
         }

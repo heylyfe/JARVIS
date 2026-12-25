@@ -17,7 +17,7 @@ Linux `desktop-agent serve` starts from the same settings folder but those
 actions are gated.
 
 Settings → About shows the app **Version**, the **Release** it came from (for
-example `v0.3.1`, or `local build (not from a release)`), the source commit,
+example `v0.3.2`, or `local build (not from a release)`), the source commit,
 and the exact settings file and models folder in use.
 
 ## Install

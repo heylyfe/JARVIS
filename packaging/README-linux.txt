@@ -1,4 +1,4 @@
-Jarvis v0.3.1 for Linux (x64)
+Jarvis v0.3.2 for Linux (x64)
 
 Two commands, in a terminal in this folder:
 
