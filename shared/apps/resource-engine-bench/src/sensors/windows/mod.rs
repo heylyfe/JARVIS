@@ -148,6 +148,19 @@ impl SensorSource for WindowsSensorSource {
     }
 }
 
+/// Physical RAM in use and installed, from the same GlobalMemoryStatusEx
+/// call as the memory sensor. Returns `(used_bytes, total_bytes)`.
+pub fn physical_memory() -> Result<(u64, u64), String> {
+    let mut status = unsafe { std::mem::zeroed::<MEMORYSTATUSEX>() };
+    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    unsafe { GlobalMemoryStatusEx(&mut status) }
+        .map_err(|error| format!("GlobalMemoryStatusEx failed: {error}"))?;
+    Ok((
+        status.ullTotalPhys.saturating_sub(status.ullAvailPhys),
+        status.ullTotalPhys,
+    ))
+}
+
 fn memory_sample(low_memory: &Handle) -> Result<MemoryRecord, String> {
     let mut performance = unsafe { std::mem::zeroed::<PERFORMANCE_INFORMATION>() };
     performance.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;

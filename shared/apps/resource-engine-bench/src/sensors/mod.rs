@@ -2,7 +2,7 @@
 pub mod windows;
 
 #[cfg(windows)]
-pub use windows::WindowsSensorSource;
+pub use windows::{physical_memory, WindowsSensorSource};
 
 #[cfg(not(windows))]
 pub use unsupported::UnsupportedSensorSource as WindowsSensorSource;

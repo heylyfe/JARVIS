@@ -1,7 +1,8 @@
-//! Engine downloads: stream, verify, unpack, remove broken files, retry.
+//! Engine and model downloads: stream, verify, unpack (engines only), remove
+//! broken files, retry.
 //!
 //! The HTTP transfer is behind [`DownloadClient`] so tests can use a local
-//! server or a fake, and no test needs GitHub.
+//! server or a fake, and no test needs GitHub or Hugging Face.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -13,7 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::catalog::{self, EngineChoice};
+use crate::catalog::{self, EngineChoice, ModelChoice};
 use crate::storage::{disk_space, human_bytes};
 
 /// Extra space kept free so a full disk does not break other programs.
@@ -26,14 +27,55 @@ pub fn is_archive(asset_name: &str) -> bool {
     lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz")
 }
 
+/// What a download installs: an engine package, or one model file.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DownloadKind {
+    #[default]
+    Engine,
+    Model,
+}
+
+impl DownloadKind {
+    pub fn source(self) -> &'static str {
+        match self {
+            DownloadKind::Engine => "GitHub release",
+            DownloadKind::Model => "Hugging Face",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DownloadRequest {
+    /// Job key part: the engine id, or the model id for model downloads.
     pub engine_id: String,
+    #[serde(default)]
+    pub kind: DownloadKind,
     pub tag: String,
     pub asset_name: String,
     pub url: String,
     pub size: u64,
     pub digest: Option<String>,
+}
+
+impl DownloadRequest {
+    /// Builds a model download from the catalog's verified link.
+    pub fn for_model(model_id: &str) -> Result<Self, String> {
+        let choice = catalog::model(model_id)
+            .ok_or_else(|| format!("Unknown model: {model_id}"))?;
+        let download = choice
+            .download
+            .ok_or_else(|| format!("{} has no stable direct download.", choice.name))?;
+        Ok(Self {
+            engine_id: choice.id.to_string(),
+            kind: DownloadKind::Model,
+            tag: "Hugging Face".to_string(),
+            asset_name: download.file.to_string(),
+            url: download.url.to_string(),
+            size: download.size_bytes,
+            digest: download.sha256.map(|sha| format!("sha256:{sha}")),
+        })
+    }
 }
 
 pub trait DownloadClient: Send + Sync {
@@ -114,6 +156,8 @@ impl DownloadClient for UreqDownload {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DownloadJob {
     pub engine_id: String,
+    #[serde(default)]
+    pub kind: DownloadKind,
     pub engine_name: String,
     pub tag: String,
     pub asset_name: String,
@@ -177,6 +221,31 @@ impl DownloadManager {
         jobs
     }
 
+    /// Job key for a request: `model:<id>` for model files, else the engine id.
+    pub fn job_key(kind: DownloadKind, id: &str) -> String {
+        match kind {
+            DownloadKind::Engine => id.to_string(),
+            DownloadKind::Model => format!("model:{id}"),
+        }
+    }
+
+    pub fn model_job(&self, model_id: &str) -> Option<DownloadJob> {
+        self.job(&Self::job_key(DownloadKind::Model, model_id))
+    }
+
+    pub fn model_jobs(&self) -> Vec<DownloadJob> {
+        let mut jobs: Vec<DownloadJob> = self
+            .jobs
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|job| job.kind == DownloadKind::Model)
+            .cloned()
+            .collect();
+        jobs.sort_by(|a, b| a.engine_id.cmp(&b.engine_id));
+        jobs
+    }
+
     pub fn has_active(&self) -> bool {
         self.jobs.lock().unwrap().values().any(DownloadJob::active)
     }
@@ -204,13 +273,21 @@ impl DownloadManager {
         }
     }
 
-    /// Starts a download in the background. Fails fast when the engine is
+    /// Starts a download in the background. Fails fast when the same file is
     /// already downloading or when the disk does not have enough free space.
     pub fn start(self: &Arc<Self>, request: DownloadRequest) -> Result<DownloadJob, String> {
-        let engine = catalog::engine(&request.engine_id)
-            .ok_or_else(|| format!("Unknown engine: {}", request.engine_id))?;
+        let display_name = match request.kind {
+            DownloadKind::Engine => catalog::engine(&request.engine_id)
+                .ok_or_else(|| format!("Unknown engine: {}", request.engine_id))?
+                .name
+                .to_string(),
+            DownloadKind::Model => catalog::model(&request.engine_id)
+                .ok_or_else(|| format!("Unknown model: {}", request.engine_id))?
+                .name
+                .to_string(),
+        };
         if request.size == 0 {
-            return Err("The release file has no size; refusing to download it.".to_string());
+            return Err("The download has no listed size; refusing to download it.".to_string());
         }
         if !(request.url.starts_with("https://") || request.url.starts_with("http://127.0.0.1")) {
             return Err("Refusing to download from an address that is not HTTPS.".to_string());
@@ -221,21 +298,23 @@ impl DownloadManager {
         if free < needed {
             return Err(format!(
                 "Not enough free disk space: {} needs {} plus a {} reserve, but only {} is free.",
-                engine.name,
+                display_name,
                 human_bytes(request.size),
                 human_bytes(RESERVE_BYTES),
                 human_bytes(free)
             ));
         }
+        let key = Self::job_key(request.kind, &request.engine_id);
         let mut jobs = self.jobs.lock().unwrap();
-        if let Some(existing) = jobs.get(&request.engine_id) {
+        if let Some(existing) = jobs.get(&key) {
             if existing.active() {
                 return Err(format!("{} is already downloading.", existing.engine_name));
             }
         }
         let job = DownloadJob {
             engine_id: request.engine_id.clone(),
-            engine_name: engine.name.to_string(),
+            kind: request.kind,
+            engine_name: display_name,
             tag: request.tag.clone(),
             asset_name: request.asset_name.clone(),
             url: request.url.clone(),
@@ -254,7 +333,7 @@ impl DownloadManager {
             can_retry: false,
             install_path: None,
         };
-        jobs.insert(request.engine_id.clone(), job.clone());
+        jobs.insert(key, job.clone());
         drop(jobs);
         let manager = Arc::clone(self);
         std::thread::spawn(move || manager.run(request, models_dir));
@@ -262,21 +341,33 @@ impl DownloadManager {
     }
 
     fn run(self: Arc<Self>, request: DownloadRequest, models_dir: PathBuf) {
-        let engine_name = catalog::engine(&request.engine_id)
-            .map(|engine| engine.name.to_string())
+        let key = Self::job_key(request.kind, &request.engine_id);
+        let display_name = self
+            .jobs
+            .lock()
+            .unwrap()
+            .get(&key)
+            .map(|job| job.engine_name.clone())
             .unwrap_or_else(|| request.engine_id.clone());
         match self.attempt(&request, &models_dir) {
             Ok((install_path, note)) => {
                 let mut jobs = self.jobs.lock().unwrap();
-                if let Some(job) = jobs.get_mut(&request.engine_id) {
+                if let Some(job) = jobs.get_mut(&key) {
                     job.phase = "done".to_string();
                     job.bytes = request.size;
                     job.total = request.size;
                     job.percent = 100.0;
-                    job.message = format!(
-                        "Installed {} {}. {note}",
-                        engine_name, request.tag
-                    );
+                    job.message = match request.kind {
+                        DownloadKind::Engine => format!(
+                            "Installed {} {}. {note}",
+                            display_name, request.tag
+                        ),
+                        DownloadKind::Model => format!(
+                            "Downloaded {} to {}. {note}",
+                            display_name,
+                            install_path.display()
+                        ),
+                    };
                     job.install_path = Some(install_path);
                     job.can_retry = false;
                     job.broken_file_removed = false;
@@ -284,7 +375,7 @@ impl DownloadManager {
             }
             Err(error) => {
                 let mut jobs = self.jobs.lock().unwrap();
-                if let Some(job) = jobs.get_mut(&request.engine_id) {
+                if let Some(job) = jobs.get_mut(&key) {
                     job.phase = "error".to_string();
                     job.message = error.message;
                     job.can_retry = true;
@@ -299,8 +390,14 @@ impl DownloadManager {
         request: &DownloadRequest,
         models_dir: &Path,
     ) -> Result<(PathBuf, String), AttemptError> {
-        let engine = catalog::engine(&request.engine_id)
-            .ok_or_else(|| AttemptError::new(format!("Unknown engine: {}", request.engine_id)))?;
+        let engine = match request.kind {
+            DownloadKind::Engine => Some(
+                catalog::engine(&request.engine_id).ok_or_else(|| {
+                    AttemptError::new(format!("Unknown engine: {}", request.engine_id))
+                })?,
+            ),
+            DownloadKind::Model => None,
+        };
         let downloads = models_dir.join("downloads");
         fs::create_dir_all(&downloads).map_err(|error| {
             AttemptError::new(format!(
@@ -310,11 +407,28 @@ impl DownloadManager {
         })?;
         let safe_asset = catalog::safe_component(&request.asset_name);
         let safe_tag = catalog::safe_component(&request.tag);
-        let part_path = downloads.join(format!("{}-{}.part", engine.id, safe_asset));
-        let staging = downloads.join(format!("staging-{}-{}", engine.id, safe_tag));
+        let id = catalog::safe_component(&request.engine_id);
+        let (part_path, staging) = match request.kind {
+            DownloadKind::Engine => (
+                downloads.join(format!("{id}-{safe_asset}.part")),
+                downloads.join(format!("staging-{id}-{safe_tag}")),
+            ),
+            DownloadKind::Model => (
+                downloads.join(format!("model-{id}-{safe_asset}.part")),
+                downloads.join(format!("staging-model-{id}-{safe_tag}")),
+            ),
+        };
         let _ = fs::remove_file(&part_path);
         let _ = fs::remove_dir_all(&staging);
-        match self.attempt_inner(engine, request, models_dir, &part_path, &staging, &safe_asset, &safe_tag) {
+        match self.attempt_inner(
+            request,
+            engine,
+            models_dir,
+            &part_path,
+            &staging,
+            &safe_asset,
+            &safe_tag,
+        ) {
             Ok(done) => Ok(done),
             Err(mut error) => {
                 let had_partial = part_path.exists() || staging.exists();
@@ -331,17 +445,19 @@ impl DownloadManager {
 
     fn attempt_inner(
         &self,
-        engine: &'static EngineChoice,
         request: &DownloadRequest,
+        engine: Option<&'static EngineChoice>,
         models_dir: &Path,
         part_path: &Path,
         staging: &Path,
         safe_asset: &str,
         safe_tag: &str,
     ) -> Result<(PathBuf, String), AttemptError> {
-        let expected_digest = parse_digest(&request.digest).map_err(AttemptError::new)?;
+        let source = request.kind.source();
+        let key = Self::job_key(request.kind, &request.engine_id);
+        let expected_digest = parse_digest(&request.digest, source).map_err(AttemptError::new)?;
         self.update_phase(
-            &request.engine_id,
+            &key,
             "downloading",
             &format!(
                 "Downloading {} ({}).",
@@ -359,7 +475,7 @@ impl DownloadManager {
         };
         let fetched = {
             let mut progress = |done: u64, total: Option<u64>| {
-                self.update_progress(&request.engine_id, done, total, request.size);
+                self.update_progress(&key, done, total, request.size);
             };
             self.client
                 .fetch(&request.url, Some(request.size), &mut writer, &mut progress)
@@ -368,32 +484,46 @@ impl DownloadManager {
         let (written, digest_hex) = writer.finish();
         if fetched != request.size || written != request.size {
             return Err(AttemptError::new(format!(
-                "Download incomplete: received {} bytes but GitHub lists {} bytes.",
+                "Download incomplete: received {} bytes but {source} lists {} bytes.",
                 written.min(fetched),
                 request.size
             )));
         }
-        self.update_phase(
-            &request.engine_id,
-            "verifying",
-            "Checking file size and SHA-256.",
-        );
+        self.update_phase(&key, "verifying", "Checking file size and SHA-256.");
         let note = match &expected_digest {
             Some(expected) => {
                 if expected != &digest_hex {
                     return Err(AttemptError::new(format!(
-                        "SHA-256 check failed: the file does not match the GitHub release (expected {expected}, got {digest_hex})."
+                        "SHA-256 check failed: the file does not match the {source} (expected {expected}, got {digest_hex})."
                     )));
                 }
-                "Size and SHA-256 verified.".to_string()
+                format!("Size and SHA-256 verified against the {source}.")
             }
-            None => "Size verified (GitHub gave no SHA-256 for this file).".to_string(),
+            None => format!("Size verified ({source} gave no SHA-256 for this file)."),
         };
+        if request.kind == DownloadKind::Model {
+            let _model: &'static ModelChoice = catalog::model(&request.engine_id)
+                .ok_or_else(|| AttemptError::new(format!("Unknown model: {}", request.engine_id)))?;
+            self.update_phase(&key, "extracting", &format!("Saving {}.", request.asset_name));
+            fs::create_dir_all(models_dir).map_err(|error| {
+                AttemptError::new(format!(
+                    "Cannot create the models folder {}: {error}",
+                    models_dir.display()
+                ))
+            })?;
+            let dest = models_dir.join(safe_asset);
+            let _ = fs::remove_file(&dest);
+            move_entry(part_path, &dest).map_err(|error| {
+                AttemptError::new(format!("Cannot place {}: {error}", dest.display()))
+            })?;
+            return Ok((dest, note));
+        }
+        let engine = engine.ok_or_else(|| AttemptError::new("Missing engine information."))?;
         let engine_root = catalog::engine_root(models_dir, engine.id);
         let final_dir = engine_root.join(safe_tag);
         if is_archive(&request.asset_name) {
             self.update_phase(
-                &request.engine_id,
+                &key,
                 "extracting",
                 &format!(
                     "Unpacking {} and checking for {}.",
@@ -425,7 +555,7 @@ impl DownloadManager {
             Ok((final_dir, note))
         } else {
             self.update_phase(
-                &request.engine_id,
+                &key,
                 "extracting",
                 &format!("Installing {}.", request.asset_name),
             );
@@ -511,18 +641,18 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Returns the lower-case SHA-256 hex digest when GitHub supplied one.
-fn parse_digest(digest: &Option<String>) -> Result<Option<String>, String> {
+/// Returns the lower-case SHA-256 hex digest when the source supplied one.
+fn parse_digest(digest: &Option<String>, source: &str) -> Result<Option<String>, String> {
     let Some(raw) = digest else { return Ok(None) };
     let lower = raw.trim().to_ascii_lowercase();
     if let Some(hex_part) = lower.strip_prefix("sha256:") {
         if hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(Some(hex_part.to_string()));
         }
-        return Err(format!("GitHub gave a malformed SHA-256 digest: {raw}"));
+        return Err(format!("{source} gave a malformed SHA-256 digest: {raw}"));
     }
     Err(format!(
-        "GitHub gave an unsupported digest ({raw}); Jarvis only checks SHA-256."
+        "{source} gave an unsupported digest ({raw}); Jarvis only checks SHA-256."
     ))
 }
 
@@ -690,8 +820,21 @@ mod tests {
     fn request(url: &str, bytes: &[u8], digest: Option<String>) -> DownloadRequest {
         DownloadRequest {
             engine_id: "llama.cpp".to_string(),
+            kind: DownloadKind::Engine,
             tag: "b1".to_string(),
             asset_name: "llama-b1-bin-ubuntu-x64.tar.gz".to_string(),
+            url: url.to_string(),
+            size: bytes.len() as u64,
+            digest,
+        }
+    }
+
+    fn model_request(url: &str, bytes: &[u8], digest: Option<String>) -> DownloadRequest {
+        DownloadRequest {
+            engine_id: "qwen3-0.6b".to_string(),
+            kind: DownloadKind::Model,
+            tag: "Hugging Face".to_string(),
+            asset_name: "Qwen3-0.6B-Q4_K_M.gguf".to_string(),
             url: url.to_string(),
             size: bytes.len() as u64,
             digest,
@@ -802,10 +945,76 @@ mod tests {
 
     #[test]
     fn digest_parser_accepts_sha256_and_rejects_other_formats() {
-        assert_eq!(parse_digest(&None).unwrap(), None);
+        assert_eq!(parse_digest(&None, "GitHub release").unwrap(), None);
         let hex64 = "a".repeat(64);
-        assert_eq!(parse_digest(&Some(format!("sha256:{hex64}"))).unwrap(), Some(hex64.clone()));
-        assert!(parse_digest(&Some("md5:abc".to_string())).is_err());
-        assert!(parse_digest(&Some("sha256:xyz".to_string())).is_err());
+        assert_eq!(
+            parse_digest(&Some(format!("sha256:{hex64}")), "GitHub release").unwrap(),
+            Some(hex64.clone())
+        );
+        assert!(parse_digest(&Some("md5:abc".to_string()), "GitHub release").is_err());
+        assert!(parse_digest(&Some("sha256:xyz".to_string()), "GitHub release").is_err());
+    }
+
+    #[test]
+    fn model_download_verifies_sha256_and_lands_in_the_models_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let bytes = b"GGUF fake model bytes".to_vec();
+        let url = serve(bytes.clone(), 1);
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let req = model_request(&url, &bytes, Some(format!("sha256:{}", sha256_hex(&bytes))));
+        let started = manager.start(req).unwrap();
+        assert_eq!(started.kind, DownloadKind::Model);
+        assert_eq!(started.engine_name, "Qwen3 0.6B");
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "done", "{}", job.message);
+        assert!(job.message.contains("Size and SHA-256 verified"), "{}", job.message);
+        assert!(job.message.contains("Hugging Face"), "{}", job.message);
+        let dest = models.join("Qwen3-0.6B-Q4_K_M.gguf");
+        assert_eq!(job.install_path.as_deref(), Some(dest.as_path()));
+        assert_eq!(fs::read(&dest).unwrap(), bytes);
+        assert!(!models.join("engines").exists());
+        assert!(manager.model_job("qwen3-0.6b").is_some());
+        assert_eq!(manager.model_jobs().len(), 1);
+        // A model download is not listed as an engine job.
+        assert!(manager.job("qwen3-0.6b").is_none());
+        let leftovers: Vec<_> = fs::read_dir(models.join("downloads")).unwrap().flatten().collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+    }
+
+    #[test]
+    fn bad_model_digest_removes_the_partial_file_and_does_not_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let bytes = b"corrupt model bytes".to_vec();
+        let url = serve(bytes.clone(), 1);
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let wrong = "0".repeat(64);
+        let req = model_request(&url, &bytes, Some(format!("sha256:{wrong}")));
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "error");
+        assert!(job.broken_file_removed);
+        assert!(job.message.contains("SHA-256 check failed"), "{}", job.message);
+        assert!(job.message.contains("Hugging Face"), "{}", job.message);
+        assert!(!models.join("Qwen3-0.6B-Q4_K_M.gguf").exists());
+        let leftovers: Vec<_> = fs::read_dir(models.join("downloads")).unwrap().flatten().collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+    }
+
+    #[test]
+    fn catalog_model_requests_have_stable_links_and_reject_unknown_models() {
+        let req = DownloadRequest::for_model("qwen3-0.6b").unwrap();
+        assert_eq!(req.kind, DownloadKind::Model);
+        assert!(req.url.starts_with("https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/"));
+        assert_eq!(req.size, 396_705_472);
+        assert_eq!(
+            req.digest.as_deref(),
+            Some("sha256:ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a")
+        );
+        assert!(DownloadRequest::for_model("no-such-model").is_err());
+        for choice in catalog::MODELS {
+            assert!(DownloadRequest::for_model(choice.id).is_ok(), "{}", choice.id);
+        }
     }
 }

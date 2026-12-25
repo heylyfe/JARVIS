@@ -9,10 +9,14 @@
   }[ch]));
 
   let S = null;
+  let M = null;
   const sig = {};
   let scan = null;
   let scanFolder = '';
   let settingsPopulated = false;
+  let otherSettingsPopulated = false;
+  let monitorSettingsPopulated = false;
+  const openLogs = {};
   let toastTimer = null;
   let refreshing = false;
 
@@ -85,6 +89,12 @@
     try {
       S = await api('/api/state');
       render();
+      try {
+        M = await api('/api/monitor');
+        renderMonitor();
+      } catch (_) {
+        /* the next poll retries */
+      }
     } catch (error) {
       if (showErrors) note(error.message, 'error');
     } finally {
@@ -97,10 +107,21 @@
     renderMeta();
     renderBrain();
     renderEngines();
+    populateOtherSettings();
     renderFolder();
     renderStorage();
     renderEngine();
+    renderModelDownloads();
     if (scan) renderScan();
+  }
+
+  function populateOtherSettings() {
+    if (otherSettingsPopulated || !S.settings) return;
+    if (!S.settings.strata || !S.settings.magnitude) return;
+    otherSettingsPopulated = true;
+    $('strata-port').value = S.settings.strata.port;
+    $('strata-profile').value = S.settings.strata.profile || '';
+    $('magnitude-port').value = S.settings.magnitude.port;
   }
 
   /* ---------- header / meta ---------- */
@@ -196,6 +217,33 @@
     return '';
   }
 
+  function engineProcessHtml(engine, process) {
+    if (!engine.start_supported || !process) return '';
+    const state = process.state || 'stopped';
+    const running = state === 'running';
+    const failed = state === 'failed';
+    const pill = '<span class="pill ' + (running ? 'accent' : (failed ? 'danger' : '')) + '">' + (running ? 'Running' : (failed ? 'Failed' : 'Stopped')) + '</span>';
+    const pid = process.pid ? '<span class="hint">PID ' + esc(process.pid) + '</span>' : '';
+    const endpoint = process.endpoint ? '<div class="engine-meta"><span class="mono">' + esc(process.endpoint) + '</span></div>' : '';
+    const error = process.error ? '<p class="alert">' + esc(process.error) + ' Last log lines are below.</p>' : '';
+    const logText = (process.log_tail && process.log_tail.length) ? process.log_tail.join('\n') : 'No log lines yet.';
+    const open = openLogs[engine.id] ? ' open' : '';
+    return (
+      '<div class="engine-process">' +
+        '<div class="engine-state">' + pill + pid + '</div>' +
+        '<div class="btn-row">' +
+          '<button type="button" class="btn primary" data-action="engine-start" data-engine="' + esc(engine.id) + '"' + (running ? ' disabled' : '') + '>Start</button>' +
+          '<button type="button" class="btn danger" data-action="engine-stop" data-engine="' + esc(engine.id) + '"' + (running ? '' : ' disabled') + '>Stop</button>' +
+        '</div>' +
+      '</div>' +
+      endpoint + error +
+      '<details class="engine-log-details" data-log-engine="' + esc(engine.id) + '"' + open + '>' +
+        '<summary>Log <span class="hint mono">' + esc(process.log_file || '') + '</span></summary>' +
+        '<pre class="log engine-card-log" tabindex="0">' + esc(logText) + '</pre>' +
+      '</details>'
+    );
+  }
+
   function renderEngines() {
     const enginesHtml = S.engines.map((engine) => {
       const installed = engine.installed;
@@ -204,6 +252,7 @@
       let stateLine = '';
       let actionHtml = '';
       let progressHtml = '';
+      let processHtml = '';
       let clickable = '';
 
       if (installed) {
@@ -215,6 +264,7 @@
         } else {
           actionHtml = '<span class="hint">Installed outside Jarvis\'s models folder. Remove it with its own installer.</span>';
         }
+        processHtml = engineProcessHtml(engine, engine.process);
       } else {
         stateLine = '<div class="engine-meta"><span class="pill">Not installed</span> Press this card or Download to see the latest GitHub release.</div>';
         clickable = ' clickable';
@@ -240,6 +290,7 @@
               '<p class="engine-desc">' + esc(engine.summary) + '</p>' +
               stateLine +
               progressHtml +
+              processHtml +
               '<p class="hint engine-note">' + esc(engine.note) + '</p>' +
             '</div>' +
             '<div class="engine-actions">' + actionHtml + '</div>' +
@@ -247,7 +298,10 @@
         '</article>'
       );
     }).join('');
-    if (changed('engines', enginesHtml)) $('engine-list').innerHTML = enginesHtml;
+    if (changed('engines', enginesHtml)) {
+      $('engine-list').innerHTML = enginesHtml;
+      $('engine-list').querySelectorAll('.engine-card-log').forEach((pre) => { pre.scrollTop = pre.scrollHeight; });
+    }
   }
 
   /* ---------- models folder ---------- */
@@ -380,6 +434,111 @@
     }
   }
 
+  /* ---------- live monitor ---------- */
+
+  function setBig(id, text, muted) {
+    const el = $(id);
+    if (el.textContent !== text) el.textContent = text;
+    el.className = 'mon-big' + (muted ? ' muted' : '');
+  }
+
+  function setBar(id, percentUsed, warnAt) {
+    const bar = $(id);
+    const pct = Math.max(0, Math.min(100, Number(percentUsed) || 0));
+    bar.style.width = pct.toFixed(1) + '%';
+    bar.className = 'mon-fill' + (pct >= warnAt ? ' warn' : '');
+  }
+
+  function pctText(value) {
+    return (Math.round((Number(value) || 0) * 10) / 10).toFixed(1) + '%';
+  }
+
+  function renderMonitor() {
+    if (!M) return;
+    const thresholds = M.thresholds || { vram_warn_percent: 90, context_warn_percent: 85 };
+    const warnBox = $('monitor-warnings');
+    const warnings = M.warnings || [];
+    if (warnings.length) {
+      warnBox.hidden = false;
+      const warnHtml = warnings.map((line) => '<p>' + esc(line) + '</p>').join('');
+      if (changed('mon-warnings', warnHtml)) warnBox.innerHTML = warnHtml;
+    } else {
+      warnBox.hidden = true;
+    }
+
+    const c = M.context || {};
+    if (c.reported) {
+      setBig('mon-context-big', Number(c.left_tokens).toLocaleString() + ' tokens left', false);
+      setBar('mon-context-bar', c.percent_used, thresholds.context_warn_percent);
+      setText('mon-context-sub', Number(c.used_tokens).toLocaleString() + ' of ' + Number(c.total_tokens).toLocaleString() + ' tokens used (' + pctText(c.percent_used) + ')');
+    } else {
+      setBig('mon-context-big', 'Not reported', true);
+      setBar('mon-context-bar', 0, 101);
+      let sub = '';
+      if (c.model) sub = 'Model: ' + c.model;
+      else if (c.engine_name) sub = c.engine_name;
+      if (c.total_tokens) sub += (sub ? ' · ' : '') + 'Context limit ' + Number(c.total_tokens).toLocaleString() + ' tokens';
+      setText('mon-context-sub', sub);
+    }
+    setText('mon-context-note', c.note || '');
+
+    const v = M.vram || {};
+    if (v.reported) {
+      setBig('mon-vram-big', humanBytes(v.used_bytes) + ' / ' + humanBytes(v.total_bytes), false);
+      setBar('mon-vram-bar', v.percent_used, thresholds.vram_warn_percent);
+      setText('mon-vram-sub', (v.gpu_name ? v.gpu_name + ' · ' : '') + pctText(v.percent_used) + ' used');
+    } else {
+      setBig('mon-vram-big', 'Not reported', true);
+      setBar('mon-vram-bar', 0, 101);
+      setText('mon-vram-sub', v.total_bytes ? humanBytes(v.total_bytes) + ' total VRAM' : (v.gpu_name || ''));
+    }
+    setText('mon-vram-note', v.note || '');
+
+    const pw = M.power || {};
+    if (pw.reported) {
+      setBig('mon-power-big', (Math.round((Number(pw.watts) || 0) * 10) / 10).toFixed(1) + ' W', false);
+      setText('mon-power-sub', 'Live power draw');
+    } else {
+      setBig('mon-power-big', 'Not reported', true);
+      setText('mon-power-sub', 'No power reading from this PC');
+    }
+    setText('mon-power-note', pw.note || '');
+
+    const ram = M.ram || {};
+    if (ram.reported) {
+      setBig('mon-ram-big', humanBytes(ram.used_bytes) + ' / ' + humanBytes(ram.total_bytes), false);
+      setBar('mon-ram-bar', ram.percent_used, 101);
+      setText('mon-ram-sub', pctText(ram.percent_used) + ' used');
+    } else {
+      setBig('mon-ram-big', 'Not reported', true);
+      setBar('mon-ram-bar', 0, 101);
+      setText('mon-ram-sub', '');
+    }
+    setText('mon-ram-note', ram.note || '');
+
+    const running = M.running_engines || [];
+    const runningNames = running.map((e) => e.name + (e.pid ? ' (PID ' + e.pid + ')' : ''));
+    setText('mon-model-name', M.loaded_model || (running.length ? 'Model not reported' : 'No model loaded'));
+    setText('mon-model-sub', running.length ? 'Running: ' + runningNames.join(', ') : 'No Jarvis engine is running');
+    setText('mon-model-note', M.loaded_engine
+      ? 'Model reported by ' + M.loaded_engine + '.'
+      : (running.length ? (c.note || '') : 'Start an engine in Engines to load a model.'));
+
+    $('monitor-unload-btn').disabled = running.length === 0;
+    setText('mon-unload-note', running.length
+      ? 'Stops ' + running.map((e) => e.name).join(', ') + ' and frees its memory before you play.'
+      : 'No model is loaded. Start an engine in Engines first.');
+
+    if (!monitorSettingsPopulated) {
+      monitorSettingsPopulated = true;
+      $('mon-vram-mark').value = thresholds.vram_warn_percent;
+      $('mon-context-mark').value = thresholds.context_warn_percent;
+    }
+    setText('monitor-sources',
+      'Context: ' + (c.reported ? 'read from llama-server /props and /slots' : 'from the running engine when it reports it') +
+      '. VRAM total: the shared Windows GPU sensor package used by resource-engine; VRAM used: Windows GPU Process Memory counters for the running Jarvis engine. RAM: Windows physical memory or Linux /proc/meminfo. Power: nvidia-smi or a Linux hwmon sensor when present. No value is estimated.');
+  }
+
   /* ---------- model checker ---------- */
 
   async function scanFolderNow(folder) {
@@ -454,6 +613,81 @@
     } catch (error) {
       note(error.message, 'error');
     }
+  }
+
+  /* ---------- model downloads ---------- */
+
+  function renderModelDownloads() {
+    if (!S) return;
+    const free = Number(S.storage && S.storage.available_bytes) || 0;
+    const reserve = Number(S.reserve_bytes) || 0;
+    const html = (S.models || []).map((model) => {
+      const dl = model.download;
+      if (!dl) {
+        return (
+          '<div class="model-row download-row"><div class="grow">' +
+            '<div class="name">' + esc(model.name) + '</div>' +
+            '<div class="details">No stable direct download for this model.</div>' +
+          '</div></div>'
+        );
+      }
+      const job = model.download_job;
+      const needed = Number(dl.size_bytes) + reserve;
+      const enough = free >= needed;
+      const found = model.detected;
+      const active = job && (job.phase === 'downloading' || job.phase === 'verifying' || job.phase === 'extracting');
+      const selected = model.selected === 'main' ? 'Main brain' : (model.selected === 'bigger' ? 'Bigger brain' : '');
+      const selectedPill = selected
+        ? ' <span class="pill ' + (model.selected === 'bigger' ? 'lilac' : 'accent') + '">' + esc(selected) + '</span>'
+        : '';
+      const foundPill = found
+        ? ' <span class="pill ok">Found: ' + esc(found.name) + '</span>'
+        : '';
+      const diskLine = enough
+        ? '<span class="disk-ok">Disk OK</span> ' + humanBytes(free) + ' free — needs ' + esc(model.size_text) + ' plus ' + humanBytes(reserve) + ' kept free.'
+        : '<span class="disk-bad">Not enough disk space</span> ' + humanBytes(free) + ' free — needs ' + esc(model.size_text) + ' plus ' + humanBytes(reserve) + ' kept free. Free up space first.';
+      let progressHtml = '';
+      if (job) {
+        let line = '';
+        if (job.phase === 'downloading') line = 'Downloading ' + job.asset_name + ' — ' + Math.round(job.percent) + '% (' + humanBytes(job.bytes) + ' of ' + humanBytes(job.total) + ')';
+        else if (job.phase === 'verifying') line = 'Checking size and SHA-256…';
+        else if (job.phase === 'extracting') line = 'Saving ' + job.asset_name + ' to the models folder…';
+        if (line) {
+          progressHtml = '<div class="engine-progress">' + esc(line) + '</div>' +
+            '<div class="progress"><div class="bar" style="width:' + Math.max(0, Math.min(100, Number(job.percent) || 0)).toFixed(1) + '%"></div></div>';
+        } else if (job.phase === 'error') {
+          progressHtml = '<div class="engine-progress failed">Download failed: ' + esc(job.message) + '</div>';
+        } else if (job.phase === 'done') {
+          progressHtml = '<div class="engine-progress">' + esc(job.message) + '</div>';
+        }
+      }
+      let button;
+      if (active) {
+        button = '<button type="button" class="btn primary" disabled>Downloading…</button>';
+      } else if (!enough) {
+        button = '<button type="button" class="btn primary" disabled>Download</button>';
+      } else {
+        const retry = job && job.phase === 'error';
+        button = '<button type="button" class="btn ' + (retry ? 'primary' : 'secondary') + '" data-action="model-download" data-model="' + esc(model.id) + '">' + (retry ? 'Retry download' : (found ? 'Download again' : 'Download')) + '</button>';
+      }
+      const sha = dl.sha256
+        ? 'SHA-256 <code class="sha">' + esc(dl.sha256) + '</code> — checked after download.'
+        : 'The source publishes no SHA-256 for this file; Jarvis checks the size only.';
+      return (
+        '<div class="model-row download-row">' +
+          '<div class="grow">' +
+            '<div class="name">' + esc(model.name) + selectedPill + foundPill + '</div>' +
+            '<div class="details">' + esc(model.quant) + ' · ' + esc(model.size_text) + ' (' + Number(dl.size_bytes).toLocaleString() + ' bytes) · RAM ~' + gb(model.ram_gb) + ' GB · VRAM ~' + gb(model.vram_gb) + ' GB · ' + esc(model.license) + '</div>' +
+            '<div class="details">File <code>' + esc(dl.file) + '</code> in <code>' + esc(dl.repo) + '</code> · <a href="' + esc(dl.url) + '" target="_blank" rel="noreferrer">Hugging Face file</a></div>' +
+            '<div class="details">' + sha + '</div>' +
+            '<div class="details">' + diskLine + '</div>' +
+            progressHtml +
+          '</div>' +
+          '<div class="actions">' + button + '</div>' +
+        '</div>'
+      );
+    }).join('');
+    if (changed('model-downloads', html)) $('model-downloads').innerHTML = html;
   }
 
   /* ---------- engine download dialog ---------- */
@@ -700,6 +934,24 @@
       } catch (error) { note(error.message, 'error'); }
     } else if (action === 'engine-open') {
       openEngineDialog(target.dataset.engine);
+    } else if (action === 'engine-start' || action === 'engine-stop') {
+      event.stopPropagation();
+      const id = target.dataset.engine;
+      const engine = findEngine(id);
+      try {
+        await api('/api/engines/' + encodeURIComponent(id) + '/' + (action === 'engine-start' ? 'start' : 'stop'), { method: 'POST' });
+        note((engine ? engine.name : id) + (action === 'engine-start' ? ' start requested. The log shows what happens.' : ' stopped.'));
+      } catch (error) { note(error.message, 'error'); }
+      await refresh(true);
+    } else if (action === 'model-download') {
+      const id = target.dataset.model;
+      const model = modelById(id);
+      target.disabled = true;
+      try {
+        await api('/api/models/' + encodeURIComponent(id) + '/download', { method: 'POST' });
+        note('Downloading ' + (model ? model.name : id) + '. Progress is shown in the Model checker.');
+      } catch (error) { note(error.message, 'error'); }
+      await refresh(true);
     } else if (action === 'engine-remove') {
       event.stopPropagation();
       const engine = findEngine(target.dataset.engine);
@@ -820,6 +1072,58 @@
       await refresh(true);
     } catch (error) { note(error.message, 'error'); }
   });
+
+  $('monitor-unload-btn').addEventListener('click', async () => {
+    const running = (M && M.running_engines) || [];
+    if (!running.length) return;
+    const names = running.map((engine) => engine.name).join(', ');
+    if (!window.confirm('Unload the model and stop ' + names + '?\n\nThis frees VRAM and RAM before you play games. You can start the engine again in Engines.')) return;
+    try {
+      const result = await api('/api/monitor/unload', { method: 'POST' });
+      note(result.message || 'Model unloaded.');
+    } catch (error) { note(error.message, 'error'); }
+    await refresh(true);
+  });
+  $('monitor-marks-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const body = {
+      vram_warn_percent: parseInt($('mon-vram-mark').value, 10),
+      context_warn_percent: parseInt($('mon-context-mark').value, 10)
+    };
+    try {
+      const result = await api('/api/monitor/settings', { method: 'POST', body: body });
+      note(result.message || 'Warning marks saved.');
+      await refresh(true);
+    } catch (error) { note(error.message, 'error'); }
+  });
+  $('strata-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const port = parseInt($('strata-port').value, 10);
+    const profile = $('strata-profile').value.trim();
+    try {
+      const result = await api('/api/engines/strata/settings', {
+        method: 'POST',
+        body: { port: port, profile: profile === '' ? null : profile }
+      });
+      note(result.message || 'Strata settings saved.');
+      otherSettingsPopulated = false;
+      await refresh(true);
+    } catch (error) { note(error.message, 'error'); }
+  });
+  $('magnitude-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const port = parseInt($('magnitude-port').value, 10);
+    try {
+      const result = await api('/api/engines/magnitude/settings', { method: 'POST', body: { port: port } });
+      note(result.message || 'Magnitude settings saved.');
+      otherSettingsPopulated = false;
+      await refresh(true);
+    } catch (error) { note(error.message, 'error'); }
+  });
+  $('engine-list').addEventListener('toggle', (event) => {
+    const details = event.target && event.target.closest ? event.target.closest('details[data-log-engine]') : null;
+    if (details) openLogs[details.dataset.logEngine] = details.open;
+  }, true);
 
   $('dlg-go').addEventListener('click', onDialogButton);
   $('dlg-close').addEventListener('click', () => $('engine-dialog').close());

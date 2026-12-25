@@ -25,7 +25,13 @@ const LEGACY_KEYS: &[&str] = &[
     "jarvis.host.engine_updates",
     "jarvis.host.push_to_talk_hotkey",
     "appearance.theme",
+    "clipboard.hotkey",
+    "screenshot.hotkey",
+    "performance.mode",
 ];
+
+pub const DEFAULT_VRAM_WARN_PERCENT: u8 = 90;
+pub const DEFAULT_CONTEXT_WARN_PERCENT: u8 = 85;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeadlessConfig {
@@ -50,13 +56,97 @@ impl Default for HeadlessConfig {
     }
 }
 
+/// High-water marks for the Monitor warning line, in percent of capacity.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MonitorConfig {
+    pub vram_warn_percent: u8,
+    pub context_warn_percent: u8,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            vram_warn_percent: DEFAULT_VRAM_WARN_PERCENT,
+            context_warn_percent: DEFAULT_CONTEXT_WARN_PERCENT,
+        }
+    }
+}
+
+impl MonitorConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("VRAM warning", self.vram_warn_percent),
+            ("Context warning", self.context_warn_percent),
+        ] {
+            if !(1..=100).contains(&value) {
+                return Err(format!("{name} must be between 1 and 100 percent."));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Strata headless start: its terminal package runs `strata serve` with a run
+/// config written by Strata. `None` profile finds the newest one in Strata's
+/// own install folder.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StrataConfig {
+    pub port: u16,
+    #[serde(default)]
+    pub profile: Option<PathBuf>,
+}
+
+impl Default for StrataConfig {
+    fn default() -> Self {
+        Self {
+            port: 8080,
+            profile: None,
+        }
+    }
+}
+
+/// Magnitude headless start: `magnitude serve`, with its port in the environment.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MagnitudeConfig {
+    pub port: u16,
+}
+
+impl Default for MagnitudeConfig {
+    fn default() -> Self {
+        Self { port: 10100 }
+    }
+}
+
+fn default_version() -> u32 {
+    SETTINGS_VERSION
+}
+
+fn default_main_brain() -> String {
+    crate::catalog::DEFAULT_MAIN_BRAIN.to_string()
+}
+
+fn default_bigger_brain() -> String {
+    crate::catalog::DEFAULT_BIGGER_BRAIN.to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JarvisSettings {
+    #[serde(default = "default_version")]
     pub version: u32,
+    #[serde(default = "default_main_brain")]
     pub main_brain: String,
+    #[serde(default = "default_bigger_brain")]
     pub bigger_brain: String,
+    #[serde(default)]
     pub models_dir: PathBuf,
+    #[serde(default)]
     pub engine: HeadlessConfig,
+    #[serde(default)]
+    pub strata: StrataConfig,
+    #[serde(default)]
+    pub magnitude: MagnitudeConfig,
+    #[serde(default)]
+    pub monitor: MonitorConfig,
     #[serde(default)]
     pub imported_models: Vec<crate::scanner::ImportedModel>,
     /// Explicit `llama-server` path. `None` finds the engine in the models folder or PATH.
@@ -122,6 +212,7 @@ impl Paths {
         let dir = config_file
             .parent()
             .map(Path::to_path_buf)
+            .filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or_else(|| PathBuf::from("."));
         Self {
             config_file,
@@ -129,6 +220,27 @@ impl Paths {
             api_key_file: dir.join("llama-api-key.txt"),
             engine_log: dir.join("engine.log"),
             legacy_lyfeos,
+        }
+    }
+
+    /// Paths beside one named settings file, such as jarvis-host `--settings`.
+    /// The default models folder is next to the file; an existing settings
+    /// file's own `models_dir` still wins.
+    pub fn for_config(config_file: PathBuf, legacy_lyfeos: Option<PathBuf>) -> Self {
+        let dir = config_file
+            .parent()
+            .map(Path::to_path_buf)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self::custom(config_file, dir.join("models"), legacy_lyfeos)
+    }
+
+    /// One log file per managed engine; llama.cpp keeps the original name.
+    pub fn engine_log_for(&self, engine_id: &str) -> PathBuf {
+        if engine_id == "llama.cpp" {
+            self.engine_log.clone()
+        } else {
+            self.engine_log.with_file_name(format!("engine-{engine_id}.log"))
         }
     }
 }
@@ -141,6 +253,9 @@ impl JarvisSettings {
             bigger_brain: crate::catalog::DEFAULT_BIGGER_BRAIN.to_string(),
             models_dir,
             engine: HeadlessConfig::default(),
+            strata: StrataConfig::default(),
+            magnitude: MagnitudeConfig::default(),
+            monitor: MonitorConfig::default(),
             imported_models: Vec::new(),
             llama_server_path: None,
             legacy_lyfeos: BTreeMap::new(),
@@ -263,6 +378,7 @@ fn read_legacy_lyfeos(path: &Path) -> Result<(BTreeMap<String, Value>, Option<St
                     LEGACY_KEYS.contains(&key.as_str())
                         || key.starts_with("echo.")
                         || key.starts_with("jarvis.")
+                        || key.starts_with("hotkeys.")
                 })
                 .cloned()
                 .collect()
@@ -390,9 +506,60 @@ mod tests {
         settings.main_brain = "qwen3-1.7b".to_string();
         settings.engine.port = 9940;
         settings.engine.gpu_device = Some("Vulkan0".to_string());
+        settings.monitor.vram_warn_percent = 80;
+        settings.monitor.context_warn_percent = 75;
+        settings.strata.port = 8081;
+        settings.magnitude.port = 10101;
         settings.save(&paths).unwrap();
         let (loaded, status) = JarvisSettings::load(&paths).unwrap();
         assert!(!status.created);
         assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn minimal_jarvis_file_uses_sensible_defaults_and_threshold_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(
+            &file,
+            r#"{"version": 1, "legacy_lyfeos": {"jarvis.host.dflash2": true}}"#,
+        )
+        .unwrap();
+        let paths = Paths::custom(file, dir.path().join("models"), None);
+        let (settings, status) = JarvisSettings::load(&paths).unwrap();
+        assert!(!status.created);
+        assert_eq!(settings.main_brain, crate::catalog::DEFAULT_MAIN_BRAIN);
+        assert_eq!(settings.bigger_brain, crate::catalog::DEFAULT_BIGGER_BRAIN);
+        assert_eq!(settings.monitor.vram_warn_percent, 90);
+        assert_eq!(settings.monitor.context_warn_percent, 85);
+        assert_eq!(settings.strata.port, 8080);
+        assert_eq!(settings.magnitude.port, 10100);
+        assert_eq!(settings.legacy_lyfeos.get("jarvis.host.dflash2"), Some(&Value::Bool(true)));
+        assert_eq!(PathBuf::from(&settings.models_dir), dir.path().join("models"));
+        assert!(settings.monitor.validate().is_ok());
+        let mut bad = MonitorConfig { vram_warn_percent: 0, context_warn_percent: 85 };
+        assert!(bad.validate().is_err());
+        bad.vram_warn_percent = 101;
+        assert!(bad.validate().is_err());
+        bad.vram_warn_percent = 100;
+        assert!(bad.validate().is_ok());
+    }
+
+    #[test]
+    fn engine_logs_and_hotkeys_are_kept_per_engine_and_imported() {
+        let paths = Paths::custom(
+            PathBuf::from("/tmp/j/config/settings.json"),
+            PathBuf::from("/tmp/j/models"),
+            None,
+        );
+        assert_eq!(paths.engine_log_for("llama.cpp"), paths.engine_log);
+        assert_eq!(
+            paths.engine_log_for("strata"),
+            PathBuf::from("/tmp/j/config/engine-strata.log")
+        );
+        assert_eq!(
+            Paths::for_config(PathBuf::from("/tmp/j/config/settings.json"), None).api_key_file,
+            PathBuf::from("/tmp/j/config/llama-api-key.txt")
+        );
     }
 }

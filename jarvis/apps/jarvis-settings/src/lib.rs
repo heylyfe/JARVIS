@@ -2,9 +2,12 @@
 //! headless engine control. All state is saved in Jarvis's own settings file,
 //! never in the LyfeOS settings file.
 
+pub mod backend;
 pub mod catalog;
 pub mod download;
 pub mod engine;
+pub mod hardware;
+pub mod monitor;
 pub mod release;
 pub mod scanner;
 pub mod server;

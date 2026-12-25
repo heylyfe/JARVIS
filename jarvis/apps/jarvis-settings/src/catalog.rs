@@ -4,8 +4,23 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+use crate::scanner::{self, ScanFinding};
+use crate::settings::JarvisSettings;
+
 pub const DEFAULT_MAIN_BRAIN: &str = "lfm3-1.7b";
 pub const DEFAULT_BIGGER_BRAIN: &str = "gemma4-12b";
+
+/// A stable direct Hugging Face file for a catalog model. Every field was
+/// checked against the Hugging Face model tree: exact byte size and the
+/// published SHA-256 (LFS oid).
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ModelDownload {
+    pub repo: &'static str,
+    pub file: &'static str,
+    pub url: &'static str,
+    pub size_bytes: u64,
+    pub sha256: Option<&'static str>,
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ModelChoice {
@@ -27,6 +42,8 @@ pub struct ModelChoice {
     /// Lower-case words to look for in a model file name. A `+` joins words
     /// that must all be present (`gemma+12b`).
     pub match_keywords: &'static [&'static str],
+    /// Stable direct GGUF download, or `None` when the source has none.
+    pub download: Option<ModelDownload>,
 }
 
 pub const MODELS: &[ModelChoice] = &[
@@ -38,13 +55,20 @@ pub const MODELS: &[ModelChoice] = &[
         tag: "Recommended main brain",
         params: "1.7B",
         quant: "Q4_K_M",
-        size_bytes: 1_100_000_000,
+        size_bytes: 1_099_627_808,
         ram_gb: 1.5,
         vram_gb: 2.0,
         license: "LFM Open License 1.0",
         source_url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF",
         summary: "Small, fast main brain. Quick commands and short spoken replies.",
         match_keywords: &["lfm3", "lfm-3", "lfm+1.7b"],
+        download: Some(ModelDownload {
+            repo: "LiquidAI/LFM3-1.7B-GGUF",
+            file: "LFM3-1.7B-Q4_K_M.gguf",
+            url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf",
+            size_bytes: 1_099_627_808,
+            sha256: Some("3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"),
+        }),
     },
     ModelChoice {
         id: "gemma4-12b",
@@ -54,13 +78,20 @@ pub const MODELS: &[ModelChoice] = &[
         tag: "Recommended bigger brain",
         params: "12B",
         quant: "Q4_K",
-        size_bytes: 7_400_000_000,
+        size_bytes: 7_381_382_240,
         ram_gb: 9.0,
         vram_gb: 9.0,
         license: "Gemma 4 terms (tested file: Apache-2.0)",
-        source_url: "https://huggingface.co/models?search=gemma-4-12b",
+        source_url: "https://huggingface.co/huihui-ai/Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-GGUF",
         summary: "Bigger, better brain for long or hard requests. The tested Q4_K file is about 7.4 GB.",
         match_keywords: &["gemma+12b"],
+        download: Some(ModelDownload {
+            repo: "huihui-ai/Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-GGUF",
+            file: "Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf",
+            url: "https://huggingface.co/huihui-ai/Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-GGUF/resolve/main/Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf",
+            size_bytes: 7_381_382_240,
+            sha256: Some("8cfe39c96b966b2bc99d908315404914e9128fb35e134ca36f1a199507d6da6b"),
+        }),
     },
     ModelChoice {
         id: "qwen3-1.7b",
@@ -70,13 +101,20 @@ pub const MODELS: &[ModelChoice] = &[
         tag: "",
         params: "1.7B",
         quant: "Q4_K_M",
-        size_bytes: 1_100_000_000,
+        size_bytes: 1_107_409_472,
         ram_gb: 1.5,
         vram_gb: 2.0,
         license: "Apache-2.0",
-        source_url: "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF",
+        source_url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF",
         summary: "Strong small all-rounder; good at structured commands and a free fallback.",
         match_keywords: &["qwen3+1.7b", "qwen-3-1.7b"],
+        download: Some(ModelDownload {
+            repo: "unsloth/Qwen3-1.7B-GGUF",
+            file: "Qwen3-1.7B-Q4_K_M.gguf",
+            url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+            size_bytes: 1_107_409_472,
+            sha256: Some("b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897"),
+        }),
     },
     ModelChoice {
         id: "granite-4.0-1b",
@@ -85,14 +123,21 @@ pub const MODELS: &[ModelChoice] = &[
         slot: "other",
         tag: "",
         params: "1B",
-        quant: "Q4",
-        size_bytes: 800_000_000,
+        quant: "Q4_K_M",
+        size_bytes: 1_023_645_440,
         ram_gb: 1.2,
         vram_gb: 1.5,
         license: "Apache-2.0",
-        source_url: "https://huggingface.co/models?search=granite-4.0-1b%20gguf",
+        source_url: "https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF",
         summary: "Permissive enterprise model; steady at tool calls with a small memory footprint.",
         match_keywords: &["granite+1b", "granite-4.0-1b"],
+        download: Some(ModelDownload {
+            repo: "ibm-granite/granite-4.0-1b-GGUF",
+            file: "granite-4.0-1b-Q4_K_M.gguf",
+            url: "https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF/resolve/main/granite-4.0-1b-Q4_K_M.gguf",
+            size_bytes: 1_023_645_440,
+            sha256: Some("22ec0f9cc99a90185312de3c882c84e7bd6789bdd050389844380a01a831d7f1"),
+        }),
     },
     ModelChoice {
         id: "smollm2-1.7b",
@@ -102,13 +147,20 @@ pub const MODELS: &[ModelChoice] = &[
         tag: "",
         params: "1.7B",
         quant: "Q4_K_M",
-        size_bytes: 1_060_000_000,
+        size_bytes: 1_055_609_536,
         ram_gb: 1.5,
         vram_gb: 2.0,
         license: "Apache-2.0",
         source_url: "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF",
         summary: "Tiny general model; a good fallback when memory is tight.",
         match_keywords: &["smollm2"],
+        download: Some(ModelDownload {
+            repo: "HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF",
+            file: "smollm2-1.7b-instruct-q4_k_m.gguf",
+            url: "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF/resolve/main/smollm2-1.7b-instruct-q4_k_m.gguf",
+            size_bytes: 1_055_609_536,
+            sha256: Some("decd2598bc2c8ed08c19adc3c8fdd461ee19ed5708679d1c54ef54a5a30d4f33"),
+        }),
     },
     ModelChoice {
         id: "qwen3-0.6b",
@@ -118,13 +170,20 @@ pub const MODELS: &[ModelChoice] = &[
         tag: "",
         params: "0.6B",
         quant: "Q4_K_M",
-        size_bytes: 400_000_000,
+        size_bytes: 396_705_472,
         ram_gb: 0.8,
         vram_gb: 1.0,
         license: "Apache-2.0",
-        source_url: "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF",
+        source_url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF",
         summary: "Lightest option; the fastest replies, with less accuracy on hard requests.",
         match_keywords: &["qwen3+0.6b", "qwen-3-0.6b"],
+        download: Some(ModelDownload {
+            repo: "unsloth/Qwen3-0.6B-GGUF",
+            file: "Qwen3-0.6B-Q4_K_M.gguf",
+            url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
+            size_bytes: 396_705_472,
+            sha256: Some("ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"),
+        }),
     },
 ];
 
@@ -292,30 +351,30 @@ const MAGNITUDE: &[AssetRule] = &[
     AssetRule {
         os: "linux",
         arch: "x86_64",
-        contains: "magnitude-cli-linux-x64-gnu",
-        exclude: &["cli-only", "desktop"],
-        label: "Magnitude CLI server (headless)",
+        contains: "magnitude-cli-only-linux-x64-gnu",
+        exclude: &["desktop"],
+        label: "Magnitude CLI server (complete package, headless)",
     },
     AssetRule {
         os: "linux",
         arch: "aarch64",
-        contains: "magnitude-cli-linux-arm64-gnu",
-        exclude: &["cli-only", "desktop"],
-        label: "Magnitude CLI server (headless)",
+        contains: "magnitude-cli-only-linux-arm64-gnu",
+        exclude: &["desktop"],
+        label: "Magnitude CLI server (complete package, headless)",
     },
     AssetRule {
         os: "windows",
         arch: "x86_64",
-        contains: "magnitude-cli-windows-x64-msvc",
-        exclude: &["cli-only", "desktop"],
-        label: "Magnitude CLI server (headless)",
+        contains: "magnitude-cli-only-windows-x64-msvc",
+        exclude: &["desktop"],
+        label: "Magnitude CLI server (complete package, headless)",
     },
     AssetRule {
         os: "windows",
         arch: "aarch64",
-        contains: "magnitude-cli-windows-arm64-msvc",
-        exclude: &["cli-only", "desktop"],
-        label: "Magnitude CLI server (headless)",
+        contains: "magnitude-cli-only-windows-arm64-msvc",
+        exclude: &["desktop"],
+        label: "Magnitude CLI server (complete package, headless)",
     },
 ];
 
@@ -367,22 +426,22 @@ pub const ENGINES: &[EngineChoice] = &[
         name: "Strata",
         role: "External local engine",
         repo: "Niko1221/Strata",
-        summary: "The Strata backend over its local API. Jarvis downloads the headless control package, not the desktop window.",
-        managed_headless: false,
+        summary: "The Strata backend over its local API. Jarvis downloads the headless control package, not the desktop window, and starts it headless on loopback.",
+        managed_headless: true,
         binary_names: &["strata-control", "strata"],
         rules: STRATA,
-        note: "Strata control package from the latest Strata release. Start and stop for Strata stays in its own control program for now.",
+        note: "Strata control package from the latest Strata release. Start runs the installed Strata terminal package with `strata serve` on loopback, using your saved Strata run config.",
     },
     EngineChoice {
         id: "magnitude",
         name: "Magnitude",
         role: "External local engine",
         repo: "magnitudedev/magnitude",
-        summary: "Magnitude's local backend for the bigger brain. Jarvis downloads the headless CLI package, not the desktop app.",
-        managed_headless: false,
+        summary: "Magnitude's local backend for the bigger brain. Jarvis downloads the complete headless CLI package, not the desktop app, and starts it headless on loopback.",
+        managed_headless: true,
         binary_names: &["magnitude", "magnitude-cli"],
         rules: MAGNITUDE,
-        note: "Magnitude CLI package from the latest GitHub release. Run it separately; Jarvis connects to its local address.",
+        note: "Magnitude CLI-only package from the latest GitHub release. Start runs `magnitude serve` on loopback; stop asks it to shut down.",
     },
     EngineChoice {
         id: "unsloth-studio",
@@ -407,8 +466,54 @@ pub fn engine(id: &str) -> Option<&'static EngineChoice> {
 }
 
 /// Where downloaded engines live: `<models folder>/engines/<engine id>`.
+/// Magnitude must sit under `.../cli/<version>/` to find its own service.
 pub fn engine_root(models_dir: &Path, engine_id: &str) -> PathBuf {
-    models_dir.join("engines").join(engine_id)
+    if engine_id == "magnitude" {
+        models_dir.join("engines").join(engine_id).join("cli")
+    } else {
+        models_dir.join("engines").join(engine_id)
+    }
+}
+
+/// The folder name for a release tag inside the engine folder. Magnitude tags
+/// look like `@magnitudedev/cli@0.3.52`; its folder is just `0.3.52`.
+pub fn install_tag(engine_id: &str, tag: &str) -> String {
+    if engine_id == "magnitude" {
+        let version = tag.rsplit('@').next().filter(|part| !part.is_empty());
+        return safe_component(version.unwrap_or(tag));
+    }
+    safe_component(tag)
+}
+
+/// Finds the model file for a brain: the models folder first, then imports.
+pub fn detect_model(
+    settings: &JarvisSettings,
+    choice: &ModelChoice,
+    folder_findings: &[ScanFinding],
+) -> Option<(PathBuf, bool, u64)> {
+    if let Some(finding) = folder_findings
+        .iter()
+        .find(|finding| finding.ok && model_matches(choice, &finding.name))
+    {
+        return Some((finding.path.clone(), finding.already_imported, finding.size_bytes));
+    }
+    for imported in &settings.imported_models {
+        if model_matches(choice, &imported.name) && Path::new(&imported.path).is_file() {
+            return Some((imported.path.clone(), true, imported.size_bytes));
+        }
+    }
+    None
+}
+
+/// Finds the model file for a brain in the current models folder and imports.
+pub fn find_model_file(settings: &JarvisSettings, choice: &ModelChoice) -> Option<PathBuf> {
+    let folder = scanner::scan_models_folder(
+        &settings.models_dir,
+        &settings.imported_models,
+        &settings.models_dir,
+    );
+    let findings = folder.map(|report| report.findings).unwrap_or_default();
+    detect_model(settings, choice, &findings).map(|(path, _, _)| path)
 }
 
 /// Reduces a release tag or file name to a safe single path component.
@@ -554,6 +659,13 @@ mod tests {
             assert!(choice.ram_gb > 0.0 && choice.vram_gb > 0.0);
             assert!(choice.source_url.starts_with("https://"));
             assert!(!choice.license.is_empty());
+            let download = choice.download.expect("verified direct download");
+            assert!(download.url.starts_with("https://huggingface.co/"));
+            assert!(download.url.ends_with(download.file));
+            assert_eq!(download.size_bytes, choice.size_bytes);
+            let sha = download.sha256.expect("published SHA-256");
+            assert_eq!(sha.len(), 64);
+            assert!(sha.bytes().all(|byte| byte.is_ascii_hexdigit()));
         }
     }
 
@@ -592,5 +704,36 @@ mod tests {
         }
         assert!(engine("strata").is_some());
         assert!(engine("nope").is_none());
+        assert!(engine("llama.cpp").unwrap().managed_headless);
+        assert!(engine("strata").unwrap().managed_headless);
+        assert!(engine("magnitude").unwrap().managed_headless);
+        assert!(!engine("unsloth-studio").unwrap().managed_headless);
+    }
+
+    #[test]
+    fn magnitude_archive_is_the_complete_cli_package_in_cli_version_layout() {
+        use crate::release::{candidate_assets, Asset};
+        let magnitude = engine("magnitude").unwrap();
+        let assets: Vec<Asset> = [
+            "magnitude-cli-linux-x64-gnu.tar.gz",
+            "magnitude-cli-only-linux-x64-gnu.tar.gz",
+            "magnitude-desktop-windows-x64-0.3.52.exe",
+        ]
+        .iter()
+        .map(|name| Asset {
+            name: name.to_string(),
+            size: 10,
+            digest: None,
+            browser_download_url: format!("https://github.com/example/{name}"),
+        })
+        .collect();
+        let picked = candidate_assets(magnitude, &assets, &Platform { os: "linux", arch: "x86_64" });
+        assert_eq!(picked[0].1.name, "magnitude-cli-only-linux-x64-gnu.tar.gz");
+        assert_eq!(install_tag("magnitude", "@magnitudedev/cli@0.3.52"), "0.3.52");
+        assert_eq!(install_tag("strata", "v0.2.42"), "v0.2.42");
+        assert_eq!(
+            engine_root(Path::new("/models"), "magnitude"),
+            Path::new("/models/engines/magnitude/cli")
+        );
     }
 }

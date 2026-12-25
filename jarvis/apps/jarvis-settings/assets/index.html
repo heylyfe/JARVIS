@@ -32,6 +32,7 @@
   <aside class="sidebar">
     <nav aria-label="Settings sections">
       <a href="#brain" class="nav-link active" data-nav="brain">Brain</a>
+      <a href="#monitor" class="nav-link" data-nav="monitor">Monitor</a>
       <a href="#engines" class="nav-link" data-nav="engines">Engines</a>
       <a href="#models-folder" class="nav-link" data-nav="models-folder">Models folder</a>
       <a href="#model-checker" class="nav-link" data-nav="model-checker">Model checker</a>
@@ -46,6 +47,80 @@
   <main>
     <p id="banner" class="banner" role="status" hidden></p>
     <p id="settings-note" class="hint settings-note"></p>
+
+    <!-- Monitor -->
+    <section id="monitor" class="section">
+      <div class="section-head">
+        <h2>Monitor</h2>
+        <p>Live values from this PC and the running engine: context left, VRAM, power draw, RAM and the loaded model. When this PC or engine does not report a value, it says so instead of showing a guess.</p>
+      </div>
+      <div id="monitor-warnings" class="monitor-warnings" role="alert" hidden></div>
+      <div class="monitor-grid">
+        <article class="card mon-tile" id="mon-context">
+          <div class="label">Context left</div>
+          <div class="mon-big" id="mon-context-big">Not reported</div>
+          <div class="mon-bar" aria-hidden="true"><div class="mon-fill" id="mon-context-bar"></div></div>
+          <div class="mon-sub" id="mon-context-sub"></div>
+          <div class="hint" id="mon-context-note"></div>
+        </article>
+        <article class="card mon-tile" id="mon-vram">
+          <div class="label">VRAM</div>
+          <div class="mon-big" id="mon-vram-big">Not reported</div>
+          <div class="mon-bar" aria-hidden="true"><div class="mon-fill" id="mon-vram-bar"></div></div>
+          <div class="mon-sub" id="mon-vram-sub"></div>
+          <div class="hint" id="mon-vram-note"></div>
+        </article>
+        <article class="card mon-tile" id="mon-power">
+          <div class="label">Power use</div>
+          <div class="mon-big" id="mon-power-big">Not reported</div>
+          <div class="mon-sub" id="mon-power-sub"></div>
+          <div class="hint" id="mon-power-note"></div>
+        </article>
+        <article class="card mon-tile" id="mon-ram">
+          <div class="label">RAM</div>
+          <div class="mon-big" id="mon-ram-big">Not reported</div>
+          <div class="mon-bar" aria-hidden="true"><div class="mon-fill" id="mon-ram-bar"></div></div>
+          <div class="mon-sub" id="mon-ram-sub"></div>
+          <div class="hint" id="mon-ram-note"></div>
+        </article>
+        <article class="card mon-tile" id="mon-model">
+          <div class="label">Loaded model</div>
+          <div class="mon-model-name" id="mon-model-name">No model loaded</div>
+          <div class="mon-sub" id="mon-model-sub"></div>
+          <div class="hint" id="mon-model-note"></div>
+        </article>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <div class="grow">
+            <h3>Free memory for games</h3>
+            <p class="hint" id="mon-unload-note">Unload the loaded model and stop its engine so games do not stutter.</p>
+          </div>
+          <div class="btn-row">
+            <button id="monitor-unload-btn" class="btn danger" type="button" disabled>Unload model</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Warning marks</h3>
+        <form id="monitor-marks-form" class="engine-form">
+          <label>Warn when VRAM is used (%)
+            <input id="mon-vram-mark" type="number" min="1" max="100" required>
+          </label>
+          <label>Warn when context is used (%)
+            <input id="mon-context-mark" type="number" min="1" max="100" required>
+          </label>
+          <div class="form-actions">
+            <button class="btn primary" type="submit">Save warning marks</button>
+          </div>
+        </form>
+        <p class="hint">A warning line appears at or above these high-water marks (defaults: 90% VRAM, 85% context). The marks are saved in Jarvis's settings file.</p>
+      </div>
+      <div class="card">
+        <h3>Where these values come from</h3>
+        <p class="hint" id="monitor-sources"></p>
+      </div>
+    </section>
 
     <!-- Brain -->
     <section id="brain" class="section">
@@ -65,6 +140,29 @@
       </div>
       <div class="card-list" id="engine-list"></div>
       <p class="hint">Each download comes from that engine's GitHub release, is checked against the release size and SHA-256, then unpacked into the models folder. A broken file is removed so you can retry.</p>
+      <div class="card">
+        <h3>Strata and Magnitude settings</h3>
+        <form id="strata-form" class="engine-form">
+          <label>Strata port
+            <input id="strata-port" type="number" min="1" max="65535" required>
+          </label>
+          <label>Strata run config (optional)
+            <input id="strata-profile" type="text" placeholder="Empty = newest strata-*.json in Strata's install folder" spellcheck="false" autocomplete="off">
+          </label>
+          <div class="form-actions">
+            <button class="btn primary" type="submit">Save Strata settings</button>
+          </div>
+        </form>
+        <form id="magnitude-form" class="engine-form">
+          <label>Magnitude port
+            <input id="magnitude-port" type="number" min="1" max="65535" required>
+          </label>
+          <div class="form-actions">
+            <button class="btn primary" type="submit">Save Magnitude settings</button>
+          </div>
+        </form>
+        <p class="hint">Strata starts with <code>strata serve --profile &lt;run config&gt; --host 127.0.0.1 --port &lt;port&gt; --output jsonl</code>. Magnitude starts with <code>magnitude serve</code> and <code>MAGNITUDE_PORT</code>. Both stay on loopback. Unsloth Studio is store-only and is never opened or started.</p>
+      </div>
     </section>
 
     <!-- Models folder -->
@@ -120,6 +218,11 @@
         </div>
         <div id="scan-results" class="card-list scan-results"></div>
       </div>
+      <div class="card" id="model-downloads-card">
+        <h3>Download recommended models</h3>
+        <p class="hint">Every recommended model has a stable direct GGUF link on Hugging Face. Jarvis checks the exact file size and the published SHA-256, keeps 256 MB free on disk, and removes a broken file so you can retry. Files are saved into your models folder.</p>
+        <div id="model-downloads" class="card-list"></div>
+      </div>
     </section>
 
     <!-- Storage -->
@@ -141,8 +244,8 @@
     <!-- Headless engine -->
     <section id="engine" class="section">
       <div class="section-head">
-        <h2>Headless engine</h2>
-        <p>Jarvis runs <code>llama-server</code> with <code>--no-webui</code>, bound to 127.0.0.1. No engine window and no Strata window open. Start it here and read the last log lines if it fails.</p>
+        <h2>llama.cpp headless engine</h2>
+        <p>Jarvis runs <code>llama-server</code> with <code>--no-webui</code>, bound to 127.0.0.1. No engine window opens. Start it here or in its Engines card and read the last log lines if it fails. Strata and Magnitude have the same Start, Stop and log controls in their Engines cards.</p>
       </div>
       <div class="card">
         <div class="row-between">

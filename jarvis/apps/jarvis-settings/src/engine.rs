@@ -1,5 +1,6 @@
-//! Starts and stops the local llama.cpp engine headless (no window, no web UI)
-//! and keeps the last lines of its log so a failed start shows why.
+//! Starts and stops managed local engines headless (no window, no web UI) and
+//! keeps the last lines of each log so a failed start shows why. llama.cpp,
+//! Strata and Magnitude all use the same process control.
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -102,6 +104,65 @@ pub fn llama_server_args(req: &StartRequest) -> Vec<String> {
         args.push(threads.to_string());
     }
     args
+}
+
+/// A headless engine start that is not llama.cpp. Strata and Magnitude only
+/// need a program, arguments, a few environment variables and a folder.
+#[derive(Clone, Debug)]
+pub struct LaunchRequest {
+    /// Short name used in log lines, such as `Strata`.
+    pub label: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub cwd: Option<PathBuf>,
+    pub port: u16,
+    pub model: Option<String>,
+    pub endpoint: Option<String>,
+    pub missing_hint: String,
+}
+
+impl LaunchRequest {
+    /// `strata serve --profile CONFIG --host 127.0.0.1 --port PORT --output jsonl`
+    pub fn strata(program: PathBuf, profile: &Path, port: u16) -> Self {
+        Self {
+            label: "Strata".to_string(),
+            program,
+            args: vec![
+                "serve".to_string(),
+                "--profile".to_string(),
+                profile.display().to_string(),
+                "--host".to_string(),
+                "127.0.0.1".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+                "--output".to_string(),
+                "jsonl".to_string(),
+            ],
+            env: Vec::new(),
+            cwd: None,
+            port,
+            model: None,
+            endpoint: Some(format!("http://127.0.0.1:{port}/v1")),
+            missing_hint: "Download the Strata engine first.".to_string(),
+        }
+    }
+
+    /// `magnitude serve` with MAGNITUDE_PORT; its own folder holds the service binary.
+    pub fn magnitude(program: PathBuf, port: u16) -> Self {
+        let cwd = program.parent().map(Path::to_path_buf);
+        Self {
+            label: "Magnitude".to_string(),
+            program,
+            args: vec!["serve".to_string()],
+            env: vec![("MAGNITUDE_PORT".to_string(), port.to_string())],
+            cwd,
+            port,
+            model: None,
+            endpoint: Some(format!("http://127.0.0.1:{port}/inference/v1")),
+            missing_hint: "Download the Magnitude engine first.".to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -289,12 +350,95 @@ impl HeadlessEngine {
             return Err("Engine state is unavailable.".to_string());
         }
 
+        let launch = LaunchRequest {
+            label: "llama.cpp".to_string(),
+            program: req.program.clone(),
+            args,
+            env: Vec::new(),
+            cwd: None,
+            port: req.port,
+            model: Some(req.model.display().to_string()),
+            endpoint: Some(format!("http://{}:{}/v1", req.host, req.port)),
+            missing_hint: String::new(),
+        };
+        let mut extra = vec![format!(
+            "[jarvis-settings] Starting {} headless on {}:{} ({} context tokens).",
+            req.program.display(),
+            req.host,
+            req.port,
+            req.context_tokens
+        )];
+        if let Some(threads) = req.threads {
+            extra.push(format!("[jarvis-settings] Threads: {threads}"));
+        }
+        match &req.gpu_device {
+            Some(device) => extra.push(format!(
+                "[jarvis-settings] Graphics card: {device} (--gpu-layers 99)"
+            )),
+            None => extra.push("[jarvis-settings] Running on the processor (--device none).".to_string()),
+        }
+        self.launch(launch, extra, req.context_tokens, req.gpu_device, Some(req.api_key_file))
+    }
+
+    /// Starts a non-llama.cpp managed engine headless. A failed start keeps
+    /// the reason in `status.error` and in the log.
+    pub fn start_launch(&self, req: LaunchRequest) -> Result<(), String> {
+        if req.port == 0 {
+            let message = "Engine port must not be 0.".to_string();
+            self.fail(&message);
+            return Err(message);
+        }
+        if !req.program.is_file() {
+            let message = format!(
+                "{} was not found at {}. {}",
+                req.label,
+                req.program.display(),
+                req.missing_hint
+            );
+            self.fail(&message);
+            return Err(message);
+        }
+        let banner = vec![format!(
+            "[jarvis-settings] Starting {} headless on 127.0.0.1:{} ({}).",
+            req.label,
+            req.port,
+            req.program.display()
+        )];
+        self.launch(req, banner, 0, None, None)
+    }
+
+    fn launch(
+        &self,
+        req: LaunchRequest,
+        mut banner: Vec<String>,
+        context_tokens: u32,
+        gpu_device: Option<String>,
+        api_key_file: Option<PathBuf>,
+    ) -> Result<(), String> {
+        if let Ok(mut guard) = self.shared.lock() {
+            if let Some(child) = guard.child.as_mut() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    return Err("The engine is already running.".to_string());
+                }
+                guard.child = None;
+                guard.status.pid = None;
+            }
+        } else {
+            return Err("Engine state is unavailable.".to_string());
+        }
+
         let mut command = Command::new(&req.program);
         command
-            .args(&args)
+            .args(&req.args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        for (key, value) in &req.env {
+            command.env(key, value);
+        }
+        if let Some(cwd) = &req.cwd {
+            command.current_dir(cwd);
+        }
         // No console window on Windows. On Linux a piped child never opens a window.
         #[cfg(windows)]
         {
@@ -318,21 +462,11 @@ impl HeadlessEngine {
         let mut guard = self.shared.lock().unwrap();
         guard.log.clear();
         guard.log_file = log_file;
-        guard.log_line(&format!(
-            "[jarvis-settings] Starting {} headless on {}:{} ({} context tokens).",
-            req.program.display(),
-            req.host,
-            req.port,
-            req.context_tokens
-        ));
-        if let Some(threads) = req.threads {
-            guard.log_line(&format!("[jarvis-settings] Threads: {threads}"));
+        if req.label != "llama.cpp" {
+            banner.push(format!("[jarvis-settings] Command: {}", req.args.join(" ")));
         }
-        match &req.gpu_device {
-            Some(device) => guard.log_line(&format!(
-                "[jarvis-settings] Graphics card: {device} (--gpu-layers 99)"
-            )),
-            None => guard.log_line("[jarvis-settings] Running on the processor (--device none)."),
+        for line in &banner {
+            guard.log_line(line);
         }
         guard.status = EngineStatus {
             state: "running".to_string(),
@@ -340,12 +474,12 @@ impl HeadlessEngine {
             exit_code: None,
             error: None,
             binary: Some(req.program.display().to_string()),
-            model: Some(req.model.display().to_string()),
+            model: req.model.clone(),
             port: req.port,
-            context_tokens: req.context_tokens,
-            gpu_device: req.gpu_device.clone(),
-            api_key_file: Some(req.api_key_file.display().to_string()),
-            endpoint: Some(format!("http://{}:{}/v1", req.host, req.port)),
+            context_tokens,
+            gpu_device,
+            api_key_file: api_key_file.map(|path| path.display().to_string()),
+            endpoint: req.endpoint.clone(),
             log_file: self.log_path.display().to_string(),
             log_tail: Vec::new(),
         };
@@ -363,26 +497,39 @@ impl HeadlessEngine {
         Ok(())
     }
 
-    /// Stops the engine. Safe to call when it is already stopped.
+    /// Stops the engine. Safe to call when it is already stopped. On Linux
+    /// the engine first gets SIGTERM so it can close its model and children;
+    /// if it is still there after 1.5 s it is killed.
     pub fn stop(&self) -> Result<(), String> {
-        let mut guard = self.shared.lock().unwrap();
-        if let Some(mut child) = guard.child.take() {
-            let _ = child.kill();
-            if let Err(error) = child.wait() {
-                guard.child = Some(child);
-                return Err(format!("Could not stop the engine: {error}"));
+        let child = {
+            let mut guard = self.shared.lock().unwrap();
+            match guard.child.take() {
+                Some(child) => child,
+                None => {
+                    guard.status.state = "stopped".to_string();
+                    guard.status.pid = None;
+                    guard.status.error = None;
+                    guard.refresh_tail();
+                    return Ok(());
+                }
             }
-            guard.status.state = "stopped".to_string();
-            guard.status.pid = None;
-            guard.status.error = None;
-            guard.log_line("[jarvis-settings] Engine stopped.");
-        } else {
-            guard.status.state = "stopped".to_string();
-            guard.status.pid = None;
-            guard.status.error = None;
+        };
+        match terminate_child(child) {
+            Ok(()) => {
+                let mut guard = self.shared.lock().unwrap();
+                guard.status.state = "stopped".to_string();
+                guard.status.pid = None;
+                guard.status.error = None;
+                guard.log_line("[jarvis-settings] Engine stopped.");
+                guard.refresh_tail();
+                Ok(())
+            }
+            Err((child, error)) => {
+                let mut guard = self.shared.lock().unwrap();
+                guard.child = Some(child);
+                Err(format!("Could not stop the engine: {error}"))
+            }
         }
-        guard.refresh_tail();
-        Ok(())
     }
 
     /// Current state, with a fresh check for an engine that has exited.
@@ -427,6 +574,84 @@ impl HeadlessEngine {
     }
 }
 
+/// Asks the child to stop (SIGTERM on Unix), waits up to 1.5 s, then kills it.
+fn terminate_child(mut child: Child) -> Result<(), (Child, std::io::Error)> {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(child.id().to_string())
+            .status();
+    }
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    match child.wait() {
+        Ok(_) => Ok(()),
+        Err(error) => Err((child, error)),
+    }
+}
+
+/// One headless engine per managed engine, each with its own status and log.
+/// Unsloth Studio is store-only and has no engine here.
+#[derive(Clone)]
+pub struct EngineManager {
+    llama: HeadlessEngine,
+    strata: HeadlessEngine,
+    magnitude: HeadlessEngine,
+}
+
+impl EngineManager {
+    pub fn new(paths: &crate::settings::Paths) -> Self {
+        Self {
+            llama: HeadlessEngine::new(paths.engine_log_for("llama.cpp")),
+            strata: HeadlessEngine::new(paths.engine_log_for("strata")),
+            magnitude: HeadlessEngine::new(paths.engine_log_for("magnitude")),
+        }
+    }
+
+    pub fn engine(&self, id: &str) -> Option<&HeadlessEngine> {
+        match id {
+            "llama.cpp" => Some(&self.llama),
+            "strata" => Some(&self.strata),
+            "magnitude" => Some(&self.magnitude),
+            _ => None,
+        }
+    }
+
+    pub fn llama(&self) -> &HeadlessEngine {
+        &self.llama
+    }
+
+    pub fn strata(&self) -> &HeadlessEngine {
+        &self.strata
+    }
+
+    pub fn magnitude(&self) -> &HeadlessEngine {
+        &self.magnitude
+    }
+
+    /// All managed engines in display order with their catalog ids.
+    pub fn all(&self) -> [(&'static str, &HeadlessEngine); 3] {
+        [
+            ("llama.cpp", &self.llama),
+            ("strata", &self.strata),
+            ("magnitude", &self.magnitude),
+        ]
+    }
+}
+
 fn open_log_file(path: &Path) -> Option<File> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -439,7 +664,7 @@ fn open_log_file(path: &Path) -> Option<File> {
 
 /// Makes sure the API-key file exists with a random 256-bit key. The key is
 /// never written to the log.
-fn ensure_api_key(path: &Path) -> Result<(), String> {
+pub fn ensure_api_key(path: &Path) -> Result<(), String> {
     if let Ok(existing) = fs::read_to_string(path) {
         if existing.trim().len() >= 32 {
             return Ok(());
@@ -679,5 +904,87 @@ mod tests {
         let engine = HeadlessEngine::new(dir.path().join("engine.log"));
         engine.stop().unwrap();
         assert_eq!(engine.status().state, "stopped");
+    }
+
+    #[test]
+    fn launch_requests_are_loopback_only_and_headless() {
+        let strata = LaunchRequest::strata(
+            PathBuf::from("/opt/strata/bin/strata"),
+            Path::new("/home/u/.local/share/strata/install/strata-x.json"),
+            8080,
+        );
+        assert_eq!(strata.args[0], "serve");
+        assert!(strata.args.windows(2).any(|pair| pair == ["--host", "127.0.0.1"]));
+        assert!(strata.args.windows(2).any(|pair| pair == ["--port", "8080"]));
+        assert!(strata.args.windows(2).any(|pair| pair == ["--output", "jsonl"]));
+        assert!(strata.args.iter().any(|arg| arg.contains("strata-x.json")));
+        assert_eq!(strata.endpoint.as_deref(), Some("http://127.0.0.1:8080/v1"));
+
+        let magnitude = LaunchRequest::magnitude(
+            PathBuf::from("/models/engines/magnitude/cli/0.3.52/magnitude"),
+            10100,
+        );
+        assert_eq!(magnitude.args, vec!["serve"]);
+        assert_eq!(
+            magnitude.env,
+            vec![("MAGNITUDE_PORT".to_string(), "10100".to_string())]
+        );
+        assert_eq!(
+            magnitude.cwd.as_deref(),
+            Some(Path::new("/models/engines/magnitude/cli/0.3.52"))
+        );
+        assert_eq!(
+            magnitude.endpoint.as_deref(),
+            Some("http://127.0.0.1:10100/inference/v1")
+        );
+    }
+
+    #[test]
+    fn missing_managed_engine_names_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = HeadlessEngine::new(dir.path().join("engine-strata.log"));
+        let req = LaunchRequest::strata(dir.path().join("missing-strata"), &dir.path().join("p.json"), 8080);
+        let error = engine.start_launch(req).unwrap_err();
+        assert!(error.contains("was not found"), "{error}");
+        assert!(error.contains("Download the Strata engine first"), "{error}");
+        assert_eq!(engine.status().state, "failed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generic_launch_passes_args_env_cwd_and_stops_with_sigterm() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("cli/0.3.52");
+        fs::create_dir_all(&work).unwrap();
+        let program = work.join("fake-magnitude");
+        fs::write(
+            &program,
+            "#!/bin/sh\necho \"args=$* pwd=$(pwd) port=$MAGNITUDE_PORT\"\ntrap 'echo got-term; exit 0' TERM\nwhile true; do sleep 0.05; done\n",
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let log_path = dir.path().join("engine-magnitude.log");
+        let engine = HeadlessEngine::new(log_path.clone());
+        let req = LaunchRequest::magnitude(program, 10123);
+        engine.start_launch(req).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = engine.status();
+            if status.log_tail.iter().any(|line| line.contains("args=serve") && line.contains("port=10123")) {
+                assert!(status.log_tail.iter().any(|line| line.contains("pwd=") && line.contains("cli/0.3.52")));
+                assert_eq!(status.endpoint.as_deref(), Some("http://127.0.0.1:10123/inference/v1"));
+                assert_eq!(status.state, "running");
+                break;
+            }
+            assert!(Instant::now() < deadline, "log never arrived: {status:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        engine.stop().unwrap();
+        let status = engine.status();
+        assert_eq!(status.state, "stopped");
+        assert!(status.pid.is_none());
+        let text = fs::read_to_string(&log_path).unwrap();
+        assert!(text.contains("Engine stopped"));
     }
 }

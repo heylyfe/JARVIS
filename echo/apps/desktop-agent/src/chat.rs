@@ -36,6 +36,27 @@ impl BigChat {
             .transpose()
     }
 
+    /// A bigger model given directly by engine, address and model name.
+    /// None when the engine is a cloud one or the model name does not hold
+    /// `name`. Used when the caller reads the pick from its own settings file.
+    pub fn from_picked(
+        name: &str,
+        engine: &str,
+        url: &str,
+        model: &str,
+    ) -> Result<Option<Self>, String> {
+        let engine = Engine::parse(engine)?;
+        if engine.is_cloud() || !has(model, name) {
+            return Ok(None);
+        }
+        Self::new(BigModel {
+            engine,
+            url: url.to_string(),
+            model: model.to_string(),
+        })
+        .map(Some)
+    }
+
     fn new(big: BigModel) -> Result<Self, String> {
         let endpoint = local_endpoint(engine_url(big.engine, &big.url)?, "big model")?;
         Ok(Self {

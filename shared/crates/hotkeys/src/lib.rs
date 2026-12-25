@@ -283,6 +283,22 @@ impl Saved {
         Self::read(path, Path::new(""), Path::new(""))
     }
 
+    /// Only the key/value pairs given, shaped like the shared settings file.
+    pub fn from_strings<'a, I>(pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (&'a str, &'a str)>,
+    {
+        let mut values = serde_json::Map::new();
+        for (key, value) in pairs {
+            values.insert(key.to_string(), serde_json::json!({ "value": value }));
+        }
+        Self {
+            shared: serde_json::json!({ "values": values }),
+            launcher: None,
+            search: None,
+        }
+    }
+
     /// `shared` is the settings file of all apps. The own files of Launcher and
     /// Search are where their keys were saved before.
     pub fn read(shared: &Path, launcher: &Path, search: &Path) -> Self {

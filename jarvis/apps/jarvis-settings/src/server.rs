@@ -13,10 +13,11 @@ use serde_json::{json, Value};
 
 use crate::catalog::{self, Platform};
 use crate::download::{DownloadClient, DownloadManager, DownloadRequest, UreqDownload, RESERVE_BYTES};
-use crate::engine::{HeadlessEngine, StartRequest};
+use crate::engine::{EngineManager, LaunchRequest, StartRequest};
+use crate::monitor::{MonitoredEngine, MonitorService};
 use crate::release::{self, GitHubSource, ReleaseSource};
 use crate::scanner;
-use crate::settings::{JarvisSettings, LoadStatus, Paths};
+use crate::settings::{JarvisSettings, LoadStatus, MonitorConfig, Paths};
 use crate::storage::{self, human_bytes};
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
@@ -28,7 +29,8 @@ pub struct AppState {
     pub load_status: LoadStatus,
     pub source: Arc<dyn ReleaseSource>,
     pub downloads: Arc<DownloadManager>,
-    pub engine: HeadlessEngine,
+    pub engines: EngineManager,
+    pub monitor: MonitorService,
     pub platform: Platform,
 }
 
@@ -53,7 +55,7 @@ impl AppState {
             settings.models_dir.clone(),
             client,
         ));
-        let engine = HeadlessEngine::new(paths.engine_log.clone());
+        let engines = EngineManager::new(&paths);
         Ok(Arc::new(Self {
             platform: Platform::current(),
             paths,
@@ -61,7 +63,8 @@ impl AppState {
             load_status,
             source,
             downloads,
-            engine,
+            engines,
+            monitor: MonitorService::system(),
         }))
     }
 
@@ -244,11 +247,18 @@ fn route(state: &AppState, method: &str, path: &str, body: &[u8]) -> ApiResponse
         ("GET", ["api", "engines", id, "release"]) => engine_release(state, id),
         ("POST", ["api", "engines", id, "download"]) => engine_download(state, id, body),
         ("POST", ["api", "engines", id, "remove"]) => engine_remove(state, id),
-        ("POST", ["api", "engine", "start"]) => engine_start(state),
-        ("POST", ["api", "engine", "stop"]) => match state.engine.stop() {
-            Ok(()) => ok(json!({ "ok": true, "engine": state.engine.status() })),
-            Err(error) => fail(500, error),
+        ("POST", ["api", "engines", id, "start"]) => engine_start(state, id),
+        ("POST", ["api", "engines", id, "stop"]) => engine_stop(state, id),
+        ("POST", ["api", "engines", id, "settings"]) => match *id {
+            "llama.cpp" => engine_settings(state, body),
+            other => engine_config(state, other, body),
         },
+        ("POST", ["api", "models", id, "download"]) => model_download(state, id),
+        ("GET", ["api", "monitor"]) => ok(monitor_snapshot(state)),
+        ("POST", ["api", "monitor", "settings"]) => monitor_settings(state, body),
+        ("POST", ["api", "monitor", "unload"]) => monitor_unload(state),
+        ("POST", ["api", "engine", "start"]) => engine_start(state, "llama.cpp"),
+        ("POST", ["api", "engine", "stop"]) => engine_stop(state, "llama.cpp"),
         ("POST", ["api", "engine", "settings"]) => engine_settings(state, body),
         _ => fail(404, format!("No route for {method} {path}.")),
     }
@@ -605,6 +615,7 @@ fn engine_download(state: &AppState, engine_id: &str, body: &[u8]) -> ApiRespons
     }
     let request = DownloadRequest {
         engine_id: choice.id.to_string(),
+        kind: crate::download::DownloadKind::Engine,
         tag: info.tag.clone(),
         asset_name: variant.asset_name.clone(),
         url: variant.url.clone(),
@@ -641,33 +652,15 @@ fn engine_remove(state: &AppState, engine_id: &str) -> ApiResponse {
             );
         }
     }
-    if choice.managed_headless && state.engine.status().state == "running" {
-        return fail(400, "Stop the headless engine before removing llama.cpp.");
+    if let Some(engine) = state.engines.engine(choice.id) {
+        if engine.status().state == "running" {
+            return fail(400, format!("Stop {} before removing it.", choice.name));
+        }
     }
     match std::fs::remove_dir_all(&root) {
         Ok(()) => ok(json!({ "ok": true, "removed": root })),
         Err(error) => fail(500, format!("Cannot remove {}: {error}", root.display())),
     }
-}
-
-/// Finds the model file for a brain: the models folder first, then imports.
-fn detect_model(
-    settings: &JarvisSettings,
-    choice: &catalog::ModelChoice,
-    folder_findings: &[scanner::ScanFinding],
-) -> Option<(PathBuf, bool, u64)> {
-    if let Some(finding) = folder_findings
-        .iter()
-        .find(|finding| finding.ok && catalog::model_matches(choice, &finding.name))
-    {
-        return Some((finding.path.clone(), finding.already_imported, finding.size_bytes));
-    }
-    for imported in &settings.imported_models {
-        if catalog::model_matches(choice, &imported.name) && Path::new(&imported.path).is_file() {
-            return Some((imported.path.clone(), true, imported.size_bytes));
-        }
-    }
-    None
 }
 
 fn snapshot(state: &AppState) -> Value {
@@ -682,7 +675,7 @@ fn snapshot(state: &AppState) -> Value {
     let models: Vec<Value> = catalog::MODELS
         .iter()
         .map(|choice| {
-            let detected = detect_model(&settings, choice, &folder_findings);
+            let detected = catalog::detect_model(&settings, choice, &folder_findings);
             let mut value = serde_json::to_value(choice).unwrap_or(Value::Null);
             if let Some(object) = value.as_object_mut() {
                 object.insert("size_text".to_string(), json!(human_bytes(choice.size_bytes)));
@@ -707,6 +700,14 @@ fn snapshot(state: &AppState) -> Value {
                     ""
                 };
                 object.insert("selected".to_string(), json!(selected));
+                object.insert(
+                    "download_job".to_string(),
+                    state
+                        .downloads
+                        .model_job(choice.id)
+                        .map(|job| serde_json::to_value(job).unwrap_or(Value::Null))
+                        .unwrap_or(Value::Null),
+                );
             }
             value
         })
@@ -741,6 +742,14 @@ fn snapshot(state: &AppState) -> Value {
                         .unwrap_or(Value::Null),
                 );
                 object.insert("can_manage_start".to_string(), json!(choice.managed_headless));
+                object.insert("start_supported".to_string(), json!(choice.managed_headless));
+                let process = state
+                    .engines
+                    .engine(choice.id)
+                    .map(|engine| engine.status())
+                    .map(|status| serde_json::to_value(status).unwrap_or(Value::Null))
+                    .unwrap_or(Value::Null);
+                object.insert("process".to_string(), process);
             }
             value
         })
@@ -770,7 +779,7 @@ fn snapshot(state: &AppState) -> Value {
         .collect();
 
     let storage = storage::storage_info(&models_dir);
-    let engine_status = state.engine.status();
+    let engine_status = state.engines.llama().status();
     let legacy_keys: Vec<&String> = settings.legacy_lyfeos.keys().collect();
 
     json!({
@@ -803,6 +812,9 @@ fn snapshot(state: &AppState) -> Value {
         "engine": engine_status,
         "settings": {
             "engine": settings.engine,
+            "strata": settings.strata,
+            "magnitude": settings.magnitude,
+            "monitor": settings.monitor,
             "llama_server_path": settings.llama_server_path,
             "imported_count": settings.imported_models.len(),
             "legacy_keys": legacy_keys,
@@ -812,7 +824,26 @@ fn snapshot(state: &AppState) -> Value {
     })
 }
 
-fn engine_start(state: &AppState) -> ApiResponse {
+fn engine_start(state: &AppState, engine_id: &str) -> ApiResponse {
+    match engine_id {
+        "llama.cpp" => engine_start_llama(state),
+        "strata" => engine_start_strata(state),
+        "magnitude" => engine_start_magnitude(state),
+        "unsloth-studio" => fail(
+            400,
+            "Unsloth Studio is store-only and is never started by Jarvis.",
+        ),
+        other => match catalog::engine(other) {
+            Some(choice) => fail(
+                400,
+                format!("{} cannot be started by Jarvis.", choice.name),
+            ),
+            None => fail(404, format!("Unknown engine: {other}")),
+        },
+    }
+}
+
+fn engine_start_llama(state: &AppState) -> ApiResponse {
     let settings = state.settings_snapshot();
     let models_dir = settings.models_dir.clone();
     let Some(llama) = catalog::engine("llama.cpp") else {
@@ -848,7 +879,7 @@ fn engine_start(state: &AppState) -> ApiResponse {
         let found = mode.and_then(|choice| {
             let report = scanner::scan_models_folder(&models_dir, &settings.imported_models, &models_dir);
             let findings = report.map(|report| report.findings).unwrap_or_default();
-            detect_model(&settings, &choice, &findings)
+            catalog::detect_model(&settings, &choice, &findings)
         });
         match found {
             Some((path, _, _)) => path,
@@ -874,10 +905,142 @@ fn engine_start(state: &AppState) -> ApiResponse {
         settings.engine.threads,
         settings.engine.gpu_device.clone(),
     );
-    match state.engine.start(request) {
-        Ok(()) => ok(json!({ "ok": true, "engine": state.engine.status() })),
+    let engine = state.engines.llama();
+    match engine.start(request) {
+        Ok(()) => ok(json!({ "ok": true, "engine_id": "llama.cpp", "engine": engine.status() })),
         Err(error) => fail(400, error),
     }
+}
+
+fn engine_start_strata(state: &AppState) -> ApiResponse {
+    let settings = state.settings_snapshot();
+    let Some(choice) = catalog::engine("strata") else {
+        return fail(500, "Strata is missing from the engine catalogue.");
+    };
+    let Some(found) = catalog::find_installed(choice, &settings.models_dir, None) else {
+        return fail(
+            400,
+            "Strata is not installed. Open the Engines section and download it first.",
+        );
+    };
+    let profile = match &settings.strata.profile {
+        Some(path) if path.is_file() => path.clone(),
+        Some(path) => {
+            return fail(
+                400,
+                format!(
+                    "The Strata run config was not found: {}. Set a new profile path in Monitor settings, or clear it to find the newest strata-*.json automatically.",
+                    path.display()
+                ),
+            )
+        }
+        None => match find_strata_profile() {
+            Some(path) => path,
+            None => {
+                let dirs: Vec<String> = strata_install_dirs()
+                    .iter()
+                    .map(|dir| dir.display().to_string())
+                    .collect();
+                return fail(
+                    400,
+                    format!(
+                        "No Strata run config (strata-*.json) was found in {}. Open Strata once and load a model so it writes one, or set the profile path in Monitor settings.",
+                        dirs.join(", ")
+                    ),
+                );
+            }
+        },
+    };
+    let request = LaunchRequest::strata(found.path, &profile, settings.strata.port);
+    let engine = state.engines.strata();
+    match engine.start_launch(request) {
+        Ok(()) => ok(json!({ "ok": true, "engine_id": "strata", "engine": engine.status() })),
+        Err(error) => fail(400, error),
+    }
+}
+
+fn engine_start_magnitude(state: &AppState) -> ApiResponse {
+    let settings = state.settings_snapshot();
+    let Some(choice) = catalog::engine("magnitude") else {
+        return fail(500, "Magnitude is missing from the engine catalogue.");
+    };
+    let Some(found) = catalog::find_installed(choice, &settings.models_dir, None) else {
+        return fail(
+            400,
+            "Magnitude is not installed. Open the Engines section and download it first.",
+        );
+    };
+    let request = LaunchRequest::magnitude(found.path, settings.magnitude.port);
+    let engine = state.engines.magnitude();
+    match engine.start_launch(request) {
+        Ok(()) => ok(json!({ "ok": true, "engine_id": "magnitude", "engine": engine.status() })),
+        Err(error) => fail(400, error),
+    }
+}
+
+fn engine_stop(state: &AppState, engine_id: &str) -> ApiResponse {
+    let Some(choice) = catalog::engine(engine_id) else {
+        return fail(404, format!("Unknown engine: {engine_id}"));
+    };
+    if !choice.managed_headless {
+        return fail(
+            400,
+            format!("{} is store-only and is never started by Jarvis.", choice.name),
+        );
+    }
+    let Some(engine) = state.engines.engine(engine_id) else {
+        return fail(400, format!("{} cannot be started by Jarvis.", choice.name));
+    };
+    match engine.stop() {
+        Ok(()) => ok(json!({
+            "ok": true,
+            "engine_id": engine_id,
+            "engine": engine.status(),
+        })),
+        Err(error) => fail(500, error),
+    }
+}
+
+fn strata_install_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = std::env::var_os("STRATA_INSTALL_DIR") {
+        dirs.push(PathBuf::from(dir));
+    }
+    if let Some(dir) = std::env::var_os("STRATA_DATA_DIR") {
+        dirs.push(PathBuf::from(dir).join("install"));
+    }
+    if let Some(home) = home_dir() {
+        dirs.push(home.join(".local/share/strata/install"));
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join("strata/strata/install"));
+    }
+    dirs
+}
+
+/// The newest Strata run config (`strata-*.json`) from Strata's install folder.
+fn find_strata_profile() -> Option<PathBuf> {
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for dir in strata_install_dirs() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if !path.is_file() || !name.starts_with("strata-") || !name.ends_with(".json") {
+                continue;
+            }
+            if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) {
+                candidates.push((modified, path));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    candidates.into_iter().next().map(|(_, path)| path)
 }
 
 fn engine_settings(state: &AppState, body: &[u8]) -> ApiResponse {
@@ -930,7 +1093,7 @@ fn engine_settings(state: &AppState, body: &[u8]) -> ApiResponse {
         Ok(()) => ok(json!({
             "ok": true,
             "engine_settings": state.settings_snapshot().engine,
-            "message": if state.engine.status().state == "running" {
+            "message": if state.engines.llama().status().state == "running" {
                 "Engine settings saved. Stop and start the engine to use them."
             } else {
                 "Engine settings saved. They apply the next time the engine starts."
@@ -940,10 +1103,234 @@ fn engine_settings(state: &AppState, body: &[u8]) -> ApiResponse {
     }
 }
 
+fn monitored_engines(state: &AppState, settings: &JarvisSettings) -> Vec<MonitoredEngine> {
+    state
+        .engines
+        .all()
+        .iter()
+        .map(|(id, engine)| {
+            let status = engine.status();
+            let name = catalog::engine(id)
+                .map(|choice| choice.name.to_string())
+                .unwrap_or_else(|| id.to_string());
+            let default_endpoint = match *id {
+                "llama.cpp" => format!("http://127.0.0.1:{}/v1", settings.engine.port),
+                "strata" => format!("http://127.0.0.1:{}/v1", settings.strata.port),
+                "magnitude" => format!("http://127.0.0.1:{}/inference/v1", settings.magnitude.port),
+                _ => String::new(),
+            };
+            MonitoredEngine {
+                id: id.to_string(),
+                name,
+                running: status.state == "running",
+                pid: status.pid,
+                endpoint: status
+                    .endpoint
+                    .clone()
+                    .or_else(|| (!default_endpoint.is_empty()).then_some(default_endpoint)),
+                api_key_file: (*id == "llama.cpp").then(|| state.paths.api_key_file.clone()),
+            }
+        })
+        .collect()
+}
+
+/// Stops every running managed engine so its model memory is free for games.
+fn monitor_unload(state: &AppState) -> ApiResponse {
+    let mut stopped: Vec<String> = Vec::new();
+    for (id, engine) in state.engines.all() {
+        if engine.status().state != "running" {
+            continue;
+        }
+        if let Err(error) = engine.stop() {
+            return fail(500, error);
+        }
+        stopped.push(
+            catalog::engine(id)
+                .map(|choice| choice.name.to_string())
+                .unwrap_or_else(|| id.to_string()),
+        );
+    }
+    let message = if stopped.is_empty() {
+        "No engine was running.".to_string()
+    } else {
+        format!("Unloaded {}. Memory is free for games.", stopped.join(", "))
+    };
+    ok(json!({ "ok": true, "unloaded": stopped, "message": message }))
+}
+
+fn monitor_snapshot(state: &AppState) -> Value {
+    let settings = state.settings_snapshot();
+    let engines = monitored_engines(state, &settings);
+    json!(state.monitor.snapshot(&engines, &settings.monitor))
+}
+
+fn monitor_settings(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let read_mark = |key: &str| -> Result<u8, String> {
+        let value = body.get(key).and_then(Value::as_u64).ok_or_else(|| {
+            format!("{key} must be a number between 1 and 100 percent.")
+        })?;
+        if !(1..=100).contains(&value) {
+            return Err(format!("{key} must be between 1 and 100 percent."));
+        }
+        Ok(value as u8)
+    };
+    let vram_warn_percent = match read_mark("vram_warn_percent") {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let context_warn_percent = match read_mark("context_warn_percent") {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let config = MonitorConfig {
+        vram_warn_percent,
+        context_warn_percent,
+    };
+    if let Err(error) = config.validate() {
+        return fail(400, error);
+    }
+    match update_settings(state, |settings| {
+        settings.monitor = config.clone();
+        Ok(())
+    }) {
+        Ok(()) => ok(json!({
+            "ok": true,
+            "monitor": state.settings_snapshot().monitor,
+            "message": "Warning marks saved.",
+        })),
+        Err(error) => fail(500, error),
+    }
+}
+
+fn profile_path(input: &str) -> Result<PathBuf, String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return Err("Enter a Strata run config path in profile.".to_string());
+    }
+    let expanded = if text == "~" {
+        home_dir().ok_or_else(|| "Cannot find your home folder.".to_string())?
+    } else if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+        home_dir()
+            .ok_or_else(|| "Cannot find your home folder.".to_string())?
+            .join(rest)
+    } else {
+        PathBuf::from(text)
+    };
+    if !expanded.is_absolute() {
+        return Err(format!(
+            "Use a full file path (or ~ for your home folder): {text}"
+        ));
+    }
+    Ok(expanded)
+}
+
+fn engine_config(state: &AppState, engine_id: &str, body: &[u8]) -> ApiResponse {
+    let Some(choice) = catalog::engine(engine_id) else {
+        return fail(404, format!("Unknown engine: {engine_id}"));
+    };
+    if !choice.managed_headless {
+        return fail(
+            400,
+            format!("{} is store-only; it has no Jarvis start settings.", choice.name),
+        );
+    }
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let Some(port) = body.get("port").and_then(Value::as_u64) else {
+        return fail(400, "port must be a number between 1 and 65535.");
+    };
+    if !(1..=65535).contains(&port) {
+        return fail(400, "port must be between 1 and 65535.");
+    }
+    let message = |state: &AppState| {
+        let running = state
+            .engines
+            .engine(engine_id)
+            .is_some_and(|engine| engine.status().state == "running");
+        if running {
+            format!("{} settings saved. Stop and start it to use them.", choice.name)
+        } else {
+            format!("{} settings saved. They apply the next time it starts.", choice.name)
+        }
+    };
+    match engine_id {
+        "strata" => {
+            let profile = match body.get("profile") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) if text.trim().is_empty() => None,
+                Some(Value::String(text)) => {
+                    let path = match profile_path(text) {
+                        Ok(path) => path,
+                        Err(error) => return fail(400, error),
+                    };
+                    if !path.is_file() {
+                        return fail(
+                            400,
+                            format!("Strata run config not found: {}", path.display()),
+                        );
+                    }
+                    Some(path)
+                }
+                _ => return fail(400, "profile must be empty or a full file path."),
+            };
+            let result = update_settings(state, |settings| {
+                settings.strata.port = port as u16;
+                settings.strata.profile = profile.clone();
+                Ok(())
+            });
+            match result {
+                Ok(()) => ok(json!({
+                    "ok": true,
+                    "engine_id": "strata",
+                    "engine_settings": state.settings_snapshot().strata,
+                    "message": message(state),
+                })),
+                Err(error) => fail(500, error),
+            }
+        }
+        "magnitude" => {
+            let result = update_settings(state, |settings| {
+                settings.magnitude.port = port as u16;
+                Ok(())
+            });
+            match result {
+                Ok(()) => ok(json!({
+                    "ok": true,
+                    "engine_id": "magnitude",
+                    "engine_settings": state.settings_snapshot().magnitude,
+                    "message": message(state),
+                })),
+                Err(error) => fail(500, error),
+            }
+        }
+        other => fail(404, format!("Unknown managed engine: {other}")),
+    }
+}
+
+fn model_download(state: &AppState, model_id: &str) -> ApiResponse {
+    let request = match DownloadRequest::for_model(model_id) {
+        Ok(request) => request,
+        Err(error) => {
+            let status = if catalog::model(model_id).is_some() { 400 } else { 404 };
+            return fail(status, error);
+        }
+    };
+    match state.downloads.start(request) {
+        Ok(job) => ok(json!({ "ok": true, "job": job })),
+        Err(error) => fail(400, error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::download::DownloadJob;
+    use crate::download::{DownloadJob, DownloadKind};
     use crate::release::{Asset, Release};
     use std::io;
 
@@ -1500,6 +1887,13 @@ mod tests {
             "id=\"engine\"",
             "id=\"engine-dialog\"",
             "id=\"engine-log\"",
+            "id=\"monitor\"",
+            "id=\"monitor-warnings\"",
+            "id=\"monitor-unload-btn\"",
+            "id=\"monitor-marks-form\"",
+            "id=\"model-downloads\"",
+            "id=\"strata-form\"",
+            "id=\"magnitude-form\"",
         ] {
             assert!(html.contains(id), "page is missing {id}");
         }
@@ -1515,5 +1909,306 @@ mod tests {
         let js = ureq::get(&js_url).call().unwrap().into_string().unwrap();
         assert!(js.contains("/api/state"));
         assert!(js.contains("/api/engine/start"));
+        assert!(js.contains("/api/monitor"));
+        assert!(js.contains("/api/monitor/unload"));
+        assert!(js.contains("/api/monitor/settings"));
+        assert!(js.contains("/api/engines/"));
+        assert!(js.contains("/download"));
+        let css = ureq::get(&format!("{}/", server.base)).call().unwrap().into_string().unwrap();
+        assert!(css.contains(".monitor-grid"));
+        assert!(css.contains(".mon-fill.warn"));
+    }
+
+    #[test]
+    fn state_exposes_managed_engine_processes_and_model_downloads() {
+        let server = start_test_server(None);
+        let (status, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(status, 200, "{state}");
+        let engines = state["engines"].as_array().unwrap();
+        for id in ["llama.cpp", "strata", "magnitude"] {
+            let engine = engines.iter().find(|e| e["id"] == id).unwrap();
+            assert_eq!(engine["start_supported"], true, "{id}");
+            assert_eq!(engine["process"]["state"], "stopped", "{id}");
+            let log_file = engine["process"]["log_file"].as_str().unwrap();
+            if id == "llama.cpp" {
+                assert!(log_file.ends_with("engine.log"));
+            } else {
+                assert!(log_file.ends_with(&format!("engine-{id}.log")), "{log_file}");
+            }
+        }
+        let unsloth = engines.iter().find(|e| e["id"] == "unsloth-studio").unwrap();
+        assert_eq!(unsloth["start_supported"], false);
+        assert!(unsloth["process"].is_null());
+        for model in state["models"].as_array().unwrap() {
+            let download = &model["download"];
+            assert!(download["url"].as_str().unwrap().starts_with("https://huggingface.co/"));
+            assert_eq!(download["sha256"].as_str().unwrap().len(), 64);
+            assert_eq!(download["size_bytes"].as_u64().unwrap(), model["size_bytes"].as_u64().unwrap());
+            assert!(model["download_job"].is_null());
+        }
+        assert_eq!(state["settings"]["monitor"]["vram_warn_percent"], 90);
+        assert_eq!(state["settings"]["monitor"]["context_warn_percent"], 85);
+        assert_eq!(state["settings"]["strata"]["port"], 8080);
+        assert_eq!(state["settings"]["magnitude"]["port"], 10100);
+    }
+
+    #[test]
+    fn monitor_route_degrades_to_not_reported_and_saves_warning_marks() {
+        let server = start_test_server(None);
+        let (status, monitor) = call(&server.base, "GET", "/api/monitor", None);
+        assert_eq!(status, 200, "{monitor}");
+        assert_eq!(monitor["context"]["reported"], false);
+        assert!(monitor["context"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("No Jarvis engine is running"));
+        #[cfg(not(windows))]
+        assert_eq!(monitor["vram"]["reported"], false);
+        if monitor["power"]["reported"] == false {
+            assert!(monitor["power"]["watts"].is_null());
+            assert!(monitor["power"]["note"]
+                .as_str()
+                .unwrap()
+                .contains("not reported"));
+        }
+        assert_eq!(monitor["loaded_model"], Value::Null);
+        assert_eq!(monitor["warnings"].as_array().unwrap().len(), 0);
+        assert_eq!(monitor["thresholds"]["vram_warn_percent"], 90);
+        assert_eq!(monitor["thresholds"]["context_warn_percent"], 85);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(monitor["ram"]["reported"], true);
+            assert!(monitor["ram"]["total_bytes"].as_u64().unwrap() > 0);
+        }
+
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/monitor/settings",
+            Some(json!({"vram_warn_percent": 80, "context_warn_percent": 70})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["monitor"]["vram_warn_percent"], 80);
+        assert_eq!(value["monitor"]["context_warn_percent"], 70);
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(&server.state.paths.config_file).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["monitor"]["vram_warn_percent"], 80);
+        assert_eq!(saved["monitor"]["context_warn_percent"], 70);
+        let (_, monitor) = call(&server.base, "GET", "/api/monitor", None);
+        assert_eq!(monitor["thresholds"]["vram_warn_percent"], 80);
+        assert_eq!(monitor["thresholds"]["context_warn_percent"], 70);
+        for bad in [
+            json!({"vram_warn_percent": 0, "context_warn_percent": 70}),
+            json!({"vram_warn_percent": 80, "context_warn_percent": 101}),
+            json!({"vram_warn_percent": "high", "context_warn_percent": 70}),
+        ] {
+            let (status, error) = call(&server.base, "POST", "/api/monitor/settings", Some(bad));
+            assert_eq!(status, 400, "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strata_and_magnitude_start_stop_with_their_own_logs_and_unsloth_stays_store_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let server = start_test_server(None);
+        let models_dir = server.state.models_dir();
+        let strata_dir = models_dir.join("engines/strata/v0.2.42/bin");
+        std::fs::create_dir_all(&strata_dir).unwrap();
+        let strata_bin = strata_dir.join("strata");
+        std::fs::write(
+            &strata_bin,
+            "#!/bin/sh\necho \"strata args=$*\"\ntrap 'echo strata-term; exit 0' TERM\nwhile true; do sleep 0.05; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&strata_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mag_dir = models_dir.join("engines/magnitude/cli/0.3.52");
+        std::fs::create_dir_all(&mag_dir).unwrap();
+        let mag_bin = mag_dir.join("magnitude");
+        std::fs::write(
+            &mag_bin,
+            "#!/bin/sh\necho \"mag args=$* pwd=$(pwd) port=$MAGNITUDE_PORT\"\ntrap 'echo mag-term; exit 0' TERM\nwhile true; do sleep 0.05; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&mag_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let profile = server._dir.path().join("strata-run.json");
+        std::fs::write(&profile, "{}").unwrap();
+
+        if find_strata_profile().is_none() {
+            let (status, error) = call(&server.base, "POST", "/api/engines/strata/start", None);
+            assert_eq!(status, 400, "{error}");
+            assert!(
+                error["error"].as_str().unwrap().contains("No Strata run config"),
+                "{error}"
+            );
+        }
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engines/strata/settings",
+            Some(json!({"port": 18080, "profile": profile.display().to_string()})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["engine_settings"]["port"], 18080);
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/engines/strata/settings",
+            Some(json!({"port": 18080, "profile": "relative.json"})),
+        );
+        assert_eq!(status, 400);
+        assert!(error["error"].as_str().unwrap().contains("full file path"), "{error}");
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engines/magnitude/settings",
+            Some(json!({"port": 18081})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["engine_settings"]["port"], 18081);
+
+        let (status, value) = call(&server.base, "POST", "/api/engines/strata/start", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["engine"]["state"], "running");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (_, state) = call(&server.base, "GET", "/api/state", None);
+            let strata = state["engines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == "strata")
+                .unwrap()
+                .clone();
+            let log = strata["process"]["log_tail"].as_array().unwrap().clone();
+            if log.iter().any(|line| {
+                let line = line.as_str().unwrap();
+                line.contains("strata args=serve --profile") && line.contains("--port 18080")
+            }) {
+                assert!(log
+                    .iter()
+                    .any(|line| line.as_str().unwrap().contains("--host 127.0.0.1")));
+                assert!(strata["process"]["log_file"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("engine-strata.log"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "strata log never arrived: {strata}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let (status, value) = call(&server.base, "POST", "/api/engines/strata/stop", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["engine"]["state"], "stopped");
+        assert!(value["engine"]["log_tail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("Engine stopped")));
+        assert!(server.state.paths.engine_log_for("strata").is_file());
+
+        let (status, value) = call(&server.base, "POST", "/api/engines/magnitude/start", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["engine"]["state"], "running");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (_, state) = call(&server.base, "GET", "/api/state", None);
+            let magnitude = state["engines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == "magnitude")
+                .unwrap()
+                .clone();
+            let log = magnitude["process"]["log_tail"].as_array().unwrap().clone();
+            if log.iter().any(|line| {
+                let line = line.as_str().unwrap();
+                line.contains("mag args=serve") && line.contains("port=18081")
+            }) {
+                assert!(log.iter().any(|line| {
+                    let line = line.as_str().unwrap();
+                    line.contains("pwd=") && line.contains("cli/0.3.52")
+                }));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "magnitude log never arrived: {magnitude}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let (status, value) = call(&server.base, "POST", "/api/monitor/unload", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["unloaded"], json!(["Magnitude"]));
+        assert!(value["message"].as_str().unwrap().contains("Unloaded Magnitude"));
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        let magnitude = state["engines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "magnitude")
+            .unwrap();
+        assert_eq!(magnitude["process"]["state"], "stopped");
+        assert!(server.state.paths.engine_log_for("magnitude").is_file());
+        let (status, value) = call(&server.base, "POST", "/api/monitor/unload", None);
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["unloaded"], json!([]));
+        assert!(value["message"].as_str().unwrap().contains("No engine was running"));
+
+        let (status, error) = call(&server.base, "POST", "/api/engines/unsloth-studio/start", None);
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("store-only"));
+        let (status, error) = call(&server.base, "POST", "/api/engines/unsloth-studio/stop", None);
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("store-only"));
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/engines/unsloth-studio/settings",
+            Some(json!({"port": 1234})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("store-only"));
+        let (status, error) = call(&server.base, "POST", "/api/engines/nope/start", None);
+        assert_eq!(status, 404, "{error}");
+    }
+
+    #[test]
+    fn model_download_route_uses_the_catalog_link_and_cleans_up_failed_files() {
+        let server = start_test_server(None);
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/models/qwen3-0.6b/download",
+            None,
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["job"]["kind"], "model");
+        assert_eq!(value["job"]["engine_id"], "qwen3-0.6b");
+        assert!(value["job"]["url"]
+            .as_str()
+            .unwrap()
+            .contains("huggingface.co/unsloth/Qwen3-0.6B-GGUF"));
+        let job = wait_job_done(&server.base, "qwen3-0.6b");
+        assert_eq!(job.kind, DownloadKind::Model);
+        assert_eq!(job.phase, "error");
+        assert!(job.message.contains("simulated network failure"), "{}", job.message);
+        assert!(job.broken_file_removed);
+        let downloads = server.state.models_dir().join("downloads");
+        assert!(!downloads.exists() || std::fs::read_dir(&downloads).unwrap().next().is_none());
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        let model = state["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "qwen3-0.6b")
+            .unwrap();
+        assert_eq!(model["download_job"]["phase"], "error");
+        assert_eq!(model["download_job"]["kind"], "model");
+        let (status, error) = call(&server.base, "POST", "/api/models/nope/download", None);
+        assert_eq!(status, 404, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("Unknown model"));
     }
 }

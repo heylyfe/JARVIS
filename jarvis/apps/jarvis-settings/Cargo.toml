@@ -28,6 +28,14 @@ tar = "0.4"
 ureq = { version = "=2.12.1", default-features = false, features = ["json", "tls"] }
 zip = { version = "=2.2.2", default-features = false, features = ["deflate"] }
 
+[target.'cfg(windows)'.dependencies]
+# Reuse the shared sensor readers: resource-engine-bench for the adapter total
+# and physical RAM, resource-engine for its SensorSource trait, and jarvis-core
+# for the existing per-process GPU memory counters.
+jarvis-core = { path = "../jarvis" }
+resource-engine = { path = "../../../shared/apps/resource-engine" }
+resource-engine-bench = { path = "../../../shared/apps/resource-engine-bench" }
+
 [dev-dependencies]
 tempfile = "=3.27.0"
 
