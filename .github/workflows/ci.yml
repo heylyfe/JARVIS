@@ -92,7 +92,7 @@ jobs:
             set -e
             if [ "$status" -ne 0 ]; then
               echo "::error title=cargo failure::$* exited with status $status"
-              detail="$(tail -n 80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')"
+              detail="$(tail -n 15 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')"
               echo "::error title=failure detail::$detail"
               exit "$status"
             fi
@@ -199,7 +199,7 @@ jobs:
             set -e
             if [ "$status" -ne 0 ]; then
               echo "::error title=cargo failure::$* exited with status $status"
-              detail="$(tail -n 80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')"
+              detail="$(tail -n 15 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')"
               echo "::error title=failure detail::$detail"
               exit "$status"
             fi
