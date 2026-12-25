@@ -1,4 +1,4 @@
-Jarvis v0.3.0 for Linux (x64)
+Jarvis v0.3.1 for Linux (x64)
 
 Two commands, in a terminal in this folder:
 
@@ -15,8 +15,11 @@ Files in this zip:
                               runtime files; settings and models stay.
   jarvis-settings             Settings launcher; opens a native window.
   jarvis-settings-window      Native settings window (WebKitGTK).
-  jarvis-host                 JARVIS voice host (console and mic-test; the
-                              Windows-only parts are noted in docs).
+  jarvis-host                 JARVIS console host: runs without ALSA, prints
+                              answers in the terminal, and keeps timers, game
+                              mode and quiet hours working. mic-test runs a
+                              scripted audio check; Windows-only parts are
+                              noted in docs.
   jarvis-pill-demo            Wake status pill demo; prints states in terminal.
   desktop-agent               Echo desktop agent (shared brain/engine from
                               Jarvis settings; Echo is off by default).
@@ -49,6 +52,14 @@ Voice phrases (same as the Windows README): "set a timer for 20 minutes",
 "how much VRAM is used?"; game mode: "game mode on" and "game mode off";
 panic key for Echo: Ctrl+Alt+Shift+E (the global hotkey is Windows-only as
 noted in docs).
+
+The Linux host now runs without ALSA (no libasound needed). Start it with:
+
+  "$HOME/.local/bin/jarvis-host" run --enabled
+
+Type commands at the prompt, for example "set a timer for 20 minutes",
+"game mode on" and "game mode off". Quiet hours mute spoken answers but keep
+the pill notice.
 
 Settings are kept in ~/.config/Jarvis; models and engines are kept in
 ~/.local/share/Jarvis/models.

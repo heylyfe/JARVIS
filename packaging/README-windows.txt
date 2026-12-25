@@ -1,4 +1,4 @@
-Jarvis v0.3.0 for Windows (64-bit)
+Jarvis v0.3.1 for Windows (64-bit)
 
 Two commands, in PowerShell in this folder:
 
@@ -32,6 +32,9 @@ Files in this zip:
   THIRD_PARTY.md              Licence and Apache-2.0 notes (no model shipped).
   ECHO.md                     Short guide: starting Echo, paths, env settings.
   README.txt                  This file.
+
+The Linux zip's jarvis-host now runs without ALSA: it is console-only, prints
+answers in the terminal, and keeps timers, game mode and quiet hours working.
 
 Jarvis Settings opens a native window with the LyfeOS look, and a tray icon
 with Open settings, Start engine, Stop engine, Unload model and Quit.

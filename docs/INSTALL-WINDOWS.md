@@ -2,7 +2,7 @@
 
 ## Install from the release zip
 
-1. Download `Jarvis-v0.3.0-windows-x64.zip` from the GitHub Releases page.
+1. Download `Jarvis-v0.3.1-windows-x64.zip` from the GitHub Releases page.
 2. Extract it to any folder (a folder with a space in its path is fine).
 3. Open PowerShell in that folder and run:
 
