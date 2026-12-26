@@ -4361,6 +4361,14 @@ os._exit(0)
     #[test]
     fn engine_that_dies_during_a_download_restarts_only_after_the_download_ends() {
         let server = start_test_server_with(Arc::new(SlowClient), None);
+        // A port no other test uses: tests in this binary run in parallel.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/settings",
+            Some(json!({"port": 19957, "context_tokens": 8192, "threads": null, "gpu_device": null})),
+        );
+        assert_eq!(status, 200, "{value}");
         let runs = server._dir.path().join("download-watchdog-runs.txt");
         let script = format!(
             "#!/bin/sh\necho run >> '{}'\nsleep 1\nexit 3\n",
