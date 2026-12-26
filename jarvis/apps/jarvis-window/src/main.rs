@@ -92,6 +92,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("jarvis-settings-window: {error}");
+            app::show_startup_error_page(&error);
             ExitCode::from(1)
         }
     }
@@ -126,7 +127,23 @@ fn run(args: Args) -> Result<(), String> {
     state.set_settings_changed_handler(Some(Box::new(move || {
         let _ = settings_proxy.send_event(UserEvent::SettingsChanged);
     })));
-    let (_base, addr) = server::start_server(Arc::clone(&state), &args.host, args.port)?;
+    let (_base, addr) = match server::start_server(Arc::clone(&state), &args.host, args.port) {
+        Ok(started) => started,
+        Err(error) => {
+            // Another launch can win the port between find_existing and bind.
+            let busy = error.to_ascii_lowercase();
+            if busy.contains("in use") || busy.contains("os error 98") || busy.contains("os error 10048") {
+                if let Some(existing) = app::wait_for_existing(&args.host, args.port, 30) {
+                    if !existing.window_focused {
+                        app::open_browser(&existing.base_url);
+                        std::thread::sleep(Duration::from_millis(150));
+                    }
+                    return Ok(());
+                }
+            }
+            return Err(error);
+        }
+    };
     let url = format!("http://{}:{}/", app::client_host(&args.host), addr.port());
 
     let window = match WindowBuilder::new()

@@ -1131,6 +1131,14 @@ fn completion_request(
         "Good morning",
         "{\"type\":\"response\",\"text\":\"Good morning! How can I help?\"}",
     );
+    example(
+        "Tell me one short fact about the ocean.",
+        "{\"type\":\"response\",\"text\":\"The ocean covers most of Earth's surface.\"}",
+    );
+    example(
+        "What is the capital of France?",
+        "{\"type\":\"response\",\"text\":\"Paris.\"}",
+    );
     if request.language == Language::French {
         example(
             "Language: fr\nInput:\nBonjour, qui es-tu ?",
@@ -1155,12 +1163,20 @@ fn completion_request(
             "{\"type\":\"escalate\",\"task\":\"Analyze the proof\",\"reason\":\"complex_reasoning\"}",
         );
     }
+    // Keep history in the same labelled shape as the current turn. Plain
+    // assistant/user turns make small models copy the format or route normal
+    // questions to tools.
     messages.extend(request.context.iter().map(|message| {
-        let role = match message.role {
-            MessageRole::User => "user",
-            MessageRole::Assistant => "assistant",
-        };
-        json!({"role": role, "content": message.text})
+        match message.role {
+            MessageRole::User => json!({
+                "role": "user",
+                "content": format!("Language: {}\nInput:\n{}", message.language, message.text)
+            }),
+            MessageRole::Assistant => json!({
+                "role": "assistant",
+                "content": json!({"type": "response", "text": message.text}).to_string()
+            }),
+        }
     }));
     messages.push(json!({
         "role": "user",
@@ -1438,6 +1454,17 @@ fn expect_status(response: HttpResponse, expected: u16) -> Result<Vec<u8>> {
         return Err(CoreError::ModelUnavailable(
             ENGINE_STARTING_MESSAGE.to_string(),
         ));
+    }
+    if response.status == 400 {
+        let body = String::from_utf8_lossy(&response.body);
+        if body.contains("exceed_context_size_error")
+            || body.contains("exceeds the available context size")
+            || body.contains("exceeds the context size")
+        {
+            return Err(CoreError::ContextExceeded(
+                "the conversation is too long for the model's context window".to_string(),
+            ));
+        }
     }
     // Never copy the server's JSON error body into a user-visible message.
     Err(CoreError::ModelUnavailable(format!(

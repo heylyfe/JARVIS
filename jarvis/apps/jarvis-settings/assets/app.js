@@ -1875,7 +1875,8 @@
 
     if (action === 'brain') {
       try {
-        await api('/api/brain', { method: 'POST', body: { slot: target.dataset.slot, model: target.dataset.model } });
+        const result = await api('/api/brain', { method: 'POST', body: { slot: target.dataset.slot, model: target.dataset.model } });
+        if (result && result.message) note(result.message);
         await refresh(true);
       } catch (error) { note(error.message, 'error'); }
     } else if (action === 'engine-open') {

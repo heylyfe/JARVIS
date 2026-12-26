@@ -98,6 +98,74 @@ pub enum FetchError {
     Failed(String),
 }
 
+fn is_disk_full_text(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("no space left")
+        || text.contains("not enough space")
+        || text.contains("disk full")
+        || text.contains("disk is full")
+        || text.contains("error_disk_full")
+        || text.contains("os error 28")
+        || text.contains("os error 112")
+}
+
+fn is_disk_full_error(error: &io::Error) -> bool {
+    // 28 is ENOSPC on Unix; 112 is ERROR_DISK_FULL on Windows.
+    matches!(error.raw_os_error(), Some(28) | Some(112)) || is_disk_full_text(&error.to_string())
+}
+
+fn write_failed(error: io::Error) -> FetchError {
+    if is_disk_full_error(&error) {
+        FetchError::Failed("the disk is full.".to_string())
+    } else {
+        FetchError::Failed(format!("could not write the file: {error}"))
+    }
+}
+
+/// Tar errors show only a path in Display and keep the real I/O error as their
+/// source, so walk the full error chain for the disk-full cause.
+fn is_disk_full_chain(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = current {
+        if let Some(io) = error.downcast_ref::<io::Error>() {
+            if is_disk_full_error(io) {
+                return true;
+            }
+        }
+        if is_disk_full_text(&error.to_string()) {
+            return true;
+        }
+        current = error.source();
+    }
+    false
+}
+
+/// Unpacking can also run out of space. Tar and zip errors wrap the real I/O
+/// error, so keep the plain disk-full words instead of calling it a bad archive.
+fn archive_unpack_error(action: &str, error: &(dyn std::error::Error + 'static)) -> String {
+    if is_disk_full_chain(error) {
+        "the disk is full.".to_string()
+    } else {
+        format!("{action}: {error}")
+    }
+}
+
+fn part_path_for(downloads: &Path, request: &DownloadRequest) -> PathBuf {
+    let safe_asset = catalog::safe_component(&request.asset_name);
+    let id = catalog::safe_component(&request.engine_id);
+    match request.kind {
+        DownloadKind::Engine => downloads.join(format!("{id}-{safe_asset}.part")),
+        DownloadKind::Model => downloads.join(format!("model-{id}-{safe_asset}.part")),
+    }
+}
+
+/// Free bytes needed before a download starts. A kept partial file counts
+/// toward the total, so Retry can resume on a disk that is still nearly full.
+fn download_bytes_needed(size: u64, existing_partial: u64) -> u64 {
+    size.saturating_sub(existing_partial)
+        .saturating_add(RESERVE_BYTES)
+}
+
 pub trait DownloadClient: Send + Sync {
     /// Streams `url` into `sink`, calling `progress(bytes_so_far, total)`,
     /// and returns the number of bytes received.
@@ -208,7 +276,7 @@ impl UreqDownload {
                 if error.kind() == io::ErrorKind::Interrupted {
                     FetchError::Cancelled
                 } else {
-                    FetchError::Failed(format!("could not write the file: {error}"))
+                    write_failed(error)
                 }
             })?;
             done = done.saturating_add(read as u64);
@@ -416,12 +484,27 @@ impl DownloadManager {
         }
         let models_dir = self.models_dir();
         let free = disk_space(&models_dir).map(|(free, _)| free).unwrap_or(0);
-        let needed = request.size.saturating_add(RESERVE_BYTES);
+        let part_path = part_path_for(&models_dir.join("downloads"), &request);
+        let existing_partial = fs::metadata(&part_path)
+            .ok()
+            .filter(|meta| meta.is_file() && meta.len() < request.size)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let needed = download_bytes_needed(request.size, existing_partial);
         if free < needed {
+            let size_text = if existing_partial > 0 {
+                format!(
+                    "{} ({} still to download)",
+                    human_bytes(request.size),
+                    human_bytes(request.size - existing_partial)
+                )
+            } else {
+                human_bytes(request.size)
+            };
             return Err(format!(
                 "Not enough free disk space: {} needs {} plus a {} reserve, but only {} is free.",
                 display_name,
-                human_bytes(request.size),
+                size_text,
                 human_bytes(RESERVE_BYTES),
                 human_bytes(free)
             ));
@@ -596,15 +679,10 @@ impl DownloadManager {
         let safe_asset = catalog::safe_component(&request.asset_name);
         let safe_tag = catalog::safe_component(&request.tag);
         let id = catalog::safe_component(&request.engine_id);
-        let (part_path, staging) = match request.kind {
-            DownloadKind::Engine => (
-                downloads.join(format!("{id}-{safe_asset}.part")),
-                downloads.join(format!("staging-{id}-{safe_tag}")),
-            ),
-            DownloadKind::Model => (
-                downloads.join(format!("model-{id}-{safe_asset}.part")),
-                downloads.join(format!("staging-model-{id}-{safe_tag}")),
-            ),
+        let part_path = part_path_for(&downloads, request);
+        let staging = match request.kind {
+            DownloadKind::Engine => downloads.join(format!("staging-{id}-{safe_tag}")),
+            DownloadKind::Model => downloads.join(format!("staging-model-{id}-{safe_tag}")),
         };
         let _ = fs::remove_dir_all(&staging);
         match self.attempt_inner(
@@ -1062,10 +1140,10 @@ fn copy_dir(src: &Path, dest: &Path) -> io::Result<()> {
 
 /// Unpacks a `.zip` or `.tar.gz` into `dest`. Unsafe paths are refused.
 fn extract_archive(archive_path: &Path, asset_name: &str, dest: &Path) -> Result<(), String> {
-    fs::create_dir_all(dest).map_err(|error| format!("cannot create staging folder: {error}"))?;
+    fs::create_dir_all(dest).map_err(|error| archive_unpack_error("cannot create staging folder", &error))?;
     let lower = asset_name.to_ascii_lowercase();
     if lower.ends_with(".zip") {
-        let file = File::open(archive_path).map_err(|error| format!("cannot open archive: {error}"))?;
+        let file = File::open(archive_path).map_err(|error| archive_unpack_error("cannot open archive", &error))?;
         let mut archive = zip::ZipArchive::new(io::BufReader::new(file))
             .map_err(|error| format!("not a valid zip archive: {error}"))?;
         for index in 0..archive.len() {
@@ -1079,17 +1157,17 @@ fn extract_archive(archive_path: &Path, asset_name: &str, dest: &Path) -> Result
             let out = dest.join(rel);
             if entry.is_dir() {
                 fs::create_dir_all(&out)
-                    .map_err(|error| format!("cannot create {entry_name}: {error}"))?;
+                    .map_err(|error| archive_unpack_error(&format!("cannot create {entry_name}"), &error))?;
                 continue;
             }
             if let Some(parent) = out.parent() {
                 fs::create_dir_all(parent)
-                    .map_err(|error| format!("cannot create folder for {entry_name}: {error}"))?;
+                    .map_err(|error| archive_unpack_error(&format!("cannot create folder for {entry_name}"), &error))?;
             }
             let mut out_file = File::create(&out)
-                .map_err(|error| format!("cannot write {entry_name}: {error}"))?;
+                .map_err(|error| archive_unpack_error(&format!("cannot write {entry_name}"), &error))?;
             io::copy(&mut entry, &mut out_file)
-                .map_err(|error| format!("cannot unpack {entry_name}: {error}"))?;
+                .map_err(|error| archive_unpack_error(&format!("cannot unpack {entry_name}"), &error))?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -1102,12 +1180,12 @@ fn extract_archive(archive_path: &Path, asset_name: &str, dest: &Path) -> Result
         }
         Ok(())
     } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-        let file = File::open(archive_path).map_err(|error| format!("cannot open archive: {error}"))?;
+        let file = File::open(archive_path).map_err(|error| archive_unpack_error("cannot open archive", &error))?;
         let decoder = flate2::read::GzDecoder::new(file);
         let mut archive = tar::Archive::new(decoder);
         archive
             .unpack(dest)
-            .map_err(|error| format!("not a valid .tar.gz archive: {error}"))?;
+            .map_err(|error| archive_unpack_error("not a valid .tar.gz archive", &error))?;
         Ok(())
     } else {
         Err("Jarvis can only unpack .zip and .tar.gz files".to_string())
@@ -1125,6 +1203,70 @@ mod tests {
         let mut hasher = Sha256::new();
         hasher.update(bytes);
         hex(&hasher.finalize())
+    }
+
+    #[test]
+    fn disk_full_write_error_is_plain_and_partial_files_count_toward_the_precheck() {
+        for code in [28, 112] {
+            let error = io::Error::from_raw_os_error(code);
+            assert!(is_disk_full_error(&error), "os error {code}");
+            match write_failed(error) {
+                FetchError::Failed(message) => assert_eq!(message, "the disk is full."),
+                _ => panic!("expected a plain disk-full failure"),
+            }
+        }
+        assert!(!is_disk_full_error(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "denied"
+        )));
+        assert_eq!(
+            archive_unpack_error(
+                "not a valid .tar.gz archive",
+                &io::Error::from_raw_os_error(28)
+            ),
+            "the disk is full."
+        );
+        // An archive error can keep the ENOSPC only in its source chain and
+        // show just "failed to unpack `x`" in Display, as tar does.
+        #[derive(Debug)]
+        struct Wrapped(io::Error);
+        impl std::fmt::Display for Wrapped {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "failed to unpack `x`")
+            }
+        }
+        impl std::error::Error for Wrapped {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let wrapped = Wrapped(io::Error::from_raw_os_error(28));
+        assert_eq!(
+            archive_unpack_error("not a valid .tar.gz archive", &wrapped),
+            "the disk is full."
+        );
+        assert_eq!(
+            archive_unpack_error(
+                "cannot write x",
+                &io::Error::new(io::ErrorKind::PermissionDenied, "permission denied")
+            ),
+            "cannot write x: permission denied"
+        );
+        match write_failed(io::Error::new(io::ErrorKind::Other, "broken pipe")) {
+            FetchError::Failed(message) => {
+                assert!(message.contains("could not write the file: broken pipe"), "{message}")
+            }
+            _ => panic!("expected a write failure"),
+        }
+        assert_eq!(
+            download_bytes_needed(397_000_000, 0),
+            397_000_000 + RESERVE_BYTES
+        );
+        assert_eq!(
+            download_bytes_needed(397_000_000, 186_000_000),
+            211_000_000 + RESERVE_BYTES
+        );
+        assert_eq!(download_bytes_needed(397_000_000, 397_000_000), RESERVE_BYTES);
     }
 
     fn tar_gz(entry: &str, data: &[u8]) -> Vec<u8> {

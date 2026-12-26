@@ -534,12 +534,24 @@ impl JarvisSettings {
         let settings = if paths.config_file.exists() {
             let text = fs::read_to_string(&paths.config_file)
                 .map_err(|e| format!("cannot read {}: {e}", paths.config_file.display()))?;
-            let mut parsed: Self = serde_json::from_str(&text).map_err(|e| {
-                format!(
-                    "cannot parse {}: {e}. Fix the JSON, or rename or delete the file to create fresh defaults; the file was left unchanged.",
-                    paths.config_file.display()
-                )
-            })?;
+            let mut parsed: Self = match serde_json::from_str(&text) {
+                Ok(parsed) => parsed,
+                Err(parse_error) => match recover_from_backup(paths, &text) {
+                    Some(recovered) => {
+                        eprintln!(
+                            "jarvis-settings: {} could not be read ({parse_error}); restored the last saved copy.",
+                            paths.config_file.display()
+                        );
+                        recovered
+                    }
+                    None => {
+                        return Err(format!(
+                            "cannot parse {}: {parse_error}. Fix the JSON, or rename or delete the file to create fresh defaults; the file was left unchanged.",
+                            paths.config_file.display()
+                        ));
+                    }
+                },
+            };
             if parsed.version > SETTINGS_VERSION {
                 return Err(format!(
                     "{} uses settings version {} but this Jarvis only reads up to {}",
@@ -611,7 +623,11 @@ impl JarvisSettings {
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         atomic_write(&paths.config_file, text.as_bytes())
-            .map_err(|e| format!("cannot write {}: {e}", paths.config_file.display()))
+            .map_err(|e| format!("cannot write {}: {e}", paths.config_file.display()))?;
+        // Keep the last good copy beside the file, so a half-written or
+        // hand-edited file can be recovered without losing the user's choices.
+        let _ = atomic_write(&backup_path(&paths.config_file), text.as_bytes());
+        Ok(())
     }
 
     pub fn models_dir(&self) -> &Path {
@@ -658,6 +674,39 @@ fn acquire_lock(paths: &Paths, for_write: bool) -> Result<Option<File>, String> 
     fs2::FileExt::lock_exclusive(&file)
         .map_err(|e| format!("cannot lock {}: {e}", paths.config_file.display()))?;
     Ok(Some(file))
+}
+
+fn sibling_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    sibling_with_suffix(path, ".bak")
+}
+
+fn corrupt_path(path: &Path) -> PathBuf {
+    sibling_with_suffix(path, ".corrupt")
+}
+
+/// Restores the last saved copy when the settings file cannot be parsed.
+/// Returns `None` when there is no usable backup or when the backup uses a
+/// newer settings version; the broken file then stays untouched for a clear
+/// error. A half-written file is kept as `settings.json.corrupt`.
+fn recover_from_backup(paths: &Paths, broken_text: &str) -> Option<JarvisSettings> {
+    let backup_file = backup_path(&paths.config_file);
+    let backup_text = fs::read_to_string(&backup_file).ok()?;
+    let recovered: JarvisSettings = serde_json::from_str(&backup_text).ok()?;
+    if recovered.version > SETTINGS_VERSION {
+        return None;
+    }
+    let _ = atomic_write(&corrupt_path(&paths.config_file), broken_text.as_bytes());
+    atomic_write(&paths.config_file, backup_text.as_bytes()).ok()?;
+    Some(recovered)
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -841,6 +890,61 @@ mod tests {
         assert_eq!(status.migrated_keys, 0);
         assert!(status.legacy_note.unwrap().contains("version 1"));
         assert_eq!(fs::read_to_string(&legacy).unwrap(), original);
+    }
+
+    #[test]
+    fn corrupt_or_half_written_settings_restore_the_last_saved_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let paths = Paths::custom(file.clone(), dir.path().join("models"), None);
+        let _ = JarvisSettings::load(&paths).unwrap();
+        JarvisSettings::update(&paths, |settings| {
+            settings.main_brain = "qwen3-0.6b".to_string();
+            settings.bigger_brain = "qwen3-1.7b".to_string();
+            settings.engine.model_path = Some(PathBuf::from("/models/brain.gguf"));
+            Ok(())
+        })
+        .unwrap();
+        assert!(backup_path(&file).is_file(), "saving must keep a backup");
+        for broken in ["{ not json", "", "{\"version\":1,\"main_brain\":\"qwen"] {
+            fs::write(&file, broken).unwrap();
+            let (loaded, status) = JarvisSettings::load(&paths).expect("backup recovery");
+            assert!(!status.created);
+            assert_eq!(loaded.main_brain, "qwen3-0.6b");
+            assert_eq!(loaded.bigger_brain, "qwen3-1.7b");
+            assert_eq!(
+                loaded.engine.model_path.as_deref(),
+                Some(Path::new("/models/brain.gguf")),
+                "the model choice must survive"
+            );
+            assert_eq!(
+                fs::read_to_string(corrupt_path(&file)).unwrap(),
+                broken,
+                "the broken file is kept for inspection"
+            );
+            let raw: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+            assert_eq!(raw["main_brain"], "qwen3-0.6b");
+            assert!(backup_path(&file).is_file());
+        }
+    }
+
+    #[test]
+    fn an_unknown_newer_settings_version_is_not_recovered_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let paths = Paths::custom(file.clone(), dir.path().join("models"), None);
+        let _ = JarvisSettings::load(&paths).unwrap();
+        JarvisSettings::update(&paths, |settings| {
+            settings.main_brain = "qwen3-0.6b".to_string();
+            Ok(())
+        })
+        .unwrap();
+        let newer = "{\"version\":99,\"main_brain\":\"future-model\"}";
+        fs::write(&file, newer).unwrap();
+        let error = JarvisSettings::load(&paths).unwrap_err();
+        assert!(error.contains("uses settings version 99"), "{error}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), newer, "newer file stays untouched");
+        assert!(!corrupt_path(&file).exists(), "a newer version is not corrupt");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## Install from the release zip
 
-1. Download `Jarvis-v0.3.4-windows-x64.zip` from the GitHub Releases page.
+1. Download `Jarvis-v0.3.5-windows-x64.zip` from the GitHub Releases page.
 2. Extract it to any folder (a folder with a space in its path is fine).
 3. Open PowerShell in that folder and run:
 
@@ -86,8 +86,8 @@ for the optional environment variables and what to try.
 - Voice files: `%LOCALAPPDATA%\Jarvis\voice\tinyasr-worker.exe`,
   `espeak-ng-worker.exe`, `en-ru-uk.tzf`, `silero_vad.onnx`.
 - Start menu shortcut: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Jarvis Settings.lnk`.
-- Settings: `%APPDATA%\Jarvis\settings.json`.
-- API key and engine logs: next to the settings file.
+- Settings: `%APPDATA%\Jarvis\settings.json`. Each save also keeps `settings.json.bak`; a corrupt or half-written file is restored from that backup and kept as `settings.json.corrupt`. A file with an unknown newer version is left unchanged and reports a clear error.
+- API key and engine logs: next to the settings file. Engine logs rotate at 1 MB to a single `.1` file; `pill-events.jsonl` rotates at 64 KiB to `pill-events.jsonl.1`.
 - Runtime files in `%APPDATA%\Jarvis`: `voice-timers.json` (timers and
   reminders), `echo-jobs.json` (Echo job cards), optional `desktop-agent.json`,
   `control-*.json` while the agent runs, `pill-events.jsonl`, and the `echo`
@@ -98,7 +98,9 @@ for the optional environment variables and what to try.
 On first start with no `%APPDATA%\Jarvis\settings.json`, the settings screen
 creates the defaults and opens the setup dialog (LFM 3 1.7B or Gemma 4 12B,
 engine/model download, Start Jarvis). Skip keeps the defaults and the dialog
-does not open again.
+does not open again. If the settings program cannot start (for example a
+settings file from a newer version or a file it cannot write), a visible error
+page opens in the default browser instead of failing silently with no window.
 
 ## Remove
 

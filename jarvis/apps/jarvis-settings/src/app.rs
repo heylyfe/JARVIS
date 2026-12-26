@@ -205,11 +205,37 @@ pub fn open_browser_when_ready(host: String, port: u16, url: String) {
     });
 }
 
+/// Waits briefly for another Jarvis instance that won the bind race to answer
+/// its health check. Used only after a bind failure, so two simultaneous
+/// launches never leave the loser with a raw "address in use" error.
+pub fn wait_for_existing(host: &str, port: u16, attempts: u32) -> Option<ExistingInstance> {
+    for attempt in 0..attempts.max(1) {
+        if let Some(existing) = find_existing(host, port) {
+            return Some(existing);
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    None
+}
+
 /// Runs the loopback server and opens the page in the browser. Used by
 /// `--open` and by the fallback when no native webview can start. The listener
 /// is bound first, so a busy port never opens a browser at another service.
 pub fn serve_in_browser(state: std::sync::Arc<AppState>, host: &str, port: u16) -> Result<(), String> {
-    let listener = crate::server::bind_listener(host, port)?;
+    let listener = match crate::server::bind_listener(host, port) {
+        Ok(listener) => listener,
+        Err(error) => {
+            let busy = error.to_ascii_lowercase();
+            if busy.contains("in use") || busy.contains("os error 98") || busy.contains("os error 10048") {
+                if wait_for_existing(host, port, 30).is_some() {
+                    return Ok(());
+                }
+            }
+            return Err(error);
+        }
+    };
     let local = listener.local_addr().map_err(|error| error.to_string())?;
     let url = format!("http://{}:{}/", client_host(host), local.port());
     open_browser_when_ready(host.to_string(), local.port(), url);
@@ -286,14 +312,85 @@ pub fn native_window_fallback_reason() -> Option<String> {
     None
 }
 
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// A small local page for a startup error on Windows, where the settings
+/// program has no console window for stderr.
+pub fn startup_error_page(message: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Jarvis Settings could not start</title><style>body{{font-family:system-ui,sans-serif;background:#f5f5f2;color:#1f2933;margin:0;padding:3rem}}main{{max-width:44rem;margin:auto;background:#fff;border:1px solid #d9d9d2;border-radius:12px;padding:2rem}}h1{{font-size:1.4rem}}code{{white-space:pre-wrap;word-break:break-word;background:#f5f5f2;padding:.75rem;border-radius:8px;display:block}}</style></head><body><main><h1>Jarvis Settings could not start</h1><code>{}</code><p>Fix the problem above, then open Jarvis Settings again. Your settings file is left unchanged unless the message says it was restored.</p></main></body></html>",
+        escape_html(message)
+    )
+}
+
+/// Shows a visible error page when the program cannot start on Windows.
+/// On other systems the terminal message is enough, and the desktop fallback
+/// already opens the browser page when a window cannot start.
+pub fn show_startup_error_page(message: &str) {
+    #[cfg(windows)]
+    {
+        let path = std::env::temp_dir().join("jarvis-settings-startup-error.html");
+        if std::fs::write(&path, startup_error_page(message)).is_ok() {
+            let url = format!("file:///{}", path.to_string_lossy().replace('\\', "/"));
+            open_browser(&url);
+            std::thread::sleep(Duration::from_millis(350));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = message;
+    }
+}
+
 pub fn exit_with_error(message: &str) -> ExitCode {
     eprintln!("jarvis-settings: {message}");
+    show_startup_error_page(message);
     ExitCode::from(1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_error_page_escapes_the_message() {
+        let page = startup_error_page("<script>alert('x')</script> & \"quote\"");
+        assert!(page.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;quote&quot;"), "{page}");
+        assert!(!page.contains("<script>"));
+        assert!(page.contains("Jarvis Settings could not start"));
+    }
+
+    #[test]
+    fn a_browser_server_that_loses_the_bind_race_exits_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = AppState::new(Paths::custom(
+            dir.path().join("one/settings.json"),
+            dir.path().join("one/models"),
+            None,
+        ))
+        .unwrap();
+        let listener = crate::server::bind_listener("127.0.0.1", 0).unwrap();
+        let addr = crate::server::spawn_listener(listener, first).unwrap();
+        let port = addr.port();
+        let second = AppState::new(Paths::custom(
+            dir.path().join("two/settings.json"),
+            dir.path().join("two/models"),
+            None,
+        ))
+        .unwrap();
+        let started = std::time::Instant::now();
+        serve_in_browser(second, "127.0.0.1", port)
+            .expect("the second instance must exit cleanly");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let existing = find_existing("127.0.0.1", port).expect("winner stays reachable");
+        assert!(existing.base_url.ends_with(&format!(":{port}/")));
+    }
 
     #[test]
     fn parses_all_options_and_reports_bad_values() {

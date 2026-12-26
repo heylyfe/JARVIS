@@ -237,7 +237,22 @@ fn scan(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path.display().to_string());
         let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        match inspect_gguf(path) {
+        let inspected = inspect_gguf(path).and_then(|info| {
+            if let Some((expected_name, expected_size)) = crate::catalog::catalog_file_size(&name) {
+                if info.size_bytes != expected_size {
+                    return Err(format!(
+                        "Wrong file size for {}: expected {} bytes ({}), found {} bytes ({}). The file is incomplete or damaged.",
+                        expected_name,
+                        expected_size,
+                        human_bytes(expected_size),
+                        info.size_bytes,
+                        human_bytes(info.size_bytes)
+                    ));
+                }
+            }
+            Ok(info)
+        });
+        match inspected {
             Ok(info) => findings.push(ScanFinding {
                 path: clean_path(&clean),
                 name,
@@ -415,14 +430,14 @@ mod tests {
         let engines = models.join("engines/llama.cpp/b1");
         fs::create_dir_all(&nested).unwrap();
         fs::create_dir_all(&engines).unwrap();
-        fs::write(nested.join("LFM3-1.7B-Q4_K_M.gguf"), fake_gguf(3, 4, 2)).unwrap();
+        fs::write(nested.join("custom-model.gguf"), fake_gguf(3, 4, 2)).unwrap();
         fs::write(models.join("broken.gguf"), b"not a model at all, sorry!").unwrap();
         fs::write(models.join("notes.txt"), b"ignore me").unwrap();
         fs::write(engines.join("something.gguf"), fake_gguf(3, 1, 1)).unwrap();
         let report = scan_models_folder(&models, &[], &models).unwrap();
         assert_eq!(report.scanned_files, 2);
         let good = report.findings.iter().find(|f| f.ok).unwrap();
-        assert_eq!(good.name, "LFM3-1.7B-Q4_K_M.gguf");
+        assert_eq!(good.name, "custom-model.gguf");
         assert!(good.in_models_folder);
         assert!(!good.already_imported);
         assert_eq!(good.format, "GGUF v3");
@@ -431,6 +446,24 @@ mod tests {
         assert_eq!(bad.name, "broken.gguf");
         assert!(bad.problem.as_ref().unwrap().contains("Not a GGUF file"));
         assert!(report.note.contains("1 ready to add, 1 with a problem"));
+    }
+
+    #[test]
+    fn scan_flags_a_catalog_model_with_the_wrong_file_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        fs::create_dir_all(&models).unwrap();
+        let fake = models.join("LFM3-1.7B-Q4_K_M.gguf");
+        fs::write(&fake, fake_gguf(3, 2, 1)).unwrap();
+        let report = scan_models_folder(&models, &[], &models).unwrap();
+        assert_eq!(report.scanned_files, 1);
+        let finding = &report.findings[0];
+        assert!(!finding.ok, "a wrong-size catalog file must not be ready to add");
+        let problem = finding.problem.as_deref().unwrap_or("");
+        assert!(problem.contains("Wrong file size for LFM3-1.7B-Q4_K_M.gguf"), "{problem}");
+        assert!(problem.contains("expected 1099627808 bytes"), "{problem}");
+        assert!(problem.contains("incomplete or damaged"), "{problem}");
+        assert!(report.note.contains("0 ready to add, 1 with a problem"), "{}", report.note);
     }
 
     #[test]

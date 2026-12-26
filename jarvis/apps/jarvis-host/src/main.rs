@@ -1016,7 +1016,7 @@ mod tests {
         bytes.extend_from_slice(&1u64.to_le_bytes());
         bytes.extend_from_slice(&1u64.to_le_bytes());
         bytes.resize(512, 0);
-        std::fs::write(models.join("LFM3-1.7B-Q4_K_M.gguf"), &bytes).unwrap();
+        std::fs::write(models.join("LFM3-1.7B-custom.gguf"), &bytes).unwrap();
         let server = dir.path().join("Jarvis/llama-server");
         std::fs::write(&server, "#!/bin/sh\n").unwrap();
         let path = dir.path().join("Jarvis/settings.json");
@@ -1061,7 +1061,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(spec.estimated_dedicated_vram_bytes, 0);
-        std::fs::remove_file(dir.path().join("Jarvis/models/LFM3-1.7B-Q4_K_M.gguf")).unwrap();
+        std::fs::remove_file(dir.path().join("Jarvis/models/LFM3-1.7B-custom.gguf")).unwrap();
         assert!(llama_model(&LlamaOptions::default(), false, &settings)
             .unwrap()
             .is_none());

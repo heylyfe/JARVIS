@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use crate::catalog::{self, Platform};
 use crate::download::{DownloadClient, DownloadManager, DownloadRequest, UreqDownload, RESERVE_BYTES};
-use crate::engine::{EngineManager, LaunchRequest, StartRequest, WatchdogEvent};
+use crate::engine::{EngineManager, EngineStatus, LaunchRequest, StartRequest, WatchdogEvent};
 use crate::monitor::{MonitoredEngine, MonitorService};
 use crate::release::{self, GitHubSource, ReleaseSource};
 use crate::scanner;
@@ -25,6 +25,24 @@ use crate::update::{self, GitHubUpdateSource, UpdateSource};
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// Pill notices are short status lines; keep one rotated file so the file
+/// cannot grow for the life of the install.
+const MAX_PILL_EVENTS_BYTES: u64 = 64 * 1024;
+
+fn pill_backup_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".1");
+    path.with_file_name(name)
+}
+
+fn rotate_pill_events(path: &Path) {
+    let backup = pill_backup_path(path);
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::rename(path, &backup);
+}
 #[cfg(test)]
 const LOCAL_BUILD_LABEL: &str = "local build (not from a release)";
 
@@ -78,6 +96,8 @@ pub struct AppState {
     watchdog_started: AtomicBool,
     /// Download jobs already announced on the pill, keyed by kind and id.
     notified_downloads: Mutex<std::collections::BTreeSet<String>>,
+    /// Serialises pill notice appends and rotation.
+    pill_events_lock: Mutex<()>,
     /// Where Echo's desktop agent control endpoint file lives.
     pub echo_endpoint: Mutex<PathBuf>,
     /// Test-only hook: pauses llama.cpp start while the settings lock is held,
@@ -147,6 +167,7 @@ impl AppState {
             settings_changed_handler: Mutex::new(None),
             watchdog_started: AtomicBool::new(false),
             notified_downloads: Mutex::new(std::collections::BTreeSet::new()),
+            pill_events_lock: Mutex::new(()),
             echo_endpoint: Mutex::new(crate::echo_control::default_endpoint()),
             #[cfg(test)]
             start_pause: Mutex::new(None),
@@ -209,6 +230,17 @@ impl AppState {
             }
         }
         let line = json!({ "text": text }).to_string() + "\n";
+        let _guard = self
+            .pill_events_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len() > 0
+                && meta.len().saturating_add(line.len() as u64) > MAX_PILL_EVENTS_BYTES
+            {
+                rotate_pill_events(path);
+            }
+        }
         match std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -614,6 +646,25 @@ fn set_brain(state: &AppState, body: &[u8]) -> ApiResponse {
     if catalog::model(&model_id).is_none() {
         return fail(400, format!("Unknown model: {model_id}"));
     }
+    let before = state.settings_snapshot();
+    let main_change = slot == "main" && before.main_brain != model_id;
+    let mut candidate = before.clone();
+    candidate.main_brain = model_id.clone();
+    // Changing the main model of a running engine used to leave the engine on
+    // the old GGUF, so the host refused every question. Check the new model
+    // before saving, then stop and restart the engine on it.
+    let restart_needed =
+        main_change && state.engines.llama().status().state == "running";
+    if restart_needed {
+        if let Err(error) = resolve_llama_model(&candidate, &candidate.models_dir) {
+            return fail(
+                400,
+                format!(
+                    "The main brain was not changed because llama.cpp is running and cannot load the new model. {error}"
+                ),
+            );
+        }
+    }
     let result = update_settings(state, |settings| {
         match slot.as_str() {
             "main" => settings.main_brain = model_id.clone(),
@@ -622,14 +673,44 @@ fn set_brain(state: &AppState, body: &[u8]) -> ApiResponse {
         }
         Ok(())
     });
-    match result {
-        Ok(()) => ok(json!({
-            "ok": true,
-            "main_brain": state.settings_snapshot().main_brain,
-            "bigger_brain": state.settings_snapshot().bigger_brain,
-        })),
-        Err(error) => fail(400, error),
+    if let Err(error) = result {
+        return fail(400, error);
     }
+    let mut message: Option<String> = None;
+    let mut engine_restarted = false;
+    if restart_needed {
+        let choice_name = catalog::model(&model_id)
+            .map(|choice| choice.name)
+            .unwrap_or(model_id.as_str());
+        let engine = state.engines.llama();
+        if let Err(error) = engine.stop() {
+            message = Some(format!(
+                "Saved the new main brain, but llama.cpp could not stop: {error} Stop and start it in Engines."
+            ));
+        } else {
+            match start_llama_engine(state) {
+                Ok(_) => {
+                    engine_restarted = true;
+                    message = Some(format!(
+                        "Saved. llama.cpp restarted with {choice_name}."
+                    ));
+                }
+                Err(error) => {
+                    message = Some(format!(
+                        "Saved the new main brain, but llama.cpp could not start with {choice_name}: {error} Start it again in Engines."
+                    ));
+                }
+            }
+        }
+    }
+    let snapshot = state.settings_snapshot();
+    ok(json!({
+        "ok": true,
+        "main_brain": snapshot.main_brain,
+        "bigger_brain": snapshot.bigger_brain,
+        "engine_restarted": engine_restarted,
+        "message": message,
+    }))
 }
 
 /// First-run setup: claim the wizard and save the engine, main brain and quant
@@ -1782,14 +1863,74 @@ fn engine_start(state: &AppState, engine_id: &str) -> ApiResponse {
     }
 }
 
-fn engine_start_llama(state: &AppState) -> ApiResponse {
+/// Finds the model file for the main brain and checks a known catalog file's
+/// exact size. Returns a plain error that names a missing, cut-off or damaged
+/// file instead of starting llama.cpp on a file it cannot load.
+fn resolve_llama_model(settings: &JarvisSettings, models_dir: &Path) -> Result<PathBuf, String> {
+    if let Some(explicit) = &settings.engine.model_path {
+        if explicit.is_file() {
+            return Ok(explicit.clone());
+        }
+        return Err(format!(
+            "The configured engine model was not found: {}",
+            explicit.display()
+        ));
+    }
+    let Some((choice, quant)) = catalog::resolve_quant(&settings.main_brain, &settings.main_quant)
+    else {
+        return Err(format!("Unknown main brain: {}", settings.main_brain));
+    };
+    let report = scanner::scan_models_folder(models_dir, &settings.imported_models, models_dir);
+    let findings = report.map(|report| report.findings).unwrap_or_default();
+    let found = catalog::detect_quant(settings, quant, &findings)
+        .or_else(|| catalog::detect_model(settings, choice, &findings));
+    match found {
+        Some((path, _, recorded_size)) => {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if let Some((expected_name, expected)) = catalog::catalog_file_size(name) {
+                let actual = std::fs::metadata(&path)
+                    .map(|meta| meta.len())
+                    .unwrap_or(recorded_size);
+                if actual != expected {
+                    return Err(format!(
+                        "{}: Wrong file size. Expected {} ({} bytes), found {} ({} bytes). The file is incomplete or damaged. Download the model again, or remove the bad file from the models folder.",
+                        expected_name,
+                        human_bytes(expected),
+                        expected,
+                        human_bytes(actual),
+                        actual
+                    ));
+                }
+            }
+            Ok(path)
+        }
+        None => {
+            if let Some(problem) = catalog::model_problem(settings, choice, &findings) {
+                return Err(format!(
+                    "{problem} Download the model again, or remove the bad file from the models folder."
+                ));
+            }
+            Err(format!(
+                "No model file for {} ({}) was found in {}. Add it to the models folder or import it in the Model checker.",
+                settings.main_brain,
+                choice.name,
+                models_dir.display()
+            ))
+        }
+    }
+}
+
+fn start_llama_engine(state: &AppState) -> Result<EngineStatus, String> {
     // Hold the settings lock from snapshot through spawn, so a settings save
     // cannot land between reading the port/model and starting the engine.
     let settings_guard = state.settings.lock().unwrap();
     let settings = settings_guard.clone();
     let models_dir = settings.models_dir.clone();
     let Some(llama) = catalog::engine("llama.cpp") else {
-        return fail(500, "llama.cpp is missing from the engine catalogue.");
+        return Err("llama.cpp is missing from the engine catalogue.".to_string());
     };
     let binary = settings
         .llama_server_path
@@ -1797,48 +1938,12 @@ fn engine_start_llama(state: &AppState) -> ApiResponse {
         .filter(|path| path.is_file())
         .or_else(|| {
             catalog::find_installed(llama, &models_dir, None).map(|found| found.path)
-        });
-    let Some(binary) = binary else {
-        return fail(
-            400,
-            "llama.cpp is not installed. Open the Engines section and download it first.",
-        );
-    };
-    let model = if let Some(explicit) = &settings.engine.model_path {
-        if explicit.is_file() {
-            explicit.clone()
-        } else {
-            return fail(
-                400,
-                format!(
-                    "The configured engine model was not found: {}",
-                    explicit.display()
-                ),
-            );
-        }
-    } else {
-        let resolved = catalog::resolve_quant(&settings.main_brain, &settings.main_quant);
-        let found = resolved.and_then(|(choice, quant)| {
-            let report = scanner::scan_models_folder(&models_dir, &settings.imported_models, &models_dir);
-            let findings = report.map(|report| report.findings).unwrap_or_default();
-            catalog::detect_quant(&settings, quant, &findings)
-                .or_else(|| catalog::detect_model(&settings, choice, &findings))
-        });
-        match found {
-            Some((path, _, _)) => path,
-            None => {
-                let name = resolved.map(|(choice, _)| choice.name).unwrap_or("main brain");
-                return fail(
-                    400,
-                    format!(
-                        "No model file for {} ({name}) was found in {}. Add it to the models folder or import it in the Model checker.",
-                        settings.main_brain,
-                        models_dir.display()
-                    ),
-                );
-            }
-        }
-    };
+        })
+        .ok_or_else(|| {
+            "llama.cpp is not installed. Open the Engines section and download it first."
+                .to_string()
+        })?;
+    let model = resolve_llama_model(&settings, &models_dir)?;
     let mut request = StartRequest::new(
         binary,
         model,
@@ -1861,8 +1966,13 @@ fn engine_start_llama(state: &AppState) -> ApiResponse {
     let engine = state.engines.llama();
     let result = engine.start(request);
     drop(settings_guard);
-    match result {
-        Ok(()) => ok(json!({ "ok": true, "engine_id": "llama.cpp", "engine": engine.status() })),
+    result?;
+    Ok(engine.status())
+}
+
+fn engine_start_llama(state: &AppState) -> ApiResponse {
+    match start_llama_engine(state) {
+        Ok(status) => ok(json!({ "ok": true, "engine_id": "llama.cpp", "engine": status })),
         Err(error) => fail(400, error),
     }
 }
@@ -2838,7 +2948,7 @@ mod tests {
         let dir = server._dir.path();
         let scan_dir = dir.join("downloads-folder");
         std::fs::create_dir_all(scan_dir.join("sub")).unwrap();
-        let good = scan_dir.join("sub/Qwen3-1.7B-Q4_K_M.gguf");
+        let good = scan_dir.join("sub/custom-Qwen3-1.7B-Q4_K_M.gguf");
         std::fs::write(&good, fake_gguf(3)).unwrap();
         let bad = scan_dir.join("broken.gguf");
         std::fs::write(&bad, b"this is not a model file at all, sorry!!").unwrap();
@@ -2854,7 +2964,7 @@ mod tests {
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["scanned_files"], 2);
         let findings = value["findings"].as_array().unwrap();
-        let found_good = findings.iter().find(|f| f["name"] == "Qwen3-1.7B-Q4_K_M.gguf").unwrap();
+        let found_good = findings.iter().find(|f| f["name"] == "custom-Qwen3-1.7B-Q4_K_M.gguf").unwrap();
         assert_eq!(found_good["ok"], true);
         assert_eq!(found_good["format"], "GGUF v3");
         assert_eq!(found_good["tensor_count"], 3);
@@ -2909,7 +3019,7 @@ mod tests {
         let (_, state) = call(&server.base, "GET", "/api/state", None);
         let qwen = state["models"].as_array().unwrap().iter().find(|m| m["id"] == "qwen3-1.7b").unwrap();
         assert_eq!(qwen["detected"]["imported"], true);
-        assert!(qwen["detected"]["path"].as_str().unwrap().ends_with("Qwen3-1.7B-Q4_K_M.gguf"));
+        assert!(qwen["detected"]["path"].as_str().unwrap().ends_with("custom-Qwen3-1.7B-Q4_K_M.gguf"));
         assert_eq!(state["imported_models"][0]["in_models_folder"], false);
 
         // Forget an imported model: the file stays on disk.
@@ -2943,7 +3053,7 @@ mod tests {
         assert!(error["error"].as_str().unwrap().contains("full folder path"));
 
         // A model file in the models folder can be removed; files outside cannot.
-        let model_in_folder = new_models.join("LFM3-1.7B-Q4_K_M.gguf");
+        let model_in_folder = new_models.join("LFM3-1.7B-custom.gguf");
         std::fs::write(&model_in_folder, fake_gguf(4)).unwrap();
         let (_, state) = call(&server.base, "GET", "/api/state", None);
         let lfm = state["models"].as_array().unwrap().iter().find(|m| m["id"] == "lfm3-1.7b").unwrap();
@@ -2989,7 +3099,7 @@ mod tests {
             let bin = bin_dir.join("llama-server");
             write_test_script(&bin, "#!/bin/sh\necho \"error: unsupported model\" >&2\nexit 3\n");
             std::fs::create_dir_all(&models_dir).unwrap();
-            std::fs::write(models_dir.join("LFM3-1.7B-Q4_K_M.gguf"), fake_gguf(2)).unwrap();
+            std::fs::write(models_dir.join("LFM3-1.7B-custom.gguf"), fake_gguf(2)).unwrap();
             let (_, state) = call(&server.base, "GET", "/api/state", None);
             let llama = state["engines"].as_array().unwrap().iter().find(|e| e["id"] == "llama.cpp").unwrap();
             assert_eq!(llama["installed"]["version"], "b13708");
@@ -3549,6 +3659,141 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pill_notices_rotate_and_keep_recent_history() {
+        let server = start_test_server(None);
+        let path = &server.state.paths.pill_events;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old_line = json!({ "text": "older notice" }).to_string() + "\n";
+        let mut old_text = String::new();
+        while old_text.len() < MAX_PILL_EVENTS_BYTES as usize + 512 {
+            old_text.push_str(&old_line);
+        }
+        std::fs::write(path, &old_text).unwrap();
+        server.state.publish_pill_text("latest notice");
+        let current = std::fs::read_to_string(path).unwrap();
+        assert!(current.contains("latest notice"), "{current}");
+        assert!(
+            current.len() as u64 <= MAX_PILL_EVENTS_BYTES,
+            "current pill notices must stay under the cap: {}",
+            current.len()
+        );
+        let backup = pill_backup_path(path);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), old_text);
+        // Another notice still appends to the current small file.
+        server.state.publish_pill_text("second notice");
+        let current = std::fs::read_to_string(path).unwrap();
+        assert!(current.contains("latest notice") && current.contains("second notice"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_start_explains_a_wrong_size_catalog_model() {
+        let server = start_test_server(None);
+        install_fake_llama(&server, "#!/bin/sh\nexec sleep 30\n");
+        let models_dir = server.state.models_dir();
+        let wrong = models_dir.join("Qwen3-0.6B-Q4_K_M.gguf");
+        std::fs::write(&wrong, fake_gguf(2)).unwrap();
+        update_settings(&server.state, |settings| {
+            settings.main_brain = "qwen3-0.6b".to_string();
+            settings.main_quant = "Q4_K_M".to_string();
+            settings.engine.model_path = None;
+            Ok(())
+        })
+        .unwrap();
+        let (status, value) = call(&server.base, "POST", "/api/engine/start", None);
+        assert_eq!(status, 400, "{value}");
+        let error = value["error"].as_str().unwrap_or("");
+        assert!(error.contains("Wrong file size"), "{error}");
+        assert!(error.contains("incomplete or damaged"), "{error}");
+        assert!(error.contains("Download the model again"), "{error}");
+        assert_eq!(server.state.engines.llama().status().state, "stopped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn switching_the_main_brain_restarts_a_running_engine_on_the_new_model() {
+        let server = start_test_server(None);
+        let runs = server._dir.path().join("engine-runs.log");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> {}\nexec sleep 30\n",
+            runs.display()
+        );
+        install_fake_llama(&server, &script);
+        let models_dir = server.state.models_dir();
+        let _ = std::fs::remove_file(models_dir.join("Qwen3-0.6B-Q4_K_M.gguf"));
+        std::fs::write(models_dir.join("LFM3-1.7B-custom.gguf"), fake_gguf(2)).unwrap();
+        std::fs::write(models_dir.join("Qwen3-0.6B-custom.gguf"), fake_gguf(2)).unwrap();
+        update_settings(&server.state, |settings| {
+            settings.main_brain = "lfm3-1.7b".to_string();
+            settings.main_quant = "Q4_K_M".to_string();
+            settings.engine.model_path = None;
+            Ok(())
+        })
+        .unwrap();
+        let (status, value) = call(&server.base, "POST", "/api/engine/start", None);
+        assert_eq!(status, 200, "{value}");
+        wait_engine_running(&server.base);
+        let first_pid = server.state.engines.llama().status().pid.unwrap();
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/brain",
+            Some(json!({"slot": "main", "model": "qwen3-0.6b"})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["engine_restarted"], true, "{value}");
+        assert!(
+            value["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("restarted with"),
+            "{value}"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = server.state.engines.llama().status();
+            if status.state == "running"
+                && status.pid.is_some()
+                && status.pid != Some(first_pid)
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine never restarted on the new model: {status:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["brains"]["main"], "qwen3-0.6b", "{state}");
+        assert!(
+            state["engine"]["model"]
+                .as_str()
+                .unwrap_or("")
+                .ends_with("Qwen3-0.6B-custom.gguf"),
+            "{state}"
+        );
+        assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 2);
+
+        // A model that is not downloaded is refused before settings change.
+        let pid_before = server.state.engines.llama().status().pid;
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/brain",
+            Some(json!({"slot": "main", "model": "qwen3-1.7b"})),
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(
+            error["error"].as_str().unwrap_or("").contains("not changed"),
+            "{error}"
+        );
+        assert_eq!(server.state.settings_snapshot().main_brain, "qwen3-0.6b");
+        assert_eq!(server.state.engines.llama().status().pid, pid_before);
+        let _ = server.state.engines.llama().stop();
+    }
+
     #[cfg(unix)]
     #[test]
     fn loaded_model_cannot_be_removed_or_downloaded_over() {
@@ -3848,7 +4093,7 @@ os._exit(0)
         .unwrap();
         let models_dir = server.state.models_dir();
         std::fs::create_dir_all(&models_dir).unwrap();
-        std::fs::write(models_dir.join("LFM3-1.7B-Q4_K_M.gguf"), fake_gguf(2)).unwrap();
+        std::fs::write(models_dir.join("LFM3-1.7B-custom.gguf"), fake_gguf(2)).unwrap();
         let (status, value) = call(&server.base, "POST", "/api/echo/settings", Some(json!({"enabled": true})));
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["echo"]["enabled"], true);
@@ -3858,7 +4103,7 @@ os._exit(0)
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.state.paths.config_file).unwrap()).unwrap();
         assert_eq!(saved["echo"]["enabled"], true);
         // Turning Echo off is always allowed, even if the file is gone.
-        std::fs::remove_file(models_dir.join("LFM3-1.7B-Q4_K_M.gguf")).unwrap();
+        std::fs::remove_file(models_dir.join("LFM3-1.7B-custom.gguf")).unwrap();
         let (status, value) = call(&server.base, "POST", "/api/echo/settings", Some(json!({"enabled": false})));
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["echo"]["enabled"], false);

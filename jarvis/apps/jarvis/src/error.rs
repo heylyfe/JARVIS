@@ -18,6 +18,8 @@ pub enum CoreError {
     ToolFailed(String),
     VerificationFailed(String),
     ResourceExceeded(String),
+    /// The prompt no longer fits in the model's context window.
+    ContextExceeded(String),
     Timeout(String),
     /// The voice subsystem or another bounded component refused new work
     /// because an equivalent request is already active (canonical `busy`).
@@ -45,6 +47,7 @@ impl CoreError {
             Self::ToolFailed(_) => "tool_failed",
             Self::VerificationFailed(_) => "verification_failed",
             Self::ResourceExceeded(_) => "resource_exceeded",
+            Self::ContextExceeded(_) => "context_exceeded",
             Self::Timeout(_) => "timeout",
             Self::Busy(_) => "busy",
             Self::LanguageRequired => "language_required",
@@ -67,6 +70,7 @@ impl Display for CoreError {
             | Self::ToolFailed(message)
             | Self::VerificationFailed(message)
             | Self::ResourceExceeded(message)
+            | Self::ContextExceeded(message)
             | Self::Timeout(message)
             | Self::Busy(message)
             | Self::Internal(message) => f.write_str(message),

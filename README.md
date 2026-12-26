@@ -7,7 +7,7 @@ host (`jarvis-host`) runs the wake pill, timers and reminders, quick spoken
 answers (GPU use, game mode, weather on Windows) and Echo control. Nothing is
 sent to a cloud service.
 
-Current release: **Jarvis v0.3.4**. Both release zips carry the voice workers
+Current release: **Jarvis v0.3.5**. Both release zips carry the voice workers
 (TinyASR and eSpeak NG) and the English TinyASR and Silero VAD models in
 `voice/`, with pinned sizes and SHA-256 checks.
 
@@ -21,7 +21,7 @@ Linux `desktop-agent serve` starts from the same settings folder but those
 actions are gated.
 
 Settings → About shows the app **Version**, the **Release** it came from (for
-example `v0.3.4`, or `local build (not from a release)`), the source commit,
+example `v0.3.5`, or `local build (not from a release)`), the source commit,
 and the exact settings file and models folder in use.
 
 ## Install

@@ -467,6 +467,11 @@ where
                     thread::spawn(move || {
                         if let Err(error) = pipeline.submit_text(&text, Language::English) {
                             eprintln!("jarvis-host: Core command failed: {error}");
+                            if let Some(notice) = typed_input_notice(&error) {
+                                if let Err(say) = pipeline.speak_notice(notice, Language::English) {
+                                    eprintln!("jarvis-host: could not speak the notice: {say}");
+                                }
+                            }
                         }
                     });
                 }
@@ -680,5 +685,31 @@ fn current_time_ms() -> i64 {
 fn forward_event(model: &mut PillModel, event: &VoiceEvent, now: Instant) {
     if let Some(notification) = apply_voice_event(model, event, now) {
         eprintln!("jarvis-host: {}", notification.body);
+    }
+}
+
+/// A typed message can be refused before Core sees it (the pipeline caps text
+/// at 8000 characters). Say a short plain reply instead of only logging it.
+fn typed_input_notice(error: &VoiceError) -> Option<&'static str> {
+    match error {
+        VoiceError::InvalidConfig(message) if message.contains("text input exceeds") => {
+            Some("That message is too long. Please shorten it.")
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_over_8000_character_message_gets_a_plain_spoken_notice() {
+        let error = VoiceError::InvalidConfig("text input exceeds 8000 characters".into());
+        assert_eq!(
+            typed_input_notice(&error),
+            Some("That message is too long. Please shorten it.")
+        );
+        assert!(typed_input_notice(&VoiceError::InvalidConfig("text input is empty".into())).is_none());
     }
 }

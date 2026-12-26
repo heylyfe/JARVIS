@@ -511,7 +511,11 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
         assert_eq!(messages[0]["role"], "system");
         assert_eq!(messages.last().expect("last message")["role"], "user");
         assert!(messages.iter().any(|message| {
-            message["role"] == "assistant" && message["content"] == "Earlier answer"
+            message["role"] == "assistant"
+                && message["content"]
+                    .as_str()
+                    .and_then(|content| serde_json::from_str::<Value>(content).ok())
+                    .is_some_and(|content| content["type"] == "response" && content["text"] == "Earlier answer")
         }));
         assert!(messages.last().expect("last message")["content"]
             .as_str()
@@ -541,6 +545,21 @@ fn prompt_cache_is_bounded_pinned_and_can_be_disabled() {
     assert_eq!(body["id_slot"], 0);
     assert_eq!(body["cache_prompt"], true);
 
+    // The plain-question example stays in the request, so small models do not
+    // route general knowledge questions to memory tools.
+    let examples = body["messages"].as_array().expect("messages");
+    assert!(examples.iter().any(|message| {
+        message["role"] == "user"
+            && message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("one short fact about the ocean"))
+    }));
+    assert!(examples.iter().any(|message| {
+        message["role"] == "assistant"
+            && message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("ocean covers most of Earth"))
+    }));
     let mut disabled_config = fixture.config.clone();
     disabled_config.prompt_cache = false;
     let disabled = disabled_config.launch_spec(&spec());
@@ -551,6 +570,55 @@ fn prompt_cache_is_bounded_pinned_and_can_be_disabled() {
 
     disabled_config.cache_ram_mib = 0;
     assert!(disabled_config.validate(&spec()).is_err());
+}
+
+#[test]
+fn history_user_turns_use_the_same_labelled_shape_as_the_current_turn() {
+    let config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
+    let mut request = request();
+    request.context.insert(
+        0,
+        ContextMessage {
+            role: MessageRole::User,
+            text: "Name a common fruit.".to_string(),
+            language: Language::English,
+        },
+    );
+    let body = completion_request(&request, &config, None).expect("request");
+    let messages = body["messages"].as_array().expect("messages");
+    assert!(messages.iter().any(|message| {
+        message["role"] == "user"
+            && message["content"]
+                .as_str()
+                .is_some_and(|content| content == "Language: en\nInput:\nName a common fruit.")
+    }));
+    assert!(messages.last().expect("last message")["content"]
+        .as_str()
+        .expect("input")
+        .starts_with("Language: en\nInput:\n"));
+}
+
+#[test]
+fn context_window_error_has_its_own_plain_error_kind() {
+    let body = br#"{"error":{"code":400,"message":"the request (9321 tokens) exceeds the available context size (8192 tokens)","type":"exceed_context_size_error"}}"#.to_vec();
+    let error = expect_status(
+        HttpResponse {
+            status: 400,
+            body,
+        },
+        200,
+    )
+    .expect_err("context error");
+    assert!(matches!(error, CoreError::ContextExceeded(_)), "{error:?}");
+    let other = expect_status(
+        HttpResponse {
+            status: 400,
+            body: b"{\"error\":\"bad request\"}".to_vec(),
+        },
+        200,
+    )
+    .expect_err("other error");
+    assert!(matches!(other, CoreError::ModelUnavailable(_)), "{other:?}");
 }
 
 #[test]

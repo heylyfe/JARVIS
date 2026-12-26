@@ -4,7 +4,7 @@ use crate::io::{AudioDeviceInfo, AudioInput, AudioOutput};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Data, Device, Host, Sample, SampleFormat, Stream, StreamConfig, I24, U24};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -139,7 +139,7 @@ impl AudioInput for CpalAudioInput {
             .map_err(|error| VoiceError::AudioInput(error.to_string()))?;
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.config();
-        let (sender, receiver) = mpsc::sync_channel::<CaptureMessage>(8);
+        let (sender, receiver) = mpsc::sync_channel::<CaptureMessage>(CAPTURE_QUEUE_CAPACITY);
         let dropped = Arc::new(AtomicUsize::new(0));
         let stream_cancel = CancellationToken::new();
         let stream = build_input_stream(
@@ -153,52 +153,69 @@ impl AudioInput for CpalAudioInput {
         stream
             .play()
             .map_err(|error| VoiceError::AudioInput(error.to_string()))?;
-        let result = loop {
-            if cancel.is_cancelled() {
-                break Err(VoiceError::Cancelled);
-            }
-            if stream_cancel.is_cancelled() {
-                // The callback queues its message before cancelling; prefer
-                // the real device error over the generic stopped text.
-                match receiver.try_recv() {
-                    Ok(CaptureMessage::Error(message)) => {
-                        break Err(VoiceError::AudioInput(message));
-                    }
-                    _ => {
-                        break Err(VoiceError::AudioInput(
-                            "capture stream stopped".to_string(),
-                        ));
-                    }
-                }
-            }
-            if dropped.swap(0, Ordering::AcqRel) > 0 {
-                break Err(VoiceError::AudioInput(
-                    "capture queue overflow; audio was dropped".to_string(),
-                ));
-            }
-            match receiver.recv_timeout(Duration::from_millis(20)) {
-                Ok(CaptureMessage::Audio(audio)) => {
-                    let converted = audio.resampled(target_sample_rate)?;
-                    if let Err(error) = on_audio(converted) {
-                        break Err(error);
-                    }
-                }
-                Ok(CaptureMessage::Error(message)) => {
-                    break Err(VoiceError::AudioInput(message));
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    if cancel.is_cancelled() {
-                        break Err(VoiceError::Cancelled);
-                    }
-                    break Err(VoiceError::AudioInput(
-                        "capture stream disconnected".to_string(),
-                    ));
-                }
-            }
-        };
+        let result = capture_loop(
+            &receiver,
+            &dropped,
+            target_sample_rate,
+            cancel,
+            &stream_cancel,
+            on_audio,
+        );
         drop(stream);
         result
+    }
+}
+
+/// Buffers queued between the audio callback and the capture loop. The loop
+/// normally drains a buffer every few milliseconds; this covers a short CPU
+/// stall without dropping speech.
+const CAPTURE_QUEUE_CAPACITY: usize = 64;
+
+fn capture_loop(
+    receiver: &Receiver<CaptureMessage>,
+    dropped: &AtomicUsize,
+    target_sample_rate: u32,
+    cancel: &CancellationToken,
+    stream_cancel: &CancellationToken,
+    on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+) -> VoiceResult<()> {
+    loop {
+        if cancel.is_cancelled() {
+            return Err(VoiceError::Cancelled);
+        }
+        if stream_cancel.is_cancelled() {
+            // The callback queues its message before cancelling; prefer
+            // the real device error over the generic stopped text.
+            return match receiver.try_recv() {
+                Ok(CaptureMessage::Error(message)) => Err(VoiceError::AudioInput(message)),
+                _ => Err(VoiceError::AudioInput(
+                    "capture stream stopped".to_string(),
+                )),
+            };
+        }
+        if dropped.swap(0, Ordering::AcqRel) > 0 {
+            // The input callback drops a new buffer when this bounded queue
+            // is full. That can follow a CPU stall or a device burst. Keep
+            // the session and carry on with the queued audio.
+        }
+        match receiver.recv_timeout(Duration::from_millis(20)) {
+            Ok(CaptureMessage::Audio(audio)) => {
+                let converted = audio.resampled(target_sample_rate)?;
+                on_audio(converted)?;
+            }
+            Ok(CaptureMessage::Error(message)) => {
+                return Err(VoiceError::AudioInput(message));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                if cancel.is_cancelled() {
+                    return Err(VoiceError::Cancelled);
+                }
+                return Err(VoiceError::AudioInput(
+                    "capture stream disconnected".to_string(),
+                ));
+            }
+        }
     }
 }
 
@@ -617,6 +634,42 @@ mod tests {
 
     fn data_from_mut<T>(samples: &mut [T], format: SampleFormat) -> Data {
         unsafe { Data::from_parts(samples.as_mut_ptr() as *mut (), samples.len(), format) }
+    }
+
+    #[test]
+    fn capture_keeps_running_after_the_queue_drops_audio() {
+        let (sender, receiver) = mpsc::sync_channel::<CaptureMessage>(2);
+        let dropped = AtomicUsize::new(0);
+        let cancel = CancellationToken::new();
+        let stream_cancel = CancellationToken::new();
+        for _ in 0..2 {
+            sender
+                .try_send(CaptureMessage::Audio(AudioData::mono(
+                    vec![0.0; 16],
+                    16_000,
+                )))
+                .unwrap();
+        }
+        // The callback saw the queue full while audio was queued.
+        dropped.fetch_add(1, Ordering::AcqRel);
+        let mut received = 0;
+        let mut on_audio = |audio: AudioData| {
+            received += 1;
+            assert_eq!(audio.sample_rate, 16_000);
+            cancel.cancel();
+            Ok(())
+        };
+        let result = capture_loop(
+            &receiver,
+            &dropped,
+            16_000,
+            &cancel,
+            &stream_cancel,
+            &mut on_audio,
+        );
+        assert!(matches!(result, Err(VoiceError::Cancelled)), "{result:?}");
+        assert_eq!(received, 1);
+        assert!(CAPTURE_QUEUE_CAPACITY >= 64);
     }
 
     #[test]

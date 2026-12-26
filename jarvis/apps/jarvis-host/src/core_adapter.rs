@@ -1249,6 +1249,22 @@ impl CoreAdapter for HostCoreAdapter {
                             &self.next_request_id,
                         ));
                     }
+                    Err(error) => {
+                        if let Some((said, notice, log)) =
+                            plain_turn_error(&error, fallback_language)
+                        {
+                            self.set_pill_notice(notice);
+                            eprintln!("jarvis-host: {log}");
+                            return Ok(speech_response_directive(
+                                said.to_string(),
+                                language,
+                                fallback_language,
+                                transcription.segment_id,
+                                &self.next_request_id,
+                            ));
+                        }
+                        return Err(map_core_error(error));
+                    }
                     turn => {
                         let turn = turn.map_err(map_core_error)?;
                         match hands_on_task(&turn)
@@ -1451,9 +1467,79 @@ fn map_core_error(error: jarvis_core::CoreError) -> VoiceError {
     }
 }
 
+/// Plain words for a turn that Core could not answer because of the input or
+/// the context window. Never raw JSON, and never a claim that the engine is
+/// down when it is running.
+fn plain_turn_error(
+    error: &CoreError,
+    language: CoreLanguage,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match error {
+        CoreError::ContextExceeded(_) => Some(match language {
+            CoreLanguage::French => (
+                "Cette conversation est trop longue pour la mémoire du modèle. J'ai effacé les anciens messages. Veuillez redemander.",
+                "Conversation trop longue ; anciens messages effacés",
+                "the conversation reached the model's context limit; old messages were cleared.",
+            ),
+            _ => (
+                "This conversation is too long for the model's memory. I cleared the old messages. Please ask again.",
+                "Conversation too long; old messages cleared",
+                "the conversation reached the model's context limit; old messages were cleared.",
+            ),
+        }),
+        CoreError::InvalidInput(reason) if reason.contains("character limit") => Some(match language {
+            CoreLanguage::French => (
+                "Ce message est trop long. Veuillez le raccourcir.",
+                "Message trop long",
+                "the input exceeds the character limit.",
+            ),
+            _ => (
+                "That message is too long. Please shorten it.",
+                "Message too long",
+                "the input exceeds the character limit.",
+            ),
+        }),
+        CoreError::InvalidInput(_) => Some(match language {
+            CoreLanguage::French => (
+                "Je n'ai pas pu utiliser cette entrée. Veuillez réessayer.",
+                "Entrée refusée",
+                "the input was rejected by Core.",
+            ),
+            _ => (
+                "I could not use that input. Please try again.",
+                "Input not accepted",
+                "the input was rejected by Core.",
+            ),
+        }),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_input_and_full_context_get_plain_replies() {
+        let too_long = CoreError::InvalidInput("Input exceeds the 4096 character limit".into());
+        let (said, notice, _) = plain_turn_error(&too_long, CoreLanguage::English).unwrap();
+        assert!(said.contains("too long") && said.contains("shorten"), "{said}");
+        assert_eq!(notice, "Message too long");
+        let (said_fr, _, _) = plain_turn_error(&too_long, CoreLanguage::French).unwrap();
+        assert!(said_fr.contains("trop long"), "{said_fr}");
+
+        let full = CoreError::ContextExceeded("too many tokens".into());
+        let (said, notice, _) = plain_turn_error(&full, CoreLanguage::English).unwrap();
+        assert!(said.contains("too long") && said.contains("cleared"), "{said}");
+        assert!(notice.contains("cleared"), "{notice}");
+        let (said_fr, _, _) = plain_turn_error(&full, CoreLanguage::French).unwrap();
+        assert!(said_fr.contains("trop longue") && said_fr.contains("effacé"), "{said_fr}");
+
+        let rejected = CoreError::InvalidInput("control characters".into());
+        let (said, _, _) = plain_turn_error(&rejected, CoreLanguage::English).unwrap();
+        assert!(said.contains("could not use"), "{said}");
+        assert!(plain_turn_error(&CoreError::ModelUnavailable("x".into()), CoreLanguage::English).is_none());
+    }
 
     #[test]
     fn stop_is_heard_in_many_ways_and_not_inside_other_words() {

@@ -251,6 +251,7 @@ struct Shared {
     child: Option<Child>,
     log: VecDeque<String>,
     log_file: Option<File>,
+    log_path: PathBuf,
     last_launch: Option<LaunchPlan>,
     /// True after the watchdog already used its one automatic restart.
     restart_used: bool,
@@ -264,8 +265,23 @@ impl Shared {
         if line.chars().count() > MAX_LOG_LINE_CHARS {
             clipped.push_str("...");
         }
-        if let Some(file) = self.log_file.as_mut() {
-            let _ = writeln!(file, "{clipped}");
+        if self.log_file.is_some() {
+            let next_len = clipped.len() as u64 + 1;
+            let rotate = fs::metadata(&self.log_path)
+                .map(|meta| meta.len() > 0 && meta.len() + next_len > MAX_LOG_FILE_BYTES)
+                .unwrap_or(false);
+            if rotate {
+                self.log_file = None;
+                rotate_log_file(&self.log_path);
+                self.log_file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.log_path)
+                    .ok();
+            }
+            if let Some(file) = self.log_file.as_mut() {
+                let _ = writeln!(file, "{clipped}");
+            }
         }
         self.log.push_back(clipped);
         while self.log.len() > LOG_KEEP_LINES {
@@ -332,6 +348,7 @@ impl HeadlessEngine {
                 child: None,
                 log: VecDeque::new(),
                 log_file: None,
+                log_path: log_path.clone(),
                 last_launch: None,
                 restart_used: false,
                 pending_exit: None,
@@ -911,12 +928,32 @@ impl EngineManager {
     }
 }
 
+fn log_backup_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".1");
+    path.with_file_name(name)
+}
+
+/// Rotates a log by moving the current file to its single `.1` backup. The
+/// older backup is replaced, so disk use stays bounded near two caps.
+fn rotate_log_file(path: &Path) {
+    let backup = log_backup_path(path);
+    let _ = fs::remove_file(&backup);
+    let _ = fs::rename(path, &backup);
+}
+
 fn open_log_file(path: &Path) -> Option<File> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if fs::metadata(path).map(|meta| meta.len() > MAX_LOG_FILE_BYTES).unwrap_or(false) {
-        let _ = fs::remove_file(path);
+    if fs::metadata(path)
+        .map(|meta| meta.len() > MAX_LOG_FILE_BYTES)
+        .unwrap_or(false)
+    {
+        rotate_log_file(path);
     }
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
@@ -1555,6 +1592,45 @@ mod tests {
             magnitude.endpoint.as_deref(),
             Some("http://127.0.0.1:10100/inference/v1")
         );
+    }
+
+    #[test]
+    fn oversized_engine_log_is_rotated_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("engine.log");
+        fs::write(&log_path, vec![b'a'; MAX_LOG_FILE_BYTES as usize + 1]).unwrap();
+        let file = open_log_file(&log_path);
+        assert!(file.is_some());
+        drop(file);
+        assert_eq!(fs::metadata(&log_path).unwrap().len(), 0);
+        let backup = log_backup_path(&log_path);
+        assert_eq!(fs::metadata(&backup).unwrap().len(), MAX_LOG_FILE_BYTES + 1);
+    }
+
+    #[test]
+    fn engine_log_rotates_at_runtime_and_keeps_recent_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("engine.log");
+        let backup = log_backup_path(&log_path);
+        let engine = HeadlessEngine::new(log_path.clone());
+        {
+            let mut guard = engine.shared.lock().unwrap();
+            guard.log_file = open_log_file(&log_path);
+            let line = "x".repeat(1800);
+            for index in 0..700 {
+                guard.log_line(&format!("{index:04} {line}"));
+            }
+        }
+        let current = fs::metadata(&log_path).unwrap().len();
+        assert!(current > 0 && current <= MAX_LOG_FILE_BYTES, "{current}");
+        assert!(backup.is_file(), "the previous part must be kept");
+        let previous = fs::metadata(&backup).unwrap().len();
+        assert!(previous > 0 && previous <= MAX_LOG_FILE_BYTES, "{previous}");
+        let recent = fs::read_to_string(&log_path).unwrap();
+        assert!(recent.contains("0699 "), "the newest lines stay in engine.log");
+        assert!(!recent.contains("0000 "), "older lines moved to the backup");
+        let previous_text = fs::read_to_string(&backup).unwrap();
+        assert!(previous_text.contains("0000 "), "the backup keeps earlier history");
     }
 
     #[test]

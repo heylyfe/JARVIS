@@ -767,6 +767,54 @@ pub fn find_model_file(settings: &JarvisSettings, choice: &ModelChoice) -> Optio
     detect_model(settings, choice, &findings).map(|(path, _, _)| path)
 }
 
+/// Exact byte size for a file name listed in the catalog, if it is one.
+pub fn catalog_file_size(name: &str) -> Option<(&'static str, u64)> {
+    MODELS
+        .iter()
+        .flat_map(|choice| choice.quants.iter())
+        .find(|quant| quant.file.eq_ignore_ascii_case(name))
+        .map(|quant| (quant.file, quant.size_bytes))
+}
+
+/// A plain explanation when a known catalog model file is present but bad,
+/// such as a corrupt header or a wrong size. `None` when no bad file matches.
+pub fn model_problem(
+    settings: &JarvisSettings,
+    choice: &ModelChoice,
+    findings: &[ScanFinding],
+) -> Option<String> {
+    for finding in findings.iter().filter(|finding| !finding.ok) {
+        let is_this_model = choice
+            .quants
+            .iter()
+            .any(|quant| quant.file.eq_ignore_ascii_case(&finding.name))
+            || model_matches(choice, &finding.name);
+        if is_this_model {
+            if let Some(problem) = &finding.problem {
+                return Some(format!("{}: {problem}", finding.name));
+            }
+        }
+    }
+    for imported in &settings.imported_models {
+        if !choice
+            .quants
+            .iter()
+            .any(|quant| quant.file.eq_ignore_ascii_case(&imported.name))
+        {
+            continue;
+        }
+        if let Some((_, expected)) = catalog_file_size(&imported.name) {
+            if imported.size_bytes != expected {
+                return Some(format!(
+                    "{}: Wrong file size. Expected {} bytes, found {} bytes. The file is incomplete or damaged.",
+                    imported.name, expected, imported.size_bytes
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Reduces a release tag or file name to a safe single path component.
 pub fn safe_component(text: &str) -> String {
     let cleaned: String = text

@@ -1,6 +1,12 @@
 mod common;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
 
 use common::{policy, TestDir};
 use jarvis_core::{
@@ -9,8 +15,110 @@ use jarvis_core::{
         SearchResult,
     },
     tools::ToolAdapters,
-    CancelToken, CoreError, JarvisCore, RouteSource, TurnStatus, VerificationStatus,
+    CancelToken, CoreError, JarvisCore, ModelProvider, ModelRequest, ModelRole, ModelSpec,
+    ResourceUsage, RouteSource, TurnStatus, VerificationStatus,
 };
+
+struct ContextProvider {
+    fail: Arc<AtomicBool>,
+    seen: Arc<Mutex<Vec<(String, usize, String)>>>,
+    loaded: bool,
+}
+
+impl ModelProvider for ContextProvider {
+    fn load(&mut self, _spec: &ModelSpec, _cancel: &CancelToken) -> Result<(), CoreError> {
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn unload(&mut self, _cancel: &CancelToken) -> Result<(), CoreError> {
+        self.loaded = false;
+        Ok(())
+    }
+
+    fn complete(
+        &mut self,
+        request: &ModelRequest,
+        _cancel: &CancelToken,
+    ) -> Result<String, CoreError> {
+        self.seen.lock().unwrap().push((
+            request.input.clone(),
+            request.context.len(),
+            request.system_prompt.clone(),
+        ));
+        if self.fail.load(Ordering::SeqCst) {
+            Err(CoreError::ContextExceeded(
+                "the conversation is too long for the model's context window".to_string(),
+            ))
+        } else {
+            Ok("{\"type\":\"response\",\"text\":\"A clear answer.\"}".to_string())
+        }
+    }
+
+    fn usage(&self) -> ResourceUsage {
+        ResourceUsage::default()
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+}
+
+#[test]
+fn failed_turn_is_not_kept_and_a_full_context_starts_fresh() {
+    let dir = TestDir::new("context-full");
+    let fail = Arc::new(AtomicBool::new(true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let provider = ContextProvider {
+        fail: Arc::clone(&fail),
+        seen: Arc::clone(&seen),
+        loaded: false,
+    };
+    let mut builder = JarvisCore::builder().with_policy(policy(dir.path(), false, false));
+    builder
+        .register_model(
+            ModelSpec {
+                id: "test-core".to_string(),
+                role: ModelRole::Core,
+                estimated_resident_bytes: 0,
+                estimated_dedicated_vram_bytes: 0,
+                estimated_shared_vram_bytes: 0,
+                context_tokens: 8192,
+            },
+            Box::new(provider),
+        )
+        .unwrap();
+    builder.set_core_model("test-core").unwrap();
+    let mut core = builder.build().unwrap();
+    let cancel = CancelToken::new();
+    let error = core
+        .handle_text("Explain why the sky is blue in two sentences.", &cancel)
+        .expect_err("context error");
+    assert!(matches!(error, CoreError::ContextExceeded(_)), "{error:?}");
+    assert!(core.context().is_empty(), "failed turn must not stay in history");
+
+    fail.store(false, Ordering::SeqCst);
+    let turn = core
+        .handle_text("Name a common fruit.", &cancel)
+        .expect("next question");
+    assert_eq!(turn.response, "A clear answer.");
+    assert_eq!(core.context().len(), 2);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen[0]
+            .2
+            .contains("Do not choose vault_remember for a question asking for a fact or information"),
+        "ordinary questions need the plain-response rule"
+    );
+    assert!(
+        seen[0]
+            .2
+            .contains("Do not choose screen_task for a question, fact, explanation or general knowledge request"),
+        "ordinary questions must not be routed to a screen task"
+    );
+    assert_eq!(seen[1].1, 0, "the failed turn must not be sent as history");
+}
 
 fn search_result() -> SearchResult {
     SearchResult {

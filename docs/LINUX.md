@@ -2,7 +2,7 @@
 
 For the install script, desktop entry and removal, see [INSTALL-LINUX.md](INSTALL-LINUX.md).
 
-Jarvis v0.3.4 runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), `jarvis-host` with a real microphone and speaker when audio hardware and `libasound` exist, the voice bridge library, the two GPL voice workers, and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
+Jarvis v0.3.5 runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), `jarvis-host` with a real microphone and speaker when audio hardware and `libasound` exist, the voice bridge library, the two GPL voice workers, and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
 
 ## Install Rust
 
@@ -32,7 +32,8 @@ To keep the build folder small: `CARGO_TARGET_DIR=/tmp/target cargo build --lock
 ## Where files live
 
 - Settings: `$XDG_CONFIG_HOME/Jarvis/settings.json`, or `~/.config/Jarvis/settings.json`.
-- API key and engine logs: next to the settings file (`llama-api-key.txt`, `engine.log`, `engine-<id>.log`).
+- API key and engine logs: next to the settings file (`llama-api-key.txt`, `engine.log`, `engine-<id>.log`). Engine logs rotate at 1 MB to a single `.1` file. `pill-events.jsonl` rotates at 64 KiB to `pill-events.jsonl.1`, so recent history stays but the files do not grow without limit.
+- Settings backup: each successful save also writes `settings.json.bak`. If `settings.json` is corrupt or half-written, the last saved copy is restored automatically and the broken file is kept as `settings.json.corrupt`. A file with an unknown newer version is left unchanged and reported with a clear error.
 - Models and downloaded engines: `$XDG_DATA_HOME/Jarvis/models`, or `~/.local/share/Jarvis/models`. Engines go in `models/engines/<id>/<version>/`.
 - Installed voice files (release zip installs): `~/.local/bin/voice/` with `tinyasr-worker`, `espeak-ng-worker`, `en-ru-uk.tzf` and `silero_vad.onnx`. The French model `fr-de.tzf` is not shipped.
 - On first run with no Jarvis settings file, the settings screen opens setup in three steps: 1) engine (llama.cpp, Strata or Magnitude, each with the real latest GitHub release size for this PC and what it needs), 2) model (LFM 3 1.7B, Gemma 4 12B or another listed brain), 3) quant (the real GGUF quants that model has, with file size, RAM/VRAM and SHA-256), then it downloads the chosen engine and quant if missing and the Done screen starts the chosen engine. The choices are saved as `active_engine`, `main_brain` and `main_quant` in the Jarvis settings file. Skip keeps the defaults and the flow does not open again.
@@ -67,7 +68,7 @@ The host reads the same Jarvis settings file. Without `--llama-*` flags it attac
 
 The four explicit flags still work and can point to other files: `--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad`, `--espeak-worker`. Passing only some of them is an error. The `jarvis-host` file in the release zip is a small launcher; it checks for `libasound.so.2` and prints the install command for Debian/Ubuntu, Fedora or Arch when it is missing. The real program is `jarvis-host.bin`; `install.sh` installs both.
 
-Press Enter in the console to toggle push-to-talk (the global hotkey is Windows-only). With `--wake-ref WAV` the host listens for the wake word instead. Timer speech, timer commands and "what's eating my GPU?" work through the real audio path. If no microphone or no speaker is found, the host stops with a plain message and the `arecord -l` / `aplay -l` / `alsamixer` hint after logging the ALSA detail. If the engine is starting or stopping, the host waits a few seconds at most and then says the engine is starting; raw HTTP JSON is never shown. A host built without `--features native-audio` still works in console mode: type Core commands and answers print in the terminal.
+Press Enter in the console to toggle push-to-talk (the global hotkey is Windows-only). With `--wake-ref WAV` the host listens for the wake word instead. Timer speech, timer commands and "what's eating my GPU?" work through the real audio path. If no microphone or no speaker is found, the host stops with a plain message and the `arecord -l` / `aplay -l` / `alsamixer` hint after logging the ALSA detail. If the engine is starting or stopping, the host waits a few seconds at most and then says the engine is starting; raw HTTP JSON is never shown. When a long conversation fills the 8192-token context, the host says so in plain words, clears the old turns, and the next question starts fresh. A message over the input limit gets a plain "too long" reply. A host built without `--features native-audio` still works in console mode: type Core commands and answers print in the terminal.
 
 ## Remove
 
@@ -90,6 +91,8 @@ There was no `/dev/snd` and no system `libasound` in the build sandbox. Voice wa
 - Timer speech: a typed one-minute timer fired after 60 seconds; the pill showed "Timer finished" and the host spoke "Timer finished." through the audio output path.
 - "what's eating my GPU?" typed in the live host: the Monitor `not reported` answer was spoken through the audio output path. The synthetic eSpeak recording of that phrase did not transcribe reliably with TinyASR, so the microphone version of this question needs a human voice check.
 - `install.sh` and `uninstall.sh` were tested from a staged release folder with spaces and non-ASCII letters in the path, including damaged voice files, repeat install, running host, held lock, model download in progress and locked files.
+
+v0.3.5 was also checked live against a real llama.cpp engine and Qwen3 0.6B on a clean test home: an ordinary question gets a normal answer, not a tool confirmation; a full context gives a plain reply, clears the old turns, and the next question works; messages over the 8000-character pipeline limit and over Core's 4096-character limit get a plain "too long" reply; switching the main brain while the engine runs restarts llama.cpp on the new model, and a missing model is refused with a plain message; a wrong-size catalog model file is refused before start with its expected and found sizes; a corrupt or half-written settings file is restored from `settings.json.bak` with the broken copy kept as `.corrupt`, while an unknown newer version exits with a plain error and leaves the file unchanged; two settings launches at once leave one server running and the other exits cleanly with code 0; a disk-full model download keeps its partial file and retry resumes and verifies it, and a disk-full engine unpack removes the staging files and reports that the disk is full. The visible startup error page for Windows-only failures still needs the owner's Windows PC.
 
 Still needs a real Linux PC with audio hardware: real microphone capture and speaker playback through ALSA/PipeWire/PulseAudio, the system `libasound` package and missing-library message, a human saying "what's eating my GPU?" through the microphone, wake-word false accepts and misses with a real voice, and the `install.sh` source build with real ALSA headers. Windows runtime checks are in [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
 

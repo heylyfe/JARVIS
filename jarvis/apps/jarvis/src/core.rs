@@ -368,11 +368,11 @@ impl JarvisCore {
         let started = Instant::now();
         let processed = self.input.process_with_hint(text, language_hint)?;
         let history = self.context.recent(12 * 1024);
-        self.context
-            .push_user(processed.text.clone(), processed.language);
         let result = self.process_turn(&request_id, &processed, history, cancel, on_words);
         match result {
             Ok(mut turn) => {
+                self.context
+                    .push_user(processed.text.clone(), processed.language);
                 turn.elapsed = started.elapsed();
                 self.context
                     .push_assistant(turn.response.clone(), turn.language);
@@ -397,6 +397,12 @@ impl JarvisCore {
                 Ok(turn)
             }
             Err(error) => {
+                // A failed turn is not kept in history. When the prompt filled
+                // the context window, clear the old turns too so the next
+                // question starts fresh instead of failing again.
+                if matches!(error, CoreError::ContextExceeded(_)) {
+                    self.context.clear();
+                }
                 self.audit.record(
                     request_id,
                     AuditEventKind::Turn,
@@ -1869,7 +1875,7 @@ fn specialist_system_prompt() -> String {
 }
 
 fn base_model_system_prompt(allow_escalation: bool) -> String {
-    let mut prompt = "You are JARVIS's intent router. Return exactly one JSON object with no markdown. Choose response for a normal answer, noop for no action, or tool_call only for an explicit request matching a listed tool. Required fields: response/noop need type and text; tool_call needs type, tool and arguments. For clicks, typing, app or screen searches, inboxes and forms, choose screen_task with type and task so Core can ask Echo after confirmation; never claim Echo ran. Never request shell execution, elevation, destructive actions or permission approval. Request vault_remember or vault_forget only for an explicit user memory command; Core always requires confirmation for those writes, including in Full Access.".to_string();
+    let mut prompt = "You are JARVIS's intent router. Return exactly one JSON object with no markdown. Choose response for a normal answer, noop for no action, or tool_call only for an explicit request matching a listed tool. Required fields: response/noop need type and text; tool_call needs type, tool and arguments. For clicks, typing, app or screen searches, inboxes and forms, choose screen_task with type and task so Core can ask Echo after confirmation; never claim Echo ran. Never request shell execution, elevation, destructive actions or permission approval. Request vault_remember or vault_forget only for an explicit user memory command; Core always requires confirmation for those writes, including in Full Access. Do not choose vault_remember for a question asking for a fact or information; use it only for an explicit request to remember or save something. Do not choose vault_search or search for general knowledge; use them only to search the user's notes, files or the web. Do not choose screen_task for a question, fact, explanation or general knowledge request; use screen_task only for an explicit request to click, type, search apps or windows, fill a form or use an inbox.".to_string();
     if allow_escalation {
         prompt.push_str(" Choose escalate when the user requests a specialist or the task exceeds your capabilities; never put escalate in the tool field. Escalate needs type, task and reason. Reasons are complex_reasoning, insufficient_context, low_confidence and repeated_failure. Core selects the specialist and enforces policy, resources and cooldowns.");
     } else {
