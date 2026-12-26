@@ -429,8 +429,9 @@ fn fail(status: u16, message: impl Into<String>) -> ApiResponse {
 fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-    let reader_stream = stream.try_clone().map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(reader_stream);
+    // One socket handle for both reading and writing: a second duplicate
+    // handle can reset the connection on Windows when the request ends.
+    let mut reader = BufReader::new(&stream);
 
     let mut request_line = String::new();
     reader.read_line(&mut request_line).map_err(|e| e.to_string())?;
@@ -475,6 +476,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Result<(), 
     if content_length > 0 {
         reader.read_exact(&mut body).map_err(|e| e.to_string())?;
     }
+    drop(reader);
     let path = target.split(['?', '#']).next().unwrap_or("/");
     let response = route(&state, &method, path, &body);
     write_response(&mut stream, response)?;
