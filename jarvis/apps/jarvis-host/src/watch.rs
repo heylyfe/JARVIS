@@ -251,4 +251,53 @@ mod tests {
         assert!(!flag.load(Ordering::Acquire));
         assert!((0..1440).contains(&local_minute_of_day()));
     }
+
+    #[test]
+    fn guard_stop_message_follows_quiet_hours() {
+        use crate::QuietTts;
+        use lyfe_voice::contract::Language;
+        use lyfe_voice::tts::{MockTtsProvider, TtsProvider};
+        use lyfe_voice::{CancellationToken, TtsRequest};
+
+        let (paths, _dir) = temp_paths();
+        set_quiet(
+            &paths,
+            QuietHoursConfig {
+                enabled: true,
+                start: "22:00".to_string(),
+                end: "07:00".to_string(),
+            },
+        );
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut watch = HostWatch::new(paths.clone())
+            .with_fixed_minute(23 * 60)
+            .with_quiet_flag(Arc::clone(&flag));
+        let t0 = Instant::now();
+        assert!(watch.poll(t0).quiet);
+
+        let provider = QuietTts::new(Arc::new(MockTtsProvider::default()), Arc::clone(&flag));
+        let request = TtsRequest::new(
+            1,
+            "I could not find a working way to do that. I was about to press return again, so I stopped."
+                .to_string(),
+            Language::English,
+        );
+        let cancel = CancellationToken::new();
+        let muted = provider.synthesize(&request, &cancel).unwrap();
+        assert_eq!(muted.duration_ms(), 10, "the guard message is silent in quiet hours");
+        assert!(muted.samples.iter().all(|sample| *sample == 0.0));
+
+        set_quiet(
+            &paths,
+            QuietHoursConfig {
+                enabled: false,
+                start: "22:00".to_string(),
+                end: "07:00".to_string(),
+            },
+        );
+        assert!(!watch.poll(t0 + WATCH_POLL).quiet);
+        let spoken = provider.synthesize(&request, &cancel).unwrap();
+        assert!(spoken.duration_ms() >= 120, "the guard message is spoken after quiet hours");
+        assert!(spoken.samples.iter().any(|sample| sample.abs() > 0.0));
+    }
 }
