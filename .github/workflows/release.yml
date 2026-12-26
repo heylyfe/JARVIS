@@ -121,7 +121,38 @@ jobs:
           }
           if (Test-Path -LiteralPath "$stage/voice/fr-de.tzf") { throw 'the French model must not be in the release stage' }
           New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/Jarvis-${{ github.ref_name }}-windows-x64.zip" -Force
+          $zipPath = "dist/Jarvis-${{ github.ref_name }}-windows-x64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+
+          # Verify the zip itself: list every entry, require the rebuilt voice
+          # worker and both models, and compare each packed file's SHA-256 with
+          # the file just built or fetched. This is the q-moon fix carrier.
+          $verify = 'dist/windows-verify'
+          if (Test-Path -LiteralPath $verify) { Remove-Item -LiteralPath $verify -Recurse -Force }
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $verify -Force
+          $rootPath = (Resolve-Path -LiteralPath $verify).Path
+          $entries = @(Get-ChildItem -LiteralPath $verify -Recurse -File | ForEach-Object {
+            $_.FullName.Substring($rootPath.Length + 1).Replace('\', '/')
+          } | Sort-Object)
+          $entries | ForEach-Object { Write-Host "zip entry: $_" }
+          if ($entries -contains 'voice/fr-de.tzf') { throw 'the Windows zip must not contain voice/fr-de.tzf' }
+          $voiceChecks = @(
+            @('voice/tinyasr-worker.exe', 'target/release/tinyasr-worker.exe'),
+            @('voice/espeak-ng-worker.exe', 'target/release/espeak-ng-worker.exe'),
+            @('voice/en-ru-uk.tzf', 'dist/voice-models/en-ru-uk.tzf'),
+            @('voice/silero_vad.onnx', 'dist/voice-models/silero_vad.onnx')
+          )
+          foreach ($pair in $voiceChecks) {
+            $entry = $pair[0]
+            $built = $pair[1]
+            if ($entries -notcontains $entry) { throw "Windows zip is missing $entry" }
+            $inZip = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $verify $entry)).Hash
+            $onDisk = (Get-FileHash -Algorithm SHA256 -LiteralPath $built).Hash
+            if ($inZip -ne $onDisk) {
+              throw "$entry in the zip ($inZip) does not match the built file $built ($onDisk)"
+            }
+            Write-Host "$entry SHA-256 $inZip matches $built"
+          }
           Get-ChildItem -LiteralPath $stage | Select-Object Name, Length
           Get-ChildItem -LiteralPath "$stage/voice" | Select-Object Name, Length
 
@@ -226,26 +257,38 @@ jobs:
           fi
           (cd "$stage" && zip -9 -r "../Jarvis-${{ github.ref_name }}-linux-x64.zip" ./*)
           python3 - "$PWD/dist/Jarvis-${GITHUB_REF_NAME}-linux-x64.zip" <<'PY'
-          import sys, zipfile
+          import hashlib, pathlib, sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               bad = z.testzip()
               if bad is not None:
                   raise SystemExit(f"corrupt zip member: {bad}")
               names = {i.filename for i in z.infolist() if not i.is_dir()}
-          required = {
-              "install.sh", "uninstall.sh", "jarvis-settings", "jarvis-settings-window",
-              "jarvis-host", "jarvis-host.bin", "jarvis-pill-demo", "desktop-agent",
-              "README.txt", "THIRD_PARTY.md", "ECHO.md",
-              "TINYASR-LICENSE", "ESPEAK-NG-LICENSE", "SILERO-VAD-LICENSE",
-              "voice/tinyasr-worker", "voice/espeak-ng-worker",
-              "voice/en-ru-uk.tzf", "voice/silero_vad.onnx",
-          }
-          missing = sorted(required - names)
-          if missing:
-              raise SystemExit(f"Linux zip is missing: {missing}")
-          if "voice/fr-de.tzf" in names:
-              raise SystemExit("Linux zip must not contain voice/fr-de.tzf")
-          print("Linux zip contents verified:", len(names), "files")
+              required = {
+                  "install.sh", "uninstall.sh", "jarvis-settings", "jarvis-settings-window",
+                  "jarvis-host", "jarvis-host.bin", "jarvis-pill-demo", "desktop-agent",
+                  "README.txt", "THIRD_PARTY.md", "ECHO.md",
+                  "TINYASR-LICENSE", "ESPEAK-NG-LICENSE", "SILERO-VAD-LICENSE",
+                  "voice/tinyasr-worker", "voice/espeak-ng-worker",
+                  "voice/en-ru-uk.tzf", "voice/silero_vad.onnx",
+              }
+              missing = sorted(required - names)
+              if missing:
+                  raise SystemExit(f"Linux zip is missing: {missing}")
+              if "voice/fr-de.tzf" in names:
+                  raise SystemExit("Linux zip must not contain voice/fr-de.tzf")
+              checks = {
+                  "voice/tinyasr-worker": "target/release/tinyasr-worker",
+                  "voice/espeak-ng-worker": "target/release/espeak-ng-worker",
+                  "voice/en-ru-uk.tzf": "dist/voice-models/en-ru-uk.tzf",
+                  "voice/silero_vad.onnx": "dist/voice-models/silero_vad.onnx",
+              }
+              for member, built in checks.items():
+                  packed = hashlib.sha256(z.read(member)).hexdigest()
+                  on_disk = hashlib.sha256(pathlib.Path(built).read_bytes()).hexdigest()
+                  if packed != on_disk:
+                      raise SystemExit(f"{member} in the Linux zip ({packed}) does not match {built} ({on_disk})")
+                  print(f"{member} SHA-256 {packed} matches {built}")
+              print("Linux zip contents verified:", len(names), "files")
           PY
           ls -l "$stage" "$stage/voice"
 
