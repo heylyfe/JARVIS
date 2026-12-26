@@ -70,3 +70,44 @@ fn real_tinyasr_worker_round_trip_with_explicit_assets() {
         TranscriptionEvent::Final(transcript) if !transcript.text.trim().is_empty()
     )));
 }
+
+/// A short question that starts at the first sample must not come back empty.
+/// Runs with the pinned TinyASR model:
+/// TINYASR_TEST_MODEL=... TINYASR_TEST_VAD=... \
+///   cargo test --manifest-path jarvis/services/voice-tinyasr/Cargo.toml \
+///   --test process_contract -- --ignored
+#[test]
+#[ignore = "requires explicitly supplied pinned TinyASR model and VAD"]
+fn short_question_that_starts_at_once_is_heard() {
+    let model = std::env::var("TINYASR_TEST_MODEL").expect("TINYASR_TEST_MODEL");
+    let vad = std::env::var("TINYASR_TEST_VAD").expect("TINYASR_TEST_VAD");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/moon-question.wav");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tinyasr-worker"))
+        .args([
+            "--model",
+            &model,
+            "--vad",
+            &vad,
+            "--decode-mode",
+            "finished_recording",
+            "--one-shot",
+            "--input",
+            fixture.to_str().unwrap(),
+            "--language",
+            "en",
+        ])
+        .output()
+        .expect("tinyasr-worker starts");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = text.trim();
+    assert!(
+        output.status.success() && !text.is_empty(),
+        "moon question was not heard: stdout={text:?} stderr={:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.to_ascii_lowercase().contains("moon"),
+        "moon question transcript has no moon: {text:?}"
+    );
+}
