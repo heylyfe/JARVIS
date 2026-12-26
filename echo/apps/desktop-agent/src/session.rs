@@ -794,9 +794,12 @@ impl GuardStop {
             Self::SlowLoop { action, previous } => format!(
                 "I could not find a working way to do that. I kept switching between {previous} and {action}, so I stopped."
             ),
-            Self::MaxActions => format!(
-                "I reached the limit of {max_actions} actions for one task, so I stopped. I could not find a working way to do that."
-            ),
+            Self::MaxActions => {
+                let action = if max_actions == 1 { "action" } else { "actions" };
+                format!(
+                    "I reached the limit of {max_actions} {action} for one task, so I stopped. I could not find a working way to do that."
+                )
+            }
         }
     }
 }
@@ -2100,13 +2103,16 @@ impl<T: Transport> Session<T> {
     }
 
     fn begin_planning(&mut self) -> Result<(), String> {
+        let guards = self.guards_actions();
         let Some(task) = self.task.as_mut() else {
             return Ok(());
         };
         let same = !task.changed && !task.lines.is_empty() && task.lines == task.last_lines;
         task.repeats = if same { task.repeats + 1 } else { 1 };
         task.last_lines = std::mem::take(&mut task.lines);
-        let stuck = if task.repeats >= MAX_REPEATS {
+        // Guarded tasks use the action and progress checks; the old repeated-
+        // line stop still covers Guide walkthroughs and fixed macros.
+        let stuck = if !guards && task.repeats >= MAX_REPEATS {
             Some(("no_change", "I tried the same thing several times and nothing changed."))
         } else if task.turn > MAX_TURNS {
             Some(("max_turns", "This takes too long. Tell me the next step and I go on from there."))
@@ -2486,6 +2492,11 @@ impl<T: Transport> Session<T> {
                 .filter(|command| self.guards_actions() && guardable_command(command))
             {
                 if let Some(stop) = self.guard_stop(command) {
+                    // A limit or a loop ends the task now, even when the model
+                    // sent a whole plan and more lines sit behind this one.
+                    if matches!(stop, GuardStop::MaxActions | GuardStop::SlowLoop { .. }) {
+                        return self.finish_guard_stop(stop);
+                    }
                     let line_text = line.checked.line.clone();
                     if let Some(task) = self.task.as_mut() {
                         task.guard_stop = Some(stop);
@@ -3808,6 +3819,10 @@ fn describe_action(command: &Command) -> String {
                 .filter(|keys| !keys.is_empty());
             if let Some(keys) = keys {
                 return format!("press {keys}");
+            }
+            let raw = command.raw.trim();
+            if raw.starts_with("press ") {
+                return raw.to_string();
             }
             if let Some(key) = command.args.get("key").and_then(Value::as_str) {
                 return format!("press {key}");

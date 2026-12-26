@@ -1920,6 +1920,166 @@ fn freeze_during_action_guard_pauses_then_resumes() {
 }
 
 #[test]
+fn max_actions_one_runs_one_action_and_stops_the_rest_of_the_plan() {
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        "type \"a\"\ntype \"bb\"\ndone \"should not run\"".into(),
+    )]);
+    let (mut harness, handle) = Harness::start_with_max_actions(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        1,
+    )
+    .unwrap();
+    run_task(&mut harness, "type two things", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "max_actions", "{task}");
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("limit of 1 action for one task"), "{said}");
+    assert!(!said.contains("should not run"), "{said}");
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode 1 chars").count(), 1, "{posted}");
+    assert!(!posted.contains("unicode 2 chars"), "{posted}");
+    harness.close();
+}
+
+#[test]
+fn max_actions_one_still_completes_a_one_action_task() {
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        "type \"a\"\ndone \"one action finished\"".into(),
+    )]);
+    let (mut harness, handle) = Harness::start_with_max_actions(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        1,
+    )
+    .unwrap();
+    run_task(&mut harness, "type one thing", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "completed", "{task}");
+    assert!(task["end_reason"].is_null(), "{task}");
+    assert_eq!(
+        harness.client().said.last().map(String::as_str),
+        Some("one action finished")
+    );
+    assert_eq!(
+        posted_text(&harness).matches("unicode 1 chars").count(),
+        1
+    );
+    harness.close();
+}
+
+#[test]
+fn a_task_that_needs_exactly_forty_actions_completes() {
+    let mut lines: Vec<String> = (0..40).map(|index| format!("type \"word{index}\"")).collect();
+    lines.push("done \"all forty done\"".into());
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(lines.join("\n"))]);
+    let (mut harness, handle) = Harness::start_with_max_actions(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        40,
+    )
+    .unwrap();
+    run_task(&mut harness, "type forty different words", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "completed", "{task}");
+    assert!(task["end_reason"].is_null(), "{task}");
+    assert_eq!(
+        harness.client().said.last().map(String::as_str),
+        Some("all forty done")
+    );
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode ").count(), 40, "{posted}");
+    harness.close();
+}
+
+#[test]
+fn a_forty_first_action_is_stopped_and_done_does_not_mask_the_limit() {
+    let mut lines: Vec<String> = (0..41).map(|index| format!("type \"word{index}\"")).collect();
+    lines.push("done \"should not run\"".into());
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(lines.join("\n"))]);
+    let (mut harness, handle) = Harness::start_with_max_actions(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        40,
+    )
+    .unwrap();
+    run_task(&mut harness, "type forty-one different words", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "max_actions", "{task}");
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("limit of 40 actions for one task"), "{said}");
+    assert!(!said.contains("should not run"), "{said}");
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode ").count(), 40, "{posted}");
+    harness.close();
+}
+
+#[test]
+fn a_whole_plan_at_once_is_guarded_before_later_steps_run() {
+    let handle = SessionHandle::new();
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        "type \"a\"\ntype \"bb\"\ntype \"a\"\ntype \"bb\"\ntype \"ccc\"\ndone \"should not run\""
+            .into(),
+    )]);
+    let mut harness = Harness::start_observed(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        handle.clone(),
+    )
+    .unwrap();
+    run_task(&mut harness, "type a and b", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "slow_loop", "{task}");
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("kept switching between"), "{said}");
+    assert!(!said.contains("should not run"), "{said}");
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode 1 chars").count(), 2, "{posted}");
+    assert_eq!(posted.matches("unicode 2 chars").count(), 1, "{posted}");
+    assert!(!posted.contains("unicode 3 chars"), "{posted}");
+    harness.close();
+}
+
+#[test]
+fn two_tasks_back_to_back_may_repeat_the_same_action() {
+    let handle = SessionHandle::new();
+    let (planner, _) = ScriptedPlanner::new(vec![
+        Ok("type \"same\"\ndone \"first done\"".into()),
+        Ok("type \"same\"\ndone \"second done\"".into()),
+    ]);
+    let mut harness = Harness::start_observed(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        handle.clone(),
+    )
+    .unwrap();
+    run_task(&mut harness, "type same once", &["done"]);
+    run_task(&mut harness, "type same again", &["done"]);
+    let tasks = handle.tasks();
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
+    for task in &tasks {
+        assert_eq!(task["outcome"], "completed", "{task}");
+        assert!(task["end_reason"].is_null(), "{task}");
+    }
+    assert_eq!(
+        harness.client().said.last().map(String::as_str),
+        Some("second done")
+    );
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode 4 chars").count(), 2, "{posted}");
+    harness.close();
+}
+
+#[test]
 fn instant_command_on_a_risky_name_asks_first() {
     let (local, root) = local_state("instant-risky");
     let calls = Arc::new(AtomicUsize::new(0));
