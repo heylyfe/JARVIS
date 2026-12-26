@@ -15,6 +15,36 @@ pub struct CpalAudioInput;
 #[derive(Clone, Debug, Default)]
 pub struct CpalAudioOutput;
 
+impl CpalAudioInput {
+    /// Checks that a default microphone can be opened before the host starts.
+    /// ALSA always names a "default" device, so asking for its configuration is
+    /// what tells us whether a real capture device is present.
+    pub fn check_available(&self) -> VoiceResult<()> {
+        let host = cpal::default_host();
+        let device = host.default_input_device().ok_or_else(|| {
+            VoiceError::AudioInput("no default input device is available".to_string())
+        })?;
+        device
+            .default_input_config()
+            .map(|_| ())
+            .map_err(|error| VoiceError::AudioInput(error.to_string()))
+    }
+}
+
+impl CpalAudioOutput {
+    /// Checks that a default speaker or headphones can be opened.
+    pub fn check_available(&self) -> VoiceResult<()> {
+        let host = cpal::default_host();
+        let device = host.default_output_device().ok_or_else(|| {
+            VoiceError::AudioOutput("no default output device is available".to_string())
+        })?;
+        device
+            .default_output_config()
+            .map(|_| ())
+            .map_err(|error| VoiceError::AudioOutput(error.to_string()))
+    }
+}
+
 enum CaptureMessage {
     Audio(AudioData),
     Error(String),

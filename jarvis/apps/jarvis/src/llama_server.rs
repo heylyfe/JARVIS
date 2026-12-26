@@ -392,6 +392,14 @@ impl LlamaServerProvider {
 
     fn wait_until_ready(&mut self, spec: &ModelSpec, cancel: &CancelToken) -> Result<()> {
         let started = Instant::now();
+        // An attached engine belongs to the settings screen. A command must not
+        // wait two minutes while that engine starts or is stopped; it gets a
+        // plain "engine is starting" answer after a few seconds instead.
+        let wait_budget = if self.attached {
+            self.config.load_timeout.min(ENGINE_START_WAIT)
+        } else {
+            self.config.load_timeout
+        };
         loop {
             cancel.check()?;
             self.ensure_running()?;
@@ -413,19 +421,37 @@ impl LlamaServerProvider {
                         response.status
                     )))
                 }
-                Err(_) if started.elapsed() < self.config.load_timeout => {}
+                Err(_) if started.elapsed() < wait_budget => {}
+                Err(_) if self.attached && started.elapsed() >= wait_budget => {
+                    return Err(CoreError::ModelUnavailable(
+                        ENGINE_STARTING_MESSAGE.to_string(),
+                    ));
+                }
                 Err(error) => return Err(error),
             }
-            if started.elapsed() >= self.config.load_timeout {
+            if started.elapsed() >= wait_budget {
+                if self.attached {
+                    return Err(CoreError::ModelUnavailable(
+                        ENGINE_STARTING_MESSAGE.to_string(),
+                    ));
+                }
                 return Err(CoreError::Timeout(format!(
                     "llama-server did not become ready within {} seconds",
-                    self.config.load_timeout.as_secs()
+                    wait_budget.as_secs()
                 )));
             }
             thread::sleep(self.config.retry_interval);
         }
 
-        let response = self.request("GET", "/props", None, cancel)?;
+        let response = match self.request("GET", "/props", None, cancel) {
+            Ok(response) => response,
+            Err(CoreError::ModelUnavailable(_)) if self.attached => {
+                return Err(CoreError::ModelUnavailable(
+                    ENGINE_STARTING_MESSAGE.to_string(),
+                ));
+            }
+            Err(error) => return Err(error),
+        };
         let body = expect_status(response, 200)?;
         let props = parse_json(&body)?;
         let object = props.as_object().ok_or_else(|| {
@@ -1413,11 +1439,10 @@ fn expect_status(response: HttpResponse, expected: u16) -> Result<Vec<u8>> {
             ENGINE_STARTING_MESSAGE.to_string(),
         ));
     }
-    let detail = String::from_utf8_lossy(&response.body);
-    let sanitized = sanitize(&detail, "", 512);
+    // Never copy the server's JSON error body into a user-visible message.
     Err(CoreError::ModelUnavailable(format!(
-        "llama-server returned HTTP {}: {}",
-        response.status, sanitized
+        "llama-server returned HTTP {}",
+        response.status
     )))
 }
 

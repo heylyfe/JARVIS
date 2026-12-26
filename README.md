@@ -7,6 +7,10 @@ host (`jarvis-host`) runs the wake pill, timers and reminders, quick spoken
 answers (GPU use, game mode, weather on Windows) and Echo control. Nothing is
 sent to a cloud service.
 
+Current release: **Jarvis v0.3.4**. Both release zips carry the voice workers
+(TinyASR and eSpeak NG) and the English TinyASR and Silero VAD models in
+`voice/`, with pinned sizes and SHA-256 checks.
+
 Echo is a desktop agent from [deegolol/echo](https://github.com/deegolol/echo)
 (MIT licence) that shares Jarvis's settings, brain model and engine. Echo is
 **off by default** and does nothing until you turn it on in **Settings → Echo**.
@@ -17,7 +21,7 @@ Linux `desktop-agent serve` starts from the same settings folder but those
 actions are gated.
 
 Settings → About shows the app **Version**, the **Release** it came from (for
-example `v0.3.3`, or `local build (not from a release)`), the source commit,
+example `v0.3.4`, or `local build (not from a release)`), the source commit,
 and the exact settings file and models folder in use.
 
 ## Install
@@ -86,17 +90,32 @@ bash ./install.sh
 `install.sh` copies the programs to `~/.local/bin` and adds **Jarvis
 Settings** to the applications menu. In Settings, the first-run setup asks for an engine
 (Linux x64 llama.cpp works on CPU), a model and a quant, downloads them with
-size and SHA-256 checks, and starts the engine. The Linux release host is
-console-only: run it and type commands at the prompt (it needs no audio
-library or voice workers):
+size and SHA-256 checks, and starts the engine. `install.sh` checks the four
+`voice/` files (sizes and SHA-256 for both models) before copying anything,
+installs them to `~/.local/bin/voice`, and repairs a damaged installed copy on
+a repeat run. The Linux release host uses the real microphone and speaker
+through ALSA (native audio); it needs the ALSA runtime library
+`libasound.so.2` (Debian/Ubuntu `libasound2t64`, older releases `libasound2`):
 
 ```bash
 "$HOME/.local/bin/jarvis-host" run --enabled
 ```
 
-The wake pill overlay and global hotkeys are Windows-only on Linux;
-`jarvis-pill-demo` prints pill states in the terminal. Echo stays off until
-turned on in **Settings → Echo**; then start it with:
+The host finds the four files in `~/.local/bin/voice` itself. Push-to-talk is
+on by default: press Enter in the host console to start listening, speak, and
+press Enter again to stop. You can also type commands at the prompt. For wake
+word mode, pass one or more reference WAV clips of the wake word (0.2 to 3 s):
+
+```bash
+"$HOME/.local/bin/jarvis-host" run --enabled --wake-ref /path/to/jarvis.wav
+```
+
+The launcher prints the package install hint if `libasound` is missing, and
+the host stops with a plain message and fix hint if no microphone or speaker
+is found (check `arecord -l` / `aplay -l` and `alsamixer`). The wake pill
+overlay and global hotkeys are Windows-only on Linux; pill states and the
+microphone level print in the terminal. Echo stays off until turned on in
+**Settings → Echo**; then start it with:
 
 ```bash
 "$HOME/.local/bin/desktop-agent" serve
@@ -111,14 +130,18 @@ remove the programs while keeping settings and models:
 bash ./uninstall.sh
 ```
 
-`uninstall.sh` also removes runtime files such as timers, Echo job cards,
+`uninstall.sh` also removes the voice folder, the `jarvis-host` launcher and
+`.bin`, notices, and runtime files such as timers, Echo job cards,
 `pill-events.jsonl`, `engine.log` and a stale `settings.json.lock`, while
-keeping `settings.json`, `llama-api-key.txt`, models and engines.
+keeping `settings.json`, `llama-api-key.txt`, models, engines and any partial
+downloads. A `settings.json.lock` still held by a running host or settings
+server is kept; locked files are named with a close-JARVIS retry hint while
+the rest is removed.
 
 ## Voice phrases
 
-These are real phrases handled by `jarvis-host` (say them on Windows with the
-voice host; type them in the Linux console host):
+These are real phrases handled by `jarvis-host` (say them on Windows or Linux
+with the voice host, or type them in the host console):
 
 - **Timers and reminders:**
   - "set a timer for 20 minutes"
@@ -159,7 +182,8 @@ voice host; type them in the Linux console host):
 
 - **Push-to-talk:** `Ctrl+Alt+J` by default (Windows global hotkey; change
   `jarvis.host.push_to_talk_hotkey` in the settings file or Settings if you use
-  another key). In the Linux console host, type a command and press Enter.
+  another key). On Linux, push-to-talk is Enter in the host console (global
+  hotkeys are Windows-only), or type a command and press Enter.
 - **Echo panic key:** `Ctrl+Alt+Shift+E`. Stops Echo mouse and keyboard actions
   at once. It does not close apps or undo clicks already done; pressing it
   twice is safe. With no Echo session it says there is nothing to freeze.
@@ -212,12 +236,14 @@ reported when the OS or driver gives it:
   TinyASR/eSpeak worker and model paths described above in **Install →
   Windows**. If the host cannot open the microphone or its voice workers, it
   prints the reason on the console (worker errors are inherited there).
-- **Linux:** the release host is console-only: it has no microphone, audio
-  library or bundled voice workers. Type commands at the prompt instead. For
-  microphone support, build `jarvis-host` with `--features native-audio` (needs
-  ALSA development headers) and pass the TinyASR and eSpeak worker paths
-  (`--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad`, `--espeak-worker`);
-  see [docs/LINUX.md](docs/LINUX.md).
+- **Linux:** the release zip ships the workers, English model and Silero VAD
+  in `voice/`, and `install.sh` copies them to `~/.local/bin/voice`. Run
+  `~/.local/bin/jarvis-host run --enabled`: the host stops with a plain message
+  and fix hint when no microphone or speaker is found. Check `arecord -l`,
+  `aplay -l` and `alsamixer`, and make sure the ALSA runtime library
+  (`libasound.so.2`) is installed; the launcher prints the package name if it
+  is missing. A source build needs `libasound2-dev` (or your distribution's
+  ALSA development package) for native audio; see [docs/LINUX.md](docs/LINUX.md).
 - Make sure no other program has exclusive use of the microphone and that the
   input is not muted in the OS mixer.
 
@@ -234,7 +260,11 @@ cd echo/apps/desktop-agent && cargo build --locked
 
 On Linux, install `build-essential pkg-config`; `jarvis-window` needs
 `libwebkit2gtk-4.1-dev libgtk-3-dev libx11-dev`; `voice-transcribe` needs CMake;
-native audio needs `libasound2-dev`. The Windows host uses the Win32 APIs and
+native audio needs `libasound2-dev`. Build the Linux host with
+`cargo build --release --locked --features native-audio` (or run `install.sh`,
+which does this when the ALSA development files are present) and build the
+voice workers from `jarvis/services/voice-tinyasr` and
+`jarvis/services/voice-espeak`. The Windows host uses the Win32 APIs and
 the static C runtime in the release build. Tests and cross-platform notes are
 in [docs/](docs/) (start with [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md)
 and [docs/LINUX.md](docs/LINUX.md)).

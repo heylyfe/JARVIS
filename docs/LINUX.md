@@ -1,8 +1,8 @@
 # Jarvis on Linux
 
-For the quick install script, desktop entry and removal, see [INSTALL-LINUX.md](INSTALL-LINUX.md).
+For the install script, desktop entry and removal, see [INSTALL-LINUX.md](INSTALL-LINUX.md).
 
-Jarvis v0.3.3 runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), the host in console mode, the voice bridge library and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
+Jarvis v0.3.4 runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), `jarvis-host` with a real microphone and speaker when audio hardware and `libasound` exist, the voice bridge library, the two GPL voice workers, and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
 
 ## Install Rust
 
@@ -13,13 +13,16 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 . "$HOME/.cargo/env"
 ```
 
-You also need a C compiler and `pkg-config` (`build-essential pkg-config` on Debian/Ubuntu). The settings screen has no other system package need.
+You also need a C compiler and `pkg-config` (`build-essential pkg-config` on Debian/Ubuntu). For microphone and speaker support, install the ALSA development files too: `libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora, or `alsa-lib` on Arch. Without them the host still builds as a console-only program. A release zip already contains the native-audio host, the workers and the models, so only the `libasound2` runtime library (or `alsa-lib`) is needed on the PC that runs it.
 
 Each app is its own crate. Build from its folder:
 
 ```sh
 cd jarvis/apps/jarvis-settings && cargo build --locked
-cd jarvis/apps/jarvis-host && cargo build --locked
+cd jarvis/apps/jarvis-host && cargo build --locked                        # console-only host
+cd jarvis/apps/jarvis-host && cargo build --locked --features native-audio # real microphone and speaker
+cd jarvis/services/voice-tinyasr && cargo build --locked
+cd jarvis/services/voice-espeak && cargo build --locked
 cd jarvis/apps/jarvis-pill && cargo build --locked
 cd jarvis/apps/jarvis-voice-bridge && cargo build --locked
 ```
@@ -31,6 +34,7 @@ To keep the build folder small: `CARGO_TARGET_DIR=/tmp/target cargo build --lock
 - Settings: `$XDG_CONFIG_HOME/Jarvis/settings.json`, or `~/.config/Jarvis/settings.json`.
 - API key and engine logs: next to the settings file (`llama-api-key.txt`, `engine.log`, `engine-<id>.log`).
 - Models and downloaded engines: `$XDG_DATA_HOME/Jarvis/models`, or `~/.local/share/Jarvis/models`. Engines go in `models/engines/<id>/<version>/`.
+- Installed voice files (release zip installs): `~/.local/bin/voice/` with `tinyasr-worker`, `espeak-ng-worker`, `en-ru-uk.tzf` and `silero_vad.onnx`. The French model `fr-de.tzf` is not shipped.
 - On first run with no Jarvis settings file, the settings screen opens setup in three steps: 1) engine (llama.cpp, Strata or Magnitude, each with the real latest GitHub release size for this PC and what it needs), 2) model (LFM 3 1.7B, Gemma 4 12B or another listed brain), 3) quant (the real GGUF quants that model has, with file size, RAM/VRAM and SHA-256), then it downloads the chosen engine and quant if missing and the Done screen starts the chosen engine. The choices are saved as `active_engine`, `main_brain` and `main_quant` in the Jarvis settings file. Skip keeps the defaults and the flow does not open again.
 - **Engine options** in Settings (context size, KV cache type `f16`/`q8_0`/`q4_0`, GPU layers Auto or 0 for CPU) are saved in the Jarvis settings file and applied when llama.cpp starts: `--ctx-size`, `--cache-type-k`/`--cache-type-v`, `--n-gpu-layers`. Strata and Magnitude do not support these options from Jarvis; their forms say so.
 - **Pixel pet:** Settings has a Pixel pet section (on/off, pet choice with pixel previews, small/medium/large size). On Windows the pet sits at the left of the wake pill and is the tray icon. On Linux the setting is saved for `jarvis-host`, but the floating pill overlay and tray icon are Windows-only: on Linux `jarvis-pill-demo` and `jarvis-host` print pill states in the terminal (the pet drawing itself works in the pill library and console demo).
@@ -54,15 +58,20 @@ cargo run --locked                      # prints usage, starts nothing
 cargo run --locked -- mic-test          # scripted audio check, console pill states
 ```
 
-The host reads the same Jarvis settings file. Without `--llama-*` flags it attaches to the engine saved in Settings. On Linux the default build is console-only: `jarvis-host run --enabled` needs no workers and no audio library. Type Core commands at the prompt (for example `set a timer for 2 minutes`, `game mode on`, `game mode off`); answers print as `Jarvis: ...` and timers, game mode and quiet hours work. If a command arrives while the engine is still starting or shutting down, the host waits briefly for it; if it is still not ready it prints and shows the plain notice that the engine is starting, never the raw HTTP 503 JSON. A microphone build uses `--features native-audio` and the TinyASR and eSpeak worker paths (`--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad`, `--espeak-worker`). The Windows app shortcuts (Notepad, Snipping Tool, ...) are skipped on Linux.
+The host reads the same Jarvis settings file. Without `--llama-*` flags it attaches to the engine saved in Settings. An installed native-audio host finds its four voice files in `voice/` beside the program (`~/.local/bin/voice/`), so no worker flags are needed:
+
+```sh
+~/.local/bin/jarvis-host run --enabled
+~/.local/bin/jarvis-host run --enabled --wake-ref ~/jarvis.wav
+```
+
+The four explicit flags still work and can point to other files: `--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad`, `--espeak-worker`. Passing only some of them is an error. The `jarvis-host` file in the release zip is a small launcher; it checks for `libasound.so.2` and prints the install command for Debian/Ubuntu, Fedora or Arch when it is missing. The real program is `jarvis-host.bin`; `install.sh` installs both.
+
+Press Enter in the console to toggle push-to-talk (the global hotkey is Windows-only). With `--wake-ref WAV` the host listens for the wake word instead. Timer speech, timer commands and "what's eating my GPU?" work through the real audio path. If no microphone or no speaker is found, the host stops with a plain message and the `arecord -l` / `aplay -l` / `alsamixer` hint after logging the ALSA detail. If the engine is starting or stopping, the host waits a few seconds at most and then says the engine is starting; raw HTTP JSON is never shown. A host built without `--features native-audio` still works in console mode: type Core commands and answers print in the terminal.
 
 ## Remove
 
-`uninstall.sh` removes the programs, desktop entry, installed notices, stored
-runtime files (timers, Echo job cards, `pill-events.jsonl`, `engine.log`, a
-stale empty `settings.json.lock`, `control-*.json` and `echo/`) and the build
-cache. It keeps `settings.json`, `llama-api-key.txt`, models and downloaded
-engines. Running it twice is safe. See [INSTALL-LINUX.md](INSTALL-LINUX.md).
+`uninstall.sh` removes the programs (including `jarvis-host.bin` and the launcher), the `voice` folder, the desktop entry, installed notices, stored runtime files (timers, Echo job cards, `pill-events.jsonl`, `engine.log`, `control-*.json` and `echo/`) and the build cache. It keeps `settings.json`, `llama-api-key.txt`, models, engines and any model download in progress. A `settings.json.lock` held by a running host is kept with a notice; a stale one is removed. Locked files are reported and the rest is still removed; run it again after closing JARVIS. Running it twice is safe. See [INSTALL-LINUX.md](INSTALL-LINUX.md).
 
 ## Engines that work on Linux
 
@@ -72,9 +81,20 @@ engines. Running it twice is safe. See [INSTALL-LINUX.md](INSTALL-LINUX.md).
 
 The Monitor reads RAM from `/proc/meminfo`, AMD (`amdgpu`) VRAM used and total from `/sys/class/drm/card*/device/mem_info_vram_used` and `mem_info_vram_total`, Intel when the driver reports the same files, NVIDIA with `nvidia-smi`, and power from `nvidia-smi` or hwmon `power1_average`. Anything a machine does not report shows "Not reported" with the reason.
 
+## What was tested in this sandbox and what still needs a real PC
+
+There was no `/dev/snd` and no system `libasound` in the build sandbox. Voice was tested with the real TinyASR, Silero VAD and eSpeak workers and the pinned model files through cpal on a virtual ALSA device (the ALSA `file` plugin with a real-time FIFO), not with audio hardware:
+
+- Push-to-talk in the live host with a captured WAV saying "Set a timer for five minutes.": real TinyASR recognized it, the timer was saved in `voice-timers.json`, and the host spoke the reply through the cpal output path (captured non-silent audio).
+- Wake word in the live host with a captured "Jarvis" WAV as `--wake-ref` and as the input: the listen window opened, the following timer phrase was recognized, saved and spoken.
+- Timer speech: a typed one-minute timer fired after 60 seconds; the pill showed "Timer finished" and the host spoke "Timer finished." through the audio output path.
+- "what's eating my GPU?" typed in the live host: the Monitor `not reported` answer was spoken through the audio output path. The synthetic eSpeak recording of that phrase did not transcribe reliably with TinyASR, so the microphone version of this question needs a human voice check.
+- `install.sh` and `uninstall.sh` were tested from a staged release folder with spaces and non-ASCII letters in the path, including damaged voice files, repeat install, running host, held lock, model download in progress and locked files.
+
+Still needs a real Linux PC with audio hardware: real microphone capture and speaker playback through ALSA/PipeWire/PulseAudio, the system `libasound` package and missing-library message, a human saying "what's eating my GPU?" through the microphone, wake-word false accepts and misses with a real voice, and the `install.sh` source build with real ALSA headers. Windows runtime checks are in [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
+
 ## What does not work yet on Linux
 
-- Real microphone and speaker capture: the default Linux build is console-only. A `--features native-audio` build links when ALSA development headers and the library are available (they can be extracted from `.deb` files without root). The Linux build was tested without hardware (`/dev/snd` missing): a 16 kHz speech clip was played through a virtual ALSA capture device (FIFO + file plugin) on the same cpal capture path, and the live host reached Thinking/Speaking/Done. The voice bridge end-to-end run used real TinyASR, real llama.cpp with Qwen3 0.6B and real eSpeak NG. A real microphone and speaker still need a test on a PC with audio hardware.
 - The floating pill window: `jarvis-pill-demo` prints pill states in the terminal, and `--frames DIR` writes frames; the topmost overlay is Windows-only.
 - Global push-to-talk hotkey: the console Enter key toggles push-to-talk instead.
 - Game detection and Session: the Resource Engine sensors and Session are Windows-only; the host runs without them.

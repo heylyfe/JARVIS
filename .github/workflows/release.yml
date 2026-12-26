@@ -24,6 +24,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check tag matches manifests and READMEs
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' jarvis/apps/jarvis-settings/Cargo.toml | head -n 1)"
+          if [[ "${GITHUB_REF_NAME}" != "v${version}" ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match crate version ${version} (expected v${version})"
+            exit 1
+          fi
+          head -n 1 packaging/README-windows.txt | grep -Fq "Jarvis v${version}"
+          head -n 1 packaging/README-linux.txt | grep -Fq "Jarvis v${version}"
+          grep -Fq "Jarvis v${version}" README.md
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -102,6 +115,11 @@ jobs:
           }
           Copy-Item -LiteralPath 'docs/THIRD_PARTY.md' -Destination "$stage/THIRD_PARTY.md" -Force
           Copy-Item -LiteralPath 'packaging/ECHO.md' -Destination "$stage/ECHO.md" -Force
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          if ((Get-Content -LiteralPath "$stage/README.txt" -TotalCount 1) -notlike "Jarvis v$version*") {
+            throw "README.txt does not start with Jarvis v$version (tag $env:GITHUB_REF_NAME)"
+          }
+          if (Test-Path -LiteralPath "$stage/voice/fr-de.tzf") { throw 'the French model must not be in the release stage' }
           New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/Jarvis-${{ github.ref_name }}-windows-x64.zip" -Force
           Get-ChildItem -LiteralPath $stage | Select-Object Name, Length
@@ -119,6 +137,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check tag matches manifests and READMEs
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' jarvis/apps/jarvis-settings/Cargo.toml | head -n 1)"
+          if [[ "${GITHUB_REF_NAME}" != "v${version}" ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match crate version ${version} (expected v${version})"
+            exit 1
+          fi
+          head -n 1 packaging/README-windows.txt | grep -Fq "Jarvis v${version}"
+          head -n 1 packaging/README-linux.txt | grep -Fq "Jarvis v${version}"
+          grep -Fq "Jarvis v${version}" README.md
 
       - name: Install ALSA, CMake, WebKitGTK and zip
         run: |
@@ -147,30 +178,54 @@ jobs:
           set -euo pipefail
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-settings/Cargo.toml
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-window/Cargo.toml
-          # Linux console host without native-audio: runs without ALSA or
-          # bundled voice workers; see docs/LINUX.md.
-          cargo build --release --locked --manifest-path jarvis/apps/jarvis-host/Cargo.toml
+          # The Linux host ships with real microphone/speaker support and the
+          # GPL workers and models in voice/; see docs/LINUX.md.
+          cargo build --release --locked --manifest-path jarvis/apps/jarvis-host/Cargo.toml --features native-audio
           cargo build --release --locked --manifest-path jarvis/apps/jarvis-pill/Cargo.toml
           cargo build --release --locked --manifest-path echo/apps/desktop-agent/Cargo.toml
+          cargo build --release --locked --manifest-path jarvis/services/voice-tinyasr/Cargo.toml
+          cargo build --release --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml
+
+      - name: Fetch verified voice models
+        shell: bash
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/fetch-voice-models.ps1 -OutDir dist/voice-models
 
       - name: Make Linux zip
         shell: bash
         run: |
           set -euo pipefail
           stage=dist/linux
-          mkdir -p "$stage" dist
-          for name in jarvis-settings jarvis-settings-window jarvis-host jarvis-pill-demo desktop-agent; do
+          mkdir -p "$stage/voice" dist
+          for name in jarvis-settings jarvis-settings-window jarvis-pill-demo desktop-agent; do
             install -m 0755 "target/release/$name" "$stage/$name"
           done
+          # jarvis-host is the small ALSA-checking launcher; jarvis-host.bin is the
+          # real native-audio program. install.sh and the launcher both expect this pair.
+          install -m 0755 target/release/jarvis-host "$stage/jarvis-host.bin"
+          install -m 0755 packaging/jarvis-host-launcher.sh "$stage/jarvis-host"
+          install -m 0755 target/release/tinyasr-worker "$stage/voice/tinyasr-worker"
+          install -m 0755 target/release/espeak-ng-worker "$stage/voice/espeak-ng-worker"
+          install -m 0644 dist/voice-models/en-ru-uk.tzf "$stage/voice/en-ru-uk.tzf"
+          install -m 0644 dist/voice-models/silero_vad.onnx "$stage/voice/silero_vad.onnx"
           install -m 0755 install.sh "$stage/install.sh"
           install -m 0755 uninstall.sh "$stage/uninstall.sh"
           install -m 0644 packaging/README-linux.txt "$stage/README.txt"
           install -m 0644 echo/ECHO-LICENSE "$stage/ECHO-LICENSE"
           install -m 0644 echo/third_party/echo-gate/LICENSE "$stage/ECHO-GATE-LICENSE"
+          install -m 0644 packaging/licenses/TINYASR-LICENSE "$stage/TINYASR-LICENSE"
+          install -m 0644 packaging/licenses/ESPEAK-NG-LICENSE "$stage/ESPEAK-NG-LICENSE"
+          install -m 0644 packaging/licenses/SILERO-VAD-LICENSE "$stage/SILERO-VAD-LICENSE"
           install -m 0644 docs/THIRD_PARTY.md "$stage/THIRD_PARTY.md"
           install -m 0644 packaging/ECHO.md "$stage/ECHO.md"
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          head -n 1 "$stage/README.txt" | grep -Fq "Jarvis v${version}"
+          if [[ -e "$stage/voice/fr-de.tzf" ]]; then
+            echo "the French model must not be in the release stage" >&2
+            exit 1
+          fi
           (cd "$stage" && zip -9 "../Jarvis-${{ github.ref_name }}-linux-x64.zip" ./*)
-          ls -l "$stage"
+          ls -l "$stage" "$stage/voice"
 
       - name: Upload Linux zip
         uses: actions/upload-artifact@v4

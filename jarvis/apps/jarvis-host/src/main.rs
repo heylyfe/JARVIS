@@ -611,24 +611,36 @@ fn llama_model_from_settings(
 }
 
 #[cfg(feature = "native-audio")]
-fn required_workers(options: &LiveOptions) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
-    let paths = match (
-        &options.tinyasr_worker,
-        &options.tinyasr_model,
-        &options.tinyasr_vad,
-        &options.espeak_worker,
-    ) {
-        (Some(worker), Some(model), Some(vad), Some(espeak)) => {
-            (worker.clone(), model.clone(), vad.clone(), espeak.clone())
-        }
-        _ => {
-            return Err(concat!(
-                "--enabled requires --tinyasr-worker, --tinyasr-model, ",
-                "--tinyasr-vad and --espeak-worker"
-            )
-            .to_string());
-        }
-    };
+const TINYASR_WORKER: &str = "tinyasr-worker";
+#[cfg(feature = "native-audio")]
+const ESPEAK_WORKER: &str = "espeak-ng-worker";
+#[cfg(feature = "native-audio")]
+const TINYASR_MODEL: &str = "en-ru-uk.tzf";
+#[cfg(feature = "native-audio")]
+const TINYASR_VAD: &str = "silero_vad.onnx";
+
+/// The `voice` folder next to the running program (`~/.local/bin/voice` when
+/// installed, or the release zip root).
+#[cfg(feature = "native-audio")]
+fn installed_voice_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join("voice"))
+}
+
+#[cfg(feature = "native-audio")]
+fn voice_files_in(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    (
+        dir.join(TINYASR_WORKER),
+        dir.join(TINYASR_MODEL),
+        dir.join(TINYASR_VAD),
+        dir.join(ESPEAK_WORKER),
+    )
+}
+
+#[cfg(feature = "native-audio")]
+fn validate_workers(
+    paths: (PathBuf, PathBuf, PathBuf, PathBuf),
+) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
     for (label, path) in [
         ("TinyASR worker", &paths.0),
         ("TinyASR model", &paths.1),
@@ -640,6 +652,55 @@ fn required_workers(options: &LiveOptions) -> Result<(PathBuf, PathBuf, PathBuf,
         }
     }
     Ok(paths)
+}
+
+#[cfg(feature = "native-audio")]
+fn discover_workers() -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
+    let dir = installed_voice_dir().ok_or_else(|| {
+        "cannot find the folder that holds jarvis-host. Pass --tinyasr-worker, --tinyasr-model, --tinyasr-vad and --espeak-worker.".to_string()
+    })?;
+    let paths = voice_files_in(&dir);
+    let missing: Vec<&str> = [
+        (TINYASR_WORKER, &paths.0),
+        (TINYASR_MODEL, &paths.1),
+        (TINYASR_VAD, &paths.2),
+        (ESPEAK_WORKER, &paths.3),
+    ]
+    .into_iter()
+    .filter(|(_, path)| !path.is_file())
+    .map(|(name, _)| name)
+    .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "JARVIS voice files are missing from {}: {}. Run install.sh again with the full Linux release zip (the voice folder holds the workers, en-ru-uk.tzf and silero_vad.onnx), or pass --tinyasr-worker, --tinyasr-model, --tinyasr-vad and --espeak-worker.",
+            dir.display(),
+            missing.join(", ")
+        ));
+    }
+    validate_workers(paths)
+}
+
+#[cfg(feature = "native-audio")]
+fn required_workers(options: &LiveOptions) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
+    match (
+        &options.tinyasr_worker,
+        &options.tinyasr_model,
+        &options.tinyasr_vad,
+        &options.espeak_worker,
+    ) {
+        (Some(worker), Some(model), Some(vad), Some(espeak)) => validate_workers((
+            worker.clone(),
+            model.clone(),
+            vad.clone(),
+            espeak.clone(),
+        )),
+        (None, None, None, None) => discover_workers(),
+        _ => Err(concat!(
+            "--enabled requires --tinyasr-worker, --tinyasr-model, ",
+            "--tinyasr-vad and --espeak-worker"
+        )
+        .to_string()),
+    }
 }
 
 #[cfg(feature = "native-audio")]
@@ -730,7 +791,27 @@ fn make_wake_word(refs: &[PathBuf]) -> Result<Box<dyn WakeWordDetector>, String>
 
 #[cfg(feature = "native-audio")]
 fn live_audio() -> Result<AudioPair, String> {
-    Ok((Arc::new(CpalAudioInput), Arc::new(CpalAudioOutput)))
+    let input = CpalAudioInput;
+    let output = CpalAudioOutput;
+    if let Err(error) = input.check_available() {
+        eprintln!("jarvis-host: microphone check failed: {error}");
+        return Err(concat!(
+            "No microphone was found. Connect a microphone and check that your sound card ",
+            "and ALSA or PipeWire/PulseAudio are working (try 'arecord -l' and 'alsamixer'), ",
+            "then start jarvis-host again."
+        )
+        .to_string());
+    }
+    if let Err(error) = output.check_available() {
+        eprintln!("jarvis-host: speaker check failed: {error}");
+        return Err(concat!(
+            "No speaker was found. Connect speakers or headphones and check that your sound card ",
+            "and ALSA or PipeWire/PulseAudio are working (try 'aplay -l' and 'alsamixer'), ",
+            "then start jarvis-host again."
+        )
+        .to_string());
+    }
+    Ok((Arc::new(input), Arc::new(output)))
 }
 
 #[cfg(not(feature = "native-audio"))]

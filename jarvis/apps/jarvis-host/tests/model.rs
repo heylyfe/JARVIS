@@ -115,6 +115,53 @@ fn a_warmup_race_is_answered_with_plain_words_not_server_json() {
     assert_eq!(ask(&adapter, "What is the capital of France?").1, "Ready.");
 }
 
+/// A question right after game mode turns off must not stop at "not loaded".
+#[test]
+fn a_question_right_after_game_mode_off_gets_the_model_again() {
+    let (provider, model) = ScriptedProvider::repeating(reply("Paris."));
+    let adapter = adapter(provider);
+    adapter.rest_model(false);
+    until("the warm-up", || model.complete_count() == 1);
+    assert_eq!(ask(&adapter, "What is the capital of France?").1, "Paris.");
+
+    adapter.rest_model(true);
+    until("the model to leave memory", || !model.is_loaded());
+    let (_, resting) = ask(&adapter, "What is the capital of France?");
+    assert!(resting.starts_with("I'm resting"), "{resting}");
+
+    // No sleep and no wait for the model keeper: the question itself must
+    // load the model again and answer.
+    adapter.rest_model(false);
+    let (_, said) = ask(&adapter, "What is the capital of France?");
+    assert_eq!(said, "Paris.");
+    assert!(model.load_count() >= 2, "the model was not loaded again");
+}
+
+#[test]
+fn two_questions_at_once_both_get_plain_words_when_the_engine_is_starting() {
+    let (provider, model) = ScriptedProvider::from_results(vec![
+        Ok("ready".to_string()),
+        Err(CoreError::ModelUnavailable(ENGINE_STARTING_MESSAGE.to_string())),
+        Err(CoreError::ModelUnavailable(ENGINE_STARTING_MESSAGE.to_string())),
+    ]);
+    let adapter = adapter(provider);
+    adapter.rest_model(false);
+    until("the warm-up", || model.complete_count() == 1);
+
+    let started = Instant::now();
+    let answers = thread::scope(|scope| {
+        let first = scope.spawn(|| ask(&adapter, "What is the capital of France?"));
+        let second = scope.spawn(|| ask(&adapter, "What is the capital of Germany?"));
+        vec![first.join().unwrap(), second.join().unwrap()]
+    });
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let expected = "One moment, the engine is starting. Please try again shortly.";
+    for (_, said) in answers {
+        assert_eq!(said, expected);
+        assert!(!said.contains('{') && !said.contains("503"), "{said}");
+    }
+}
+
 /// Writes its answer in two halves and waits for a go in between.
 struct Slow {
     loaded: bool,

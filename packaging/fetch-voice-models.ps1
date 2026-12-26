@@ -1,5 +1,5 @@
 # Downloads the pinned TinyASR English model and Silero VAD and checks their
-# size and SHA-256 before the release workflow stages them in the Windows zip.
+# size and SHA-256 before the release workflows stage them in both release zips.
 # The French TinyASR model (fr-de.tzf) is not downloaded or shipped.
 param(
     [Parameter(Mandatory = $true)]
@@ -144,5 +144,5 @@ foreach ($model in $Models) {
     Write-Host "$name`: $size bytes, SHA256 $hash"
 }
 if ($UsingPinned) {
-    Write-Host 'Note: fr-de.tzf (French TinyASR model) is not downloaded or shipped in the Windows zip; pass --tinyasr-french-model PATH to jarvis-host to use your own copy.'
+    Write-Host 'Note: fr-de.tzf (French TinyASR model) is not downloaded or shipped in either release zip; pass --tinyasr-french-model PATH to jarvis-host to use your own copy.'
 }

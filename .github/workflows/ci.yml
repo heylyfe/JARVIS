@@ -119,6 +119,21 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Build Linux voice workers and verify pinned voice models
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path jarvis/services/voice-tinyasr/Cargo.toml
+          cargo build --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml
+          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/fetch-voice-models.ps1 -OutDir "$RUNNER_TEMP/voice-models"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/test-voice-models.ps1
+
+      - name: Test install.sh and uninstall.sh with spaces and non-ASCII paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          JARVIS_VOICE_MODELS_DIR="$RUNNER_TEMP/voice-models" bash packaging/test-install.sh
+
       - name: Test uninstall.sh cleanup
         shell: bash
         run: bash packaging/test-uninstall.sh
@@ -245,7 +260,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cargo build --locked --manifest-path echo/apps/desktop-agent/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "building desktop-agent failed ($LASTEXITCODE)" }
-          $stage = Join-Path $env:RUNNER_TEMP 'Jarvis Nate Test'
+          $stage = Join-Path $env:RUNNER_TEMP 'Jarvis Nate Tester Ünïcode'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           $binaries = @('jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe', 'jarvis-pill-demo.exe', 'desktop-agent.exe')
           foreach ($name in $binaries) {
@@ -411,4 +426,47 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $settingsDir 'llama-api-key.txt') -PathType Leaf)) { throw 'second uninstall.ps1 removed llama-api-key.txt' }
           if (-not (Test-Path -LiteralPath (Join-Path $installDir 'models\keep.gguf') -PathType Leaf)) { throw 'second uninstall.ps1 removed models' }
           if (-not (Test-Path -LiteralPath (Join-Path $installDir 'models\engines\llama.cpp\b1\llama-server.exe') -PathType Leaf)) { throw 'second uninstall.ps1 removed the engine' }
+
+          # A locked voice file and a held settings lock: uninstall exits 1, keeps
+          # uninstall.ps1, names the locked items, still removes the other runtime
+          # files, and leaves settings, models and an in-progress model download.
+          $lockedVoice = Join-Path $installDir 'voice'
+          New-Item -ItemType Directory -Force -Path $lockedVoice | Out-Null
+          $lockedWorker = Join-Path $lockedVoice 'espeak-ng-worker.exe'
+          Set-Content -LiteralPath $lockedWorker -Value 'locked worker'
+          Set-Content -LiteralPath (Join-Path $settingsDir 'echo-jobs.json') -Value '{}'
+          $lockFile = Join-Path $settingsDir 'settings.json.lock'
+          [IO.File]::WriteAllText($lockFile, '')
+          $downloadDir = Join-Path $installDir 'models\downloads'
+          New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
+          $partialDownload = Join-Path $downloadDir 'test.gguf.part'
+          Set-Content -LiteralPath $partialDownload -Value 'partial model bytes'
+          Copy-Item -LiteralPath (Join-Path $stage 'uninstall.ps1') -Destination (Join-Path $installDir 'uninstall.ps1') -Force
+          $workerLock = [IO.File]::Open($lockedWorker, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+          $heldLock = [IO.File]::Open($lockFile, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+          try {
+            $lockedOut = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $installDir 'uninstall.ps1') 2>&1 | Out-String
+            $lockedCode = $LASTEXITCODE
+          } finally {
+            $workerLock.Close()
+            $heldLock.Close()
+          }
+          if ($lockedCode -eq 0) { throw "uninstall.ps1 succeeded with a locked voice file and held lock`n$lockedOut" }
+          if ($lockedOut -notlike '*Could not remove the voice folder*') { throw "uninstall.ps1 did not report the locked voice folder`n$lockedOut" }
+          if ($lockedOut -notlike '*Kept *settings.json.lock because JARVIS is still using it*') { throw "uninstall.ps1 did not keep the held settings lock`n$lockedOut" }
+          if ($lockedOut -notlike '*Some items could not be removed*') { throw "uninstall.ps1 gave no locked-items summary`n$lockedOut" }
+          if ($lockedOut -notlike '*Close jarvis-host.exe*') { throw "uninstall.ps1 gave no close-JARVIS hint`n$lockedOut" }
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir 'uninstall.ps1') -PathType Leaf)) { throw 'uninstall.ps1 removed itself after a failed uninstall' }
+          if (-not (Test-Path -LiteralPath $lockFile -PathType Leaf)) { throw 'uninstall.ps1 removed the held settings lock' }
+          if (Test-Path -LiteralPath (Join-Path $settingsDir 'echo-jobs.json')) { throw 'uninstall.ps1 stopped removing runtime files after the locked voice folder' }
+          if (-not (Test-Path -LiteralPath $partialDownload -PathType Leaf)) { throw 'uninstall.ps1 removed an in-progress model download' }
+          if (-not (Test-Path -LiteralPath (Join-Path $settingsDir 'settings.json') -PathType Leaf)) { throw 'uninstall.ps1 removed settings.json during the locked-file run' }
+
+          # After the locks are released, a repeat uninstall removes the rest.
+          & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $stage 'uninstall.ps1')
+          if ($LASTEXITCODE -ne 0) { throw "repeat uninstall.ps1 after unlocking failed ($LASTEXITCODE)" }
+          if (Test-Path -LiteralPath $lockedVoice) { throw 'repeat uninstall.ps1 left the voice folder behind' }
+          if (Test-Path -LiteralPath $lockFile) { throw 'repeat uninstall.ps1 left the stale settings lock behind' }
+          if (-not (Test-Path -LiteralPath $partialDownload -PathType Leaf)) { throw 'repeat uninstall.ps1 removed the in-progress model download' }
+          if (-not (Test-Path -LiteralPath (Join-Path $settingsDir 'settings.json') -PathType Leaf)) { throw 'repeat uninstall.ps1 removed settings.json' }
           Write-Host "install.ps1 and uninstall.ps1 passed from $stage"

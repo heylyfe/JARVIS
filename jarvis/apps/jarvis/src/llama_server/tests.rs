@@ -93,6 +93,8 @@ struct FakeHttpState {
     requests: Vec<RecordedRequest>,
     responses: VecDeque<Result<HttpResponse>>,
     api_keys: Vec<String>,
+    /// One-shot failures that happen after some streamed words.
+    stream_interrupts: VecDeque<String>,
 }
 
 struct FakeHttpFactory {
@@ -151,6 +153,19 @@ impl HttpTransport for FakeHttp {
         cancel: &CancelToken,
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<HttpResponse> {
+        {
+            let mut state = self.state.lock().expect("http state");
+            if let Some(message) = state.stream_interrupts.pop_front() {
+                state.requests.push(RecordedRequest {
+                    method: method.to_string(),
+                    path: path.to_string(),
+                    body: body.cloned(),
+                });
+                drop(state);
+                on_delta("{\"type\":\"response\",\"text\":\"The first words.\"}");
+                return Err(CoreError::ModelUnavailable(message));
+            }
+        }
         let response = self.request(method, path, body, cancel)?;
         if let Some(content) = std::str::from_utf8(&response.body)
             .ok()
@@ -739,6 +754,123 @@ fn a_starting_engine_that_never_answers_gets_plain_words() {
     assert!(!error.to_string().contains("shutting down"), "{error}");
     assert!(!fixture.provider.is_loaded());
     assert_eq!(fixture.process.lock().expect("process state").kills, 1);
+}
+
+#[test]
+fn an_attached_engine_that_is_getting_ready_waits_only_a_few_seconds() {
+    let mut fixture = make_ready_fixture(Vec::new());
+    fixture.provider.attached = true;
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    fixture.provider.config.load_timeout = Duration::from_millis(30);
+    fixture.provider.config.retry_interval = Duration::from_millis(1);
+    let started = Instant::now();
+    let error = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect_err("a starting engine must not answer forever");
+    assert_eq!(error.to_string(), ENGINE_STARTING_MESSAGE);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "waited {:?} for the attached engine",
+        started.elapsed()
+    );
+    assert!(
+        !error.to_string().contains('{') && !error.to_string().contains("503"),
+        "{error}"
+    );
+    assert_eq!(
+        fixture.process.lock().expect("process state").kills,
+        0,
+        "the settings screen owns the attached engine, so the host must not kill it"
+    );
+}
+
+#[test]
+fn killing_the_engine_during_the_retry_window_gives_plain_words_quickly() {
+    let mut fixture = make_ready_fixture(Vec::new());
+    fixture.provider.attached = true;
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    fixture.provider.config.load_timeout = Duration::from_millis(30);
+    fixture.provider.config.retry_interval = Duration::from_millis(1);
+    let mut responses = vec![shutting_down()];
+    responses.extend(
+        (0..200).map(|_| Err(CoreError::ModelUnavailable("connection refused".into()))),
+    );
+    fixture.http.lock().expect("http state").responses = responses.into();
+    let started = Instant::now();
+    let error = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect_err("a dead engine must not hang");
+    assert_eq!(error.to_string(), ENGINE_STARTING_MESSAGE);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(!error.to_string().contains("connection refused"), "{error}");
+    let http = fixture.http.lock().expect("http state");
+    assert!(
+        http.requests
+            .iter()
+            .filter(|request| request.path == "/v1/chat/completions")
+            .count()
+            >= 2,
+        "the retry loop must try again after the engine vanishes"
+    );
+}
+
+#[test]
+fn stopping_the_engine_after_the_first_words_is_reported_without_raw_json() {
+    let mut fixture = make_ready_fixture(Vec::new());
+    fixture.provider.attached = true;
+    fixture.provider.config.measure_first_token = true;
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    fixture
+        .http
+        .lock()
+        .expect("http state")
+        .stream_interrupts
+        .push_back("llama-server closed an incomplete HTTP response".to_string());
+    let mut early = Vec::new();
+    let started = Instant::now();
+    let error = fixture
+        .provider
+        .complete_streaming(&request(), &CancelToken::new(), &mut |words| {
+            early.push(words.to_string())
+        })
+        .expect_err("the engine stopped before the answer finished");
+    assert_eq!(early, vec!["The first words.".to_string()]);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(
+        !error.to_string().contains('{') && !error.to_string().contains("503"),
+        "{error}"
+    );
+    assert!(
+        matches!(error, CoreError::ModelUnavailable(_) | CoreError::Timeout(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_http_error_body_is_never_copied_into_the_error() {
+    let error = expect_status(
+        HttpResponse {
+            status: 500,
+            body: br#"{"error":{"message":"secret server detail","type":"server_error"}}"#
+                .to_vec(),
+        },
+        200,
+    )
+    .expect_err("HTTP 500 must fail");
+    assert_eq!(error.to_string(), "llama-server returned HTTP 500");
+    assert!(!error.to_string().contains('{'), "{error}");
+    assert!(!error.to_string().contains("secret"), "{error}");
 }
 
 #[test]
