@@ -33,6 +33,12 @@ pub fn request_undo(endpoint: &Path, task_id: u64) -> Result<Value, String> {
     control_call(endpoint, json!({ "op": "undo_job", "id": task_id }))
 }
 
+/// Asks Echo to stop its running screen task before Jarvis exits, so no
+/// click continues after the settings process is gone.
+pub fn request_stop(endpoint: &Path) -> Result<Value, String> {
+    control_call(endpoint, json!({ "op": "stop" }))
+}
+
 fn control_call(endpoint_file: &Path, request: Value) -> Result<Value, String> {
     let file = std::fs::File::open(endpoint_file)
         .map_err(|_| "Desktop Agent is not running.".to_string())?;
@@ -123,6 +129,32 @@ mod tests {
         assert_eq!(request["token"], "secret-token");
         assert_eq!(value["undo"], "sent");
         assert_eq!(value["message"], "This clears the typed text.");
+    }
+
+    #[test]
+    fn stop_request_reaches_the_desktop_agent_with_its_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = dir.path().join("control-8765.json");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(&endpoint, serde_json::json!({"port": port, "token": "stop-token"}).to_string()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            tx.send(request).unwrap();
+            stream.write_all(b"{\"value\":{\"stopped\":true}}\n").unwrap();
+        });
+        let value = request_stop(&endpoint).unwrap();
+        worker.join().unwrap();
+        let request = rx.recv().unwrap();
+        assert_eq!(request["op"], "stop");
+        assert_eq!(request["token"], "stop-token");
+        assert_eq!(value["stopped"], true);
+        // A missing agent is a plain error, never a panic on the quit path.
+        assert!(request_stop(&endpoint.with_extension("missing")).is_err());
     }
 
     #[test]

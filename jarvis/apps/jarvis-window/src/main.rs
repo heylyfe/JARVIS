@@ -249,7 +249,7 @@ fn run(args: Args) -> Result<(), String> {
                     // window back. Quit from the tray exits and stops engines.
                     window.set_visible(false);
                 } else {
-                    let _ = state.stop_running_engines();
+                    state.stop_for_quit();
                     #[cfg(windows)]
                     {
                         tray = None;
@@ -307,9 +307,9 @@ fn run(args: Args) -> Result<(), String> {
                     }
                 }
                 Some(TrayAction::Quit) => {
-                    // Stop every running managed engine before exiting, so no
-                    // engine process is left behind.
-                    let _ = state.stop_running_engines();
+                    // Stop Echo's screen task and every running managed engine
+                    // before exiting, so nothing keeps going after Jarvis.
+                    state.stop_for_quit();
                     #[cfg(windows)]
                     {
                         quitting = true;

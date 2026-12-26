@@ -286,8 +286,17 @@ impl AppState {
     pub fn watchdog_tick(&self) -> Vec<String> {
         self.notify_finished_downloads();
         let enabled = self.settings.lock().unwrap().watchdog.enabled;
+        let downloads_active = self.downloads.has_active();
         let mut events = Vec::new();
         for (id, engine) in self.engines.all() {
+            if downloads_active {
+                // Do not restart an engine while a download is running: the
+                // download may be replacing the engine or model files. Still
+                // refresh the status so the exit is recorded, then restart on
+                // the first tick after downloads finish.
+                let _ = engine.status();
+                continue;
+            }
             let Some(event) = engine.watchdog_tick(enabled) else {
                 continue;
             };
@@ -328,11 +337,40 @@ impl AppState {
     }
 
     fn settings_snapshot(&self) -> JarvisSettings {
-        self.settings.lock().unwrap().clone()
+        let mut guard = self.settings.lock().unwrap();
+        // Another settings screen, or a save from outside, may have changed
+        // the file since this screen last read it. Show the newest values so
+        // two open screens do not keep overwriting each other with old ones.
+        if let Ok((fresh, _)) = JarvisSettings::load(&self.paths) {
+            *guard = fresh.clone();
+            return fresh;
+        }
+        guard.clone()
     }
 
     fn models_dir(&self) -> PathBuf {
-        self.settings.lock().unwrap().models_dir.clone()
+        self.settings_snapshot().models_dir
+    }
+
+    /// Stops Echo's running screen task, then every managed engine. Tray Quit
+    /// and closing the window use this so no click continues after Jarvis
+    /// exits and no engine process is left behind.
+    pub fn stop_for_quit(&self) {
+        let endpoint = self
+            .echo_endpoint
+            .lock()
+            .map(|path| path.clone())
+            .unwrap_or_else(|_| crate::echo_control::default_endpoint());
+        if let Err(error) = crate::echo_control::request_stop(&endpoint) {
+            // No agent running is the normal case when nothing was asked of
+            // Echo; only report a real failure.
+            if !error.contains("not running") && !error.contains("No Echo") {
+                eprintln!("jarvis-settings: could not stop Echo task on quit: {error}");
+            }
+        }
+        if let Err(error) = self.stop_running_engines() {
+            eprintln!("jarvis-settings: could not stop engines on quit: {error}");
+        }
     }
 }
 
@@ -4225,6 +4263,170 @@ os._exit(0)
         );
         assert_eq!(status, 400, "{error}");
         assert!(error["error"].as_str().unwrap().contains("already undone"), "{error}");
+    }
+
+    #[test]
+    fn two_settings_screens_see_each_others_saves() {
+        let server = start_test_server(None);
+        let paths = server.state.paths.clone();
+        let second_state = AppState::with_services(
+            paths.clone(),
+            Arc::new(FakeSource {
+                llama: fake_releases(),
+            }),
+            Arc::new(FailingClient),
+            Arc::new(FakeAutostart::default()),
+            Arc::new(FakeUpdates::newer()),
+        )
+        .unwrap();
+        let (second_base, _) = spawn_server(Arc::clone(&second_state), "127.0.0.1:0").unwrap();
+
+        // Screen one saves the pet; screen two has not saved or reloaded yet.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/pet/settings",
+            Some(json!({"enabled": true, "pet": "owl", "size": 3})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let (_, state) = call(&second_base, "GET", "/api/state", None);
+        assert_eq!(state["pet"]["pet"], "owl", "{state}");
+        assert_eq!(state["pet"]["size"], 3, "{state}");
+
+        // Screen two saves quiet hours; screen one sees them and keeps the pet.
+        let (status, value) = call(
+            &second_base,
+            "POST",
+            "/api/quiet-hours",
+            Some(json!({"enabled": true, "start": "22:00", "end": "07:00"})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let (_, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(state["settings"]["quiet_hours"]["enabled"], true, "{state}");
+        assert_eq!(state["pet"]["pet"], "owl", "{state}");
+
+        // A later save from either screen must keep the other screen's values.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engine/watchdog",
+            Some(json!({"enabled": false})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let (status, value) = call(
+            &second_base,
+            "POST",
+            "/api/pet/settings",
+            Some(json!({"enabled": true, "pet": "panda", "size": 2})),
+        );
+        assert_eq!(status, 200, "{value}");
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(&paths.config_file).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["pet"]["pet"], "panda");
+        assert_eq!(saved["quiet_hours"]["enabled"], true);
+        assert_eq!(saved["watchdog"]["enabled"], false);
+    }
+
+    #[test]
+    fn quit_stops_echo_task_before_exit_and_a_missing_agent_is_ignored() {
+        let server = start_test_server(None);
+        let endpoint = server._dir.path().join("control-8765.json");
+        *server.state.echo_endpoint.lock().unwrap() = endpoint.clone();
+        // No agent running is normal and must not panic or block quit.
+        server.state.stop_for_quit();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            &endpoint,
+            serde_json::json!({"port": port, "token": "quit-token"}).to_string(),
+        )
+        .unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["op"], "stop");
+            assert_eq!(request["token"], "quit-token");
+            std::io::Write::write_all(&mut stream, b"{\"value\":{\"stopped\":true}}\n").unwrap();
+        });
+        server.state.stop_for_quit();
+        worker.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_that_dies_during_a_download_restarts_only_after_the_download_ends() {
+        let server = start_test_server_with(Arc::new(SlowClient), None);
+        let runs = server._dir.path().join("download-watchdog-runs.txt");
+        let script = format!(
+            "#!/bin/sh\necho run >> '{}'\nsleep 1\nexit 3\n",
+            runs.display()
+        );
+        install_fake_llama(&server, &script);
+        let (status, value) = call(&server.base, "POST", "/api/engine/start", None);
+        assert_eq!(status, 200, "{value}");
+        wait_engine_running(&server.base);
+        let first_pid = server.state.engines.llama().status().pid;
+
+        let (_, release) = call(&server.base, "GET", "/api/engines/llama.cpp/release", None);
+        let asset = release["release"]["variants"][0]["asset_name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/engines/llama.cpp/download",
+            Some(json!({"asset_name": asset})),
+        );
+        assert_eq!(status, 200, "{value}");
+
+        // The fake engine exits while the slow download is still active.
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while server.state.engines.llama().status().pid.is_some() {
+            assert!(std::time::Instant::now() < deadline, "fake engine never exited");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(server.state.downloads.has_active(), "download was not active at engine exit");
+        assert!(server.state.watchdog_tick().is_empty(), "watchdog restarted an engine during a download");
+        assert_eq!(server.state.engines.llama().status().pid, None);
+        assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1);
+
+        // Once the download ends, the recorded exit gets its one restart.
+        let job = wait_job_done(&server.base, "llama.cpp");
+        assert_eq!(job.phase, "error");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut events = Vec::new();
+        while std::time::Instant::now() < deadline {
+            events = server.state.watchdog_tick();
+            if !events.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            events.iter().any(|line| line.contains("restarted once")),
+            "watchdog never restarted the engine after the download: {events:?}"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::fs::read_to_string(&runs).map(|text| text.lines().count()).unwrap_or(0) < 2 {
+            assert!(std::time::Instant::now() < deadline, "engine was not launched again");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = server.state.engines.llama().status();
+            if status.pid.is_some() && status.pid != first_pid {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "engine never came back: {status:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = server.state.engines.llama().stop();
     }
 
     #[cfg(unix)]
