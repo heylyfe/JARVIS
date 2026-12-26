@@ -722,6 +722,10 @@ struct Task {
     /// What runs now, and what ran, to undo it.
     running: Option<Command>,
     done: Vec<Command>,
+    /// A command cut off by a stop or a takeover still waits for its result:
+    /// a click may already have landed. A late success is kept for undo; it
+    /// never runs more lines.
+    cut_off: Option<(String, Command)>,
     title: String,
     turn: usize,
     queue: VecDeque<PlannedLine>,
@@ -848,6 +852,25 @@ impl ProgressMark {
 }
 
 impl Task {
+    /// The task stops right away while one command is in flight. Typing may
+    /// stand half done and is kept for undo at once. Any other command waits
+    /// for its result: a click can land after the stop. `cut_off` remembers it
+    /// so a late success is recorded for undo, and the queue is cleared so
+    /// nothing else runs.
+    fn cut_off_in_flight(&mut self, note: &str) {
+        let awaiting = self.awaiting.take();
+        if let Some(cut) = self.running.take() {
+            if cut.verb.ends_with("type") {
+                self.done.push(cut);
+            } else if let Some(id) = &awaiting {
+                self.cut_off = Some((id.clone(), cut));
+            }
+        }
+        if awaiting.is_some() {
+            self.history.push(note.to_string());
+        }
+    }
+
     /// A step is on the screen and the person has not done it yet.
     fn points(&self) -> bool {
         self.guide
@@ -1394,6 +1417,7 @@ impl<T: Transport> Session<T> {
             agent: extra.agent.clone(),
             running: None,
             done: Vec::new(),
+            cut_off: None,
             title,
             turn: 1,
             queue: VecDeque::new(),
@@ -1796,14 +1820,9 @@ impl<T: Transport> Session<T> {
                     // Stop the queue and the plan right where it is. A half
                     // typed text may stand in the app already, so it can be
                     // undone; everything after it does not run.
-                    if let Some(cut) = task.running.take().filter(|c| c.verb.ends_with("type")) {
-                        task.done.push(cut);
-                    }
-                    if task.awaiting.take().is_some() {
-                        task.history.push(
-                            "The last command was cut off because Echo was stopped.".into(),
-                        );
-                    }
+                    task.cut_off_in_flight(
+                        "The last command was cut off because Echo was stopped.",
+                    );
                     if !task.queue.is_empty() || task.confirm.is_some() {
                         task.history.push("The lines after it did not run.".into());
                     }
@@ -1989,14 +2008,9 @@ impl<T: Transport> Session<T> {
             return self.finish_task("stopped", Some(why.into()));
         }
         // Half a text may stand there already.
-        if let Some(cut) = task.running.take().filter(|c| c.verb.ends_with("type")) {
-            task.done.push(cut);
-        }
-        if task.awaiting.take().is_some() {
-            task.history.push(
-                "The last command was cut off, because the person used the PC or talked.".into(),
-            );
-        }
+        task.cut_off_in_flight(
+            "The last command was cut off, because the person used the PC or talked.",
+        );
         if !task.queue.is_empty() || task.confirm.is_some() {
             task.history.push("The lines after it did not run.".into());
         }
@@ -2867,6 +2881,24 @@ impl<T: Transport> Session<T> {
     fn handle_results(&mut self, results: Vec<brain::CommandResult>) -> Result<(), String> {
         let mut matched = false;
         for result in results {
+            // A command that was in flight when the task was stopped may still
+            // finish. It must run nothing more, but a success is kept for undo
+            // so "undo that" does not claim nothing happened.
+            let late = self.task.as_mut().and_then(|task| {
+                let is_late = task
+                    .cut_off
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &result.cmd_id);
+                is_late.then(|| task.cut_off.take()).flatten()
+            });
+            if let Some((_, command)) = late {
+                if result.ok {
+                    if let Some(task) = self.task.as_mut() {
+                        task.done.push(command);
+                    }
+                }
+                continue;
+            }
             let current = self.task.as_ref().and_then(|task| task.awaiting.as_deref());
             if current != Some(result.cmd_id.as_str()) {
                 continue;
@@ -4126,6 +4158,72 @@ mod tests {
             panic!("another event");
         };
         assert_eq!(state.ax_focus.unwrap().role, "textfield");
+    }
+
+    /// Mid-click panic stop: the click was already sent when stop arrived. Its
+    /// late result must run nothing more, yet stay recorded for undo.
+    #[test]
+    fn panic_stop_mid_click_keeps_the_click_for_undo_and_runs_nothing_more() {
+        let (_client, brain) = mem_pair();
+        let mut session = Session::new(
+            brain,
+            Box::new(crate::LinesPlanner),
+            EchoSettings::default(),
+            None,
+        );
+        session.mode = ClientMode::Background;
+        session
+            .begin_task_with(
+                "click the button",
+                Extra {
+                    fixed: Some("click 5 5\ndone \"after\"".into()),
+                    ..Extra::default()
+                },
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while session.task.as_ref().is_some_and(|task| task.awaiting.is_none()) {
+            assert!(Instant::now() < deadline, "the click was never sent");
+            session.poll_planner().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let click_id = session.task.as_ref().unwrap().awaiting.clone().unwrap();
+        let click = session.task.as_ref().unwrap().running.clone().unwrap();
+        assert_eq!(click.verb, "click");
+
+        session.freeze().unwrap();
+        {
+            let task = session.task.as_ref().unwrap();
+            assert!(task.awaiting.is_none());
+            assert!(task.queue.is_empty(), "the rest of the plan is dropped");
+            assert!(task.paused.is_some());
+            assert_eq!(
+                task.cut_off.as_ref().map(|(id, _)| id.as_str()),
+                Some(click_id.as_str())
+            );
+        }
+        // The click was already on its way: its result arrives after the stop.
+        session
+            .handle_results(vec![brain::CommandResult {
+                cmd_id: click_id,
+                ok: true,
+                at: 0.0,
+                error: None,
+                observed: None,
+            }])
+            .unwrap();
+        let task = session.task.as_ref().unwrap();
+        assert!(
+            task.done.iter().any(|command| command.verb == "click"),
+            "the click that landed is kept for undo"
+        );
+        assert_eq!(task.done.len(), 1);
+        assert!(task.cut_off.is_none());
+        assert!(task.awaiting.is_none());
+        assert!(task
+            .history
+            .iter()
+            .any(|line| line.contains("cut off")));
     }
 
     #[test]
