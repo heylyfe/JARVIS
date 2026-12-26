@@ -58,7 +58,7 @@ It removes all programs (including `jarvis-host.bin` and the `jarvis-host` launc
 
 `install.sh` and `uninstall.sh` were checked from a staged release folder whose path and home contain spaces and non-ASCII letters, with a running host, a held lock, a model download in progress, a read-only program folder, an incomplete or damaged voice folder, a repeat install that repairs a damaged model, and a repeat uninstall.
 
-## What works on Linux (v0.3.5)
+## What works on Linux (v0.3.6)
 
 - The settings screen with the live Monitor: RAM from `/proc/meminfo`; VRAM from AMD/Intel sysfs or NVIDIA `nvidia-smi`; power from `nvidia-smi` or hwmon; context tokens from llama.cpp, and model/endpoint info from Strata and Magnitude.
 - Engine downloads, Start/Stop and logs for llama.cpp, Strata and Magnitude (headless on loopback). Unsloth Studio is store-only.

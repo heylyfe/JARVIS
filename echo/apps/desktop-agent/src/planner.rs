@@ -87,6 +87,9 @@ pub struct PlannerConfig {
     /// Let a cloud model picked as an engine see the names, text and picture
     /// of the screen.
     pub cloud_sees_screen: bool,
+    /// Jarvis's local llama.cpp key file, filled in from Jarvis settings.
+    #[serde(skip)]
+    pub api_key_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -114,6 +117,7 @@ impl Default for PlannerConfig {
             primary_send_screenshots: None,
             mistral_send_screen_text: false,
             cloud_sees_screen: false,
+            api_key_file: None,
         }
     }
 }
@@ -184,6 +188,7 @@ impl PlannerConfig {
         }
         self.words.extend(picked.words);
         self.cloud_sees_screen |= picked.cloud_sees_screen;
+        self.api_key_file = picked.api_key_file;
         self.validate()?;
         Ok(self)
     }
@@ -265,7 +270,13 @@ impl PlannerConfig {
             .with_screenshots(self.primary_send_screenshots());
         planner.engine = engine;
         planner.endpoint = engine.endpoint(planner.endpoint);
-        planner.api_key = engine.api_key()?;
+        planner.api_key = match engine.api_key()? {
+            Some(key) => Some(key),
+            None if engine == Engine::LlamaCpp => {
+                read_local_key(self.api_key_file.as_deref())?
+            }
+            None => None,
+        };
         planner.words = self.words.join(", ");
         // It works by name only; a model that sees the screen gets the full set
         // of commands. Gemma 4 12B kept pressing one key with the full set.
@@ -965,6 +976,30 @@ impl Server<'_> {
     }
 }
 
+/// Reads the local llama.cpp key Jarvis created beside its settings file.
+/// The key file holds one line, written with a trailing newline.
+fn read_local_key(path: Option<&Path>) -> Result<Option<String>, String> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    let key = text.trim();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    if key.lines().count() != 1 || key.chars().any(char::is_control) {
+        return Err(format!(
+            "{} must hold one API key on one line",
+            path.display()
+        ));
+    }
+    Ok(Some(key.to_string()))
+}
+
 pub(crate) fn stream_request(endpoint: &str, timeout: Duration) -> ureq::Request {
     ureq::AgentBuilder::new()
         .redirects(0)
@@ -1204,6 +1239,74 @@ mod tests {
             planner.plan_with_context("open mail", &context).unwrap();
         }
         server.join().unwrap()
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "desktop-agent-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn jarvis_settings_find_the_local_engine_key_file() {
+        let dir = test_dir("settings-key");
+        let dir = dir.as_path();
+        let config_dir = dir.join("Jarvis");
+        let models_dir = dir.join("models");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&models_dir).unwrap();
+        let model = models_dir.join("Qwen3-0.6B-Q4_K_M.gguf");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.resize(1112, 0);
+        std::fs::write(&model, bytes).unwrap();
+        let key_file = config_dir.join("llama-api-key.txt");
+        std::fs::write(&key_file, "local-test-key-0123456789abcdef\n").unwrap();
+        let settings_path = config_dir.join("settings.json");
+        std::fs::write(
+            &settings_path,
+            json!({
+                "version": 1,
+                "main_brain": "qwen3-0.6b",
+                "models_dir": models_dir,
+                "echo": {"enabled": true}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = PlannerConfig::default()
+            .with_settings(Some(&settings_path))
+            .unwrap();
+        assert_eq!(config.planner, PlannerKind::Local);
+        assert_eq!(config.api_key_file.as_deref(), Some(key_file.as_path()));
+        assert_eq!(
+            read_local_key(config.api_key_file.as_deref()).unwrap(),
+            Some("local-test-key-0123456789abcdef".to_string())
+        );
+    }
+
+    #[test]
+    fn local_key_file_missing_is_none_and_bad_files_are_clear() {
+        let dir = test_dir("missing-key");
+        let dir = dir.as_path();
+        let missing = dir.join("missing.txt");
+        assert_eq!(read_local_key(Some(&missing)).unwrap(), None);
+        let key = dir.join("llama-api-key.txt");
+        std::fs::write(&key, "  first-line-key \n").unwrap();
+        assert_eq!(
+            read_local_key(Some(&key)).unwrap(),
+            Some("first-line-key".to_string())
+        );
+        std::fs::write(&key, "first\nsecond\n").unwrap();
+        let error = read_local_key(Some(&key)).unwrap_err();
+        assert!(error.contains("one API key on one line"), "{error}");
     }
 
     #[test]

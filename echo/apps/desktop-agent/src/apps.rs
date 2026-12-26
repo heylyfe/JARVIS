@@ -6,7 +6,10 @@
 //! 7b57c7d core adds `match_start_app` and shortcut-name matching, which
 //! `freefall_client_core::open` now provides underneath this list.
 
-use freefall_client_core::open::{bare_web_address, known_folder, known_website, match_app};
+use freefall_client_core::open::{
+    bare_web_address, file_in_app, folder_in_app, folder_path, is_document, known_folder,
+    known_subfolder, known_website, match_app,
+};
 
 /// Lists every app in the Start menu, Store apps included. Empty off Windows.
 #[cfg(not(windows))]
@@ -63,13 +66,20 @@ pub fn installed() -> Vec<String> {
 }
 
 /// What `open <name>` should open: an installed app under its real name, else
-/// a well-known folder or website. None leaves the request to the model.
+/// a known folder, website, or a folder/document path Echo's Windows client
+/// can open. None leaves the request to the model.
 pub fn target(name: &str, apps: &[String]) -> Option<String> {
     match_app(name, apps)
         .map(|index| apps[index].clone())
         .or_else(|| closest(name, apps.iter().map(String::as_str)).map(str::to_string))
         .or_else(|| {
-            (known_folder(name).is_some_and(|folder| !folder.is_empty())
+            (known_folder(name).is_some()
+                || known_subfolder(name).is_some()
+                || folder_path(name, "").is_some()
+                || file_in_app(name).is_some()
+                || folder_in_app(name).is_some()
+                || (is_document(name)
+                    && (known_subfolder(name).is_some() || folder_path(name, "").is_some()))
                 || known_website(name).is_some()
                 || bare_web_address(name).is_some())
             .then(|| name.to_string())
@@ -156,6 +166,13 @@ mod tests {
             ("note pad", Some("Notepad++")),
             ("obsidien", Some("Obsidian")),
             ("downloads", Some("downloads")),
+            ("home", Some("home")),
+            ("Documents\\Echo Tests", Some("Documents\\Echo Tests")),
+            ("C:\\Users\\Nate\\Projects", Some("C:\\Users\\Nate\\Projects")),
+            ("~/Projects", Some("~/Projects")),
+            ("Documents\\notes.txt", Some("Documents\\notes.txt")),
+            ("Documents\\photo.png in Photoshop", Some("Documents\\photo.png in Photoshop")),
+            ("Documents\\project in Visual Studio Code", Some("Documents\\project in Visual Studio Code")),
             ("youtube", Some("youtube")),
             ("the first email", None),
             ("ten", None),

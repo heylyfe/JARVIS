@@ -7,7 +7,7 @@ host (`jarvis-host`) runs the wake pill, timers and reminders, quick spoken
 answers (GPU use, game mode, weather on Windows) and Echo control. Nothing is
 sent to a cloud service.
 
-Current release: **Jarvis v0.3.5**. Both release zips carry the voice workers
+Current release: **Jarvis v0.3.6**. Both release zips carry the voice workers
 (TinyASR and eSpeak NG) and the English TinyASR and Silero VAD models in
 `voice/`, with pinned sizes and SHA-256 checks.
 
@@ -21,7 +21,7 @@ Linux `desktop-agent serve` starts from the same settings folder but those
 actions are gated.
 
 Settings → About shows the app **Version**, the **Release** it came from (for
-example `v0.3.5`, or `local build (not from a release)`), the source commit,
+example `v0.3.6`, or `local build (not from a release)`), the source commit,
 and the exact settings file and models folder in use.
 
 ## Install
@@ -110,7 +110,9 @@ word mode, pass one or more reference WAV clips of the wake word (0.2 to 3 s):
 "$HOME/.local/bin/jarvis-host" run --enabled --wake-ref /path/to/jarvis.wav
 ```
 
-The launcher prints the package install hint if `libasound` is missing, and
+A wake-word clip fires when its template score is at least 0.95. The host
+compares the microphone against the reference clip; other speech must score
+below 0.95. The launcher prints the package install hint if `libasound` is missing, and
 the host stops with a plain message and fix hint if no microphone or speaker
 is found (check `arecord -l` / `aplay -l` and `alsamixer`). The wake pill
 overlay and global hotkeys are Windows-only on Linux; pill states and the
@@ -174,9 +176,10 @@ with the voice host, or type them in the host console):
   showing an HTTP 503 error.
 - **Any question** goes to the local model, for example "what is 2 plus 2".
 - **Echo:** turn Echo on in Settings → Echo, pick a main brain and download
-  its model, then start `desktop-agent serve`. Long Echo jobs leave a card in
-  **Settings → Echo → Recent long Echo jobs**; "Undo last action" takes back
-  only the last action.
+  its model, then start `desktop-agent serve`. Echo opens installed apps
+  (from the Windows Start menu), known folders, websites, folder paths and
+  document paths. Long Echo jobs leave a card in **Settings → Echo → Recent
+  long Echo jobs**; "Undo last action" takes back only the last action.
 
 ## Keys
 
@@ -188,9 +191,10 @@ with the voice host, or type them in the host console):
   at once. It does not close apps or undo clicks already done; pressing it
   twice is safe. With no Echo session it says there is nothing to freeze.
 - **API key:** no cloud key is needed. Jarvis creates a local random key for
-  its own llama.cpp server in `llama-api-key.txt` beside `settings.json`. Echo
-  can read it from `ECHO_ENGINE_KEY`; put real keys in environment variables,
-  never in Git.
+  its own llama.cpp server in `llama-api-key.txt` beside `settings.json`, and
+  the desktop agent reads it automatically when it uses Jarvis settings.
+  `LLAMA_API_KEY` overrides that file. Put real cloud keys in environment
+  variables, never in Git.
 
 ## Troubleshooting
 

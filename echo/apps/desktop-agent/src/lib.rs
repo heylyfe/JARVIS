@@ -219,7 +219,7 @@ impl Planner for LinesPlanner {
     fn plan(&mut self, task: &str) -> Result<String, String> {
         let any = task.lines().any(|l| {
             matches!(
-                parse_line(l, None, None, 0, None, true),
+                parse_line(l, None, None, 0, None, true).map(repair_parsed),
                 Some(Parsed::Command(_))
             )
         });
@@ -256,13 +256,59 @@ pub fn check_lines_with_context(lines: &str, context: Option<&PlanContext>) -> V
     let elements = context_elements(context);
     let mut parser = LineParser::new(width, height, "pixels", elements, true)
         .expect("pixels is a valid coordinate space");
-    let mut parsed = parser.feed(lines);
-    parsed.extend(parser.flush());
+    let mut parsed: Vec<Parsed> = parser
+        .feed(lines)
+        .into_iter()
+        .map(repair_parsed)
+        .collect();
+    parsed.extend(parser.flush().into_iter().map(repair_parsed));
     let rules = Rules::new(Platform::Windows);
     parsed
         .into_iter()
         .filter_map(|parsed| check_parsed(parsed, &rules))
         .collect()
+}
+
+/// Echo's pinned line parser refuses any `open` argument that starts with
+/// `scheme:`. A Windows drive path such as `C:\Users\...` is a path, not a
+/// URL scheme (Echo's own `open` backend treats it that way), so recover it
+/// as an `open` command with the same unescaped text.
+pub(crate) fn repair_parsed(parsed: Parsed) -> Parsed {
+    if let Parsed::Rejected(rejected) = &parsed {
+        if rejected.reason.starts_with("open_scheme_refused") {
+            if let Some(text) = drive_open_text(&rejected.raw) {
+                let args = match json!({ "text": text }) {
+                    Value::Object(args) => args,
+                    _ => unreachable!("object literal"),
+                };
+                return Parsed::Command(freefall_lines::Command::new(
+                    "open",
+                    args,
+                    &rejected.raw,
+                    rejected.index,
+                ));
+            }
+        }
+    }
+    parsed
+}
+
+fn drive_open_text(raw: &str) -> Option<String> {
+    let (verb, rest) = raw.trim().split_once(char::is_whitespace)?;
+    if !verb.eq_ignore_ascii_case("open") {
+        return None;
+    }
+    let rest = rest.trim_start();
+    if !rest.starts_with(['"', '\'']) {
+        return None;
+    }
+    let text = freefall_lines::commands::unquote(rest);
+    let b = text.as_bytes();
+    (b.len() >= 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/'))
+    .then_some(text)
 }
 
 pub(crate) fn context_elements(context: Option<&PlanContext>) -> Option<Elements> {
@@ -655,4 +701,28 @@ fn note(c: &Checked, mode: Mode) -> String {
         _ => format!("not a command: {} ({})", c.line, c.reason),
     };
     what
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_open_paths_are_commands_and_not_url_schemes() {
+        let checked = check_lines("open \"C:\\\\Users\\\\Nate\\\\Documents\\\\notes.txt\"");
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].verdict, "allow");
+        assert_eq!(
+            checked[0].line,
+            "open \"C:\\\\Users\\\\Nate\\\\Documents\\\\notes.txt\""
+        );
+        assert!(matches!(
+            check_lines("open \"~/Documents/notes.txt\"").first().map(|c| c.verdict),
+            Some("allow")
+        ));
+        let refused = check_lines("open \"ftp://example.com/file\"");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].verdict, "rejected");
+        assert!(refused[0].reason.starts_with("open_scheme_refused"));
+    }
 }

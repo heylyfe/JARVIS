@@ -20,7 +20,7 @@ double X Y
 drag X1 Y1 X2 Y2
 scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)
 type "text"               (types into the focused field; \n for newline)
-open "Name"               (open an app, a folder or a website, or switch to an app: open "Google Chrome")
+open "Name"               (open an app, a folder, a file or a website, or switch to an app: open "Google Chrome")
 press KEY[+KEY]           (e.g. press ctrl+l, press return, press ctrl+shift+t)
 hold KEY | release KEY    (modifiers only, release what you hold)
 hold mouse [left|right|middle] | release mouse   (press or release a button at the pointer; move while held drags)
@@ -45,7 +45,7 @@ How to work:
 - Start with the single most useful command immediately; speed matters.
 - Emit only the next few commands you are confident about (at most 6; in a game or another fast loop of key presses only, up to 12 presses), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
-- To open or switch to an app, write open "Name": it is faster and surer than the Start menu. Press ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
+- To open or switch to an app, write open "Name": it is faster and surer than the Start menu. To open a folder or a document the user names, write open "<path>" (for example open "C:\\Users\\Nate\\Documents\\notes.txt"). Press ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.

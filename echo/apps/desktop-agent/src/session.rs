@@ -1409,7 +1409,7 @@ impl<T: Transport> Session<T> {
         let directive = self.planner.as_mut()?.local_directive(step, &context);
         let line = directive.ok()??.lines.lines().next()?.to_string();
         let checked = crate::check_lines_with_context(&line, Some(&context));
-        let Some(Parsed::Command(command)) = parse_line(&line, None, None, 0, None, true) else {
+        let Some(Parsed::Command(command)) = parse_line(&line, None, None, 0, None, true).map(crate::repair_parsed) else {
             return None;
         };
         (command.verb == "open"
@@ -1477,7 +1477,7 @@ impl<T: Transport> Session<T> {
 
     /// Puts a line of our own in the queue.
     fn enqueue_line(&mut self, line: &str) {
-        let parsed = parse_line(line, None, None, 0, None, true);
+        let parsed = parse_line(line, None, None, 0, None, true).map(crate::repair_parsed);
         let rules = Rules::new(freefall_gate::Platform::Windows);
         self.enqueue(
             parsed.into_iter().collect(),
@@ -2085,7 +2085,12 @@ impl<T: Transport> Session<T> {
             if stream.task_id != task_id {
                 return Ok(());
             }
-            let parsed = stream.parser.feed(&chunk.text);
+            let parsed: Vec<Parsed> = stream
+                .parser
+                .feed(&chunk.text)
+                .into_iter()
+                .map(crate::repair_parsed)
+                .collect();
             if !parsed.is_empty() {
                 stream.saw_line = true;
             }
@@ -2175,7 +2180,11 @@ impl<T: Transport> Session<T> {
         match result {
             Ok(chunks) => {
                 for chunk in &chunks {
-                    let parsed = parser.feed(&chunk.text);
+                    let parsed: Vec<Parsed> = parser
+                        .feed(&chunk.text)
+                        .into_iter()
+                        .map(crate::repair_parsed)
+                        .collect();
                     saw_line |= !parsed.is_empty();
                     self.enqueue(parsed, &rules, chunk);
                 }

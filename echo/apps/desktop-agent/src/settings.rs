@@ -59,6 +59,8 @@ pub(crate) struct ModelSettings {
     pub big_model: String,
     pub words: Vec<String>,
     pub cloud_sees_screen: bool,
+    /// Jarvis's local llama.cpp key file, read when LLAMA_API_KEY is unset.
+    pub api_key_file: Option<PathBuf>,
 }
 
 impl ModelSettings {
@@ -94,6 +96,7 @@ impl ModelSettings {
             big_engine: picked(big_engine),
             words,
             cloud_sees_screen,
+            api_key_file: None,
         })
     }
 
@@ -102,6 +105,7 @@ impl ModelSettings {
     /// be picked and present before Echo may use it.
     fn load_jarvis(path: &Path) -> Result<Self, String> {
         let mut backend = load_jarvis_backend(path)?;
+        let api_key_file = Some(backend.paths().api_key_file.clone());
         let settings = backend.settings().clone();
         if !settings.echo.enabled {
             return Err(ECHO_OFF.to_string());
@@ -142,6 +146,7 @@ impl ModelSettings {
             big_model,
             words,
             cloud_sees_screen,
+            api_key_file,
         })
     }
 }

@@ -13,7 +13,7 @@ Commands:
 click @"name"      click an item on the screen, by its exact name
 type "text"        type into the field that has the focus
 press KEY          a key or shortcut: press return, press ctrl+t
-open "Name"        start an app or website that is not on the screen
+open "Name"        start an app, folder, file or website that is not on the screen
 wait 3000          wait until the screen changes
 say "text"         ask the user something
 done "text"        all steps of the task are finished

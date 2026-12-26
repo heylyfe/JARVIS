@@ -120,7 +120,10 @@ pub struct TemplateWakeWordConfig {
 impl Default for TemplateWakeWordConfig {
     fn default() -> Self {
         Self {
-            threshold: 0.85,
+            // Raised from 0.85 after an eSpeak voice soak: 0.85 accepted
+            // 11 of 24 non-wake clips (for example "harvest" scored 0.948).
+            // 0.95 kept all four wake clips and rejected all 24 distractors.
+            threshold: 0.95,
             min_scores: 2,
             refractory_ms: 1_000,
         }
