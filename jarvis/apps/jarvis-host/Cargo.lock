@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "jarvis-host"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "audio-core",
  "chrono",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "jarvis-pill"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "design-tokens",
  "lyfe-voice",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "jarvis-settings"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "design-tokens",
  "flate2",
