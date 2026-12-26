@@ -757,6 +757,9 @@ pub fn detect_quant(
 }
 
 /// Finds the model file for a brain in the current models folder and imports.
+/// A file with a valid GGUF header whose catalog size is wrong still counts as
+/// present here, so Echo settings can load and the engine start reports the
+/// plain size error instead of saying the model is missing.
 pub fn find_model_file(settings: &JarvisSettings, choice: &ModelChoice) -> Option<PathBuf> {
     let folder = scanner::scan_models_folder(
         &settings.models_dir,
@@ -764,7 +767,20 @@ pub fn find_model_file(settings: &JarvisSettings, choice: &ModelChoice) -> Optio
         &settings.models_dir,
     );
     let findings = folder.map(|report| report.findings).unwrap_or_default();
-    detect_model(settings, choice, &findings).map(|(path, _, _)| path)
+    if let Some((path, _, _)) = detect_model(settings, choice, &findings) {
+        return Some(path);
+    }
+    findings
+        .iter()
+        .find(|finding| {
+            finding.version.is_some()
+                && (choice
+                    .quants
+                    .iter()
+                    .any(|quant| quant.file.eq_ignore_ascii_case(&finding.name))
+                    || model_matches(choice, &finding.name))
+        })
+        .map(|finding| finding.path.clone())
 }
 
 /// Exact byte size for a file name listed in the catalog, if it is one.
@@ -1096,5 +1112,28 @@ mod tests {
             engine_root(Path::new("/models"), "magnitude"),
             Path::new("/models/engines/magnitude/cli")
         );
+    }
+
+    #[test]
+    fn find_model_file_sees_a_wrong_size_catalog_file_and_ignores_a_bad_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let settings = crate::settings::JarvisSettings::defaults(models.clone());
+        let choice = model(&settings.main_brain).unwrap();
+        let file = models.join("LFM3-1.7B-Q4_K_M.gguf");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.resize(1024 + 2 * 32, 0x11);
+        std::fs::write(&file, &bytes).unwrap();
+        assert!(
+            find_model_file(&settings, choice).is_some(),
+            "Echo settings need to see a present but wrong-size model file"
+        );
+        std::fs::write(&file, b"not a model").unwrap();
+        assert!(find_model_file(&settings, choice).is_none());
     }
 }

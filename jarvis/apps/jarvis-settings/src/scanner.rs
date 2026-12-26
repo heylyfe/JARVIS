@@ -237,33 +237,35 @@ fn scan(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path.display().to_string());
         let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        let inspected = inspect_gguf(path).and_then(|info| {
-            if let Some((expected_name, expected_size)) = crate::catalog::catalog_file_size(&name) {
-                if info.size_bytes != expected_size {
-                    return Err(format!(
-                        "Wrong file size for {}: expected {} bytes ({}), found {} bytes ({}). The file is incomplete or damaged.",
-                        expected_name,
-                        expected_size,
-                        human_bytes(expected_size),
-                        info.size_bytes,
-                        human_bytes(info.size_bytes)
-                    ));
-                }
-            }
-            Ok(info)
+        let inspected = inspect_gguf(path).map(|info| {
+            let size_problem = crate::catalog::catalog_file_size(&name).and_then(
+                |(expected_name, expected_size)| {
+                    (info.size_bytes != expected_size).then(|| {
+                        format!(
+                            "Wrong file size for {}: expected {} bytes ({}), found {} bytes ({}). The file is incomplete or damaged.",
+                            expected_name,
+                            expected_size,
+                            human_bytes(expected_size),
+                            info.size_bytes,
+                            human_bytes(info.size_bytes)
+                        )
+                    })
+                },
+            );
+            (info, size_problem)
         });
         match inspected {
-            Ok(info) => findings.push(ScanFinding {
+            Ok((info, problem)) => findings.push(ScanFinding {
                 path: clean_path(&clean),
                 name,
                 size_bytes,
                 size_text: human_bytes(size_bytes),
-                ok: true,
+                ok: problem.is_none(),
                 format: format!("GGUF v{}", info.version),
                 version: Some(info.version),
                 tensor_count: Some(info.tensor_count),
                 metadata_count: Some(info.metadata_count),
-                problem: None,
+                problem,
                 already_imported: imported_clean.contains(&clean),
                 in_models_folder: clean.starts_with(&models_clean),
             }),
