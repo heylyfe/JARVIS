@@ -44,7 +44,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTTRANSPARENT, HWND_TOPMOST, IDC_HAND,
     MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST,
+    WDA_EXCLUDEFROMCAPTURE, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST,
     WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -199,14 +199,17 @@ impl Overlay {
         }
     }
 
-    /// Dispatch pending window messages without blocking.
+    /// Dispatch pending window messages without blocking. `WM_HOTKEY` stays in
+    /// the queue: JARVIS's talk key is read by its own code on this thread.
     pub fn pump(&self) {
         // SAFETY: standard non-blocking message loop on this thread.
         unsafe {
             let mut msg: MSG = zeroed();
-            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+            for (first, last) in [(0, WM_HOTKEY - 1), (WM_HOTKEY + 1, u32::MAX)] {
+                while PeekMessageW(&mut msg, null_mut(), first, last, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
             }
         }
     }
@@ -835,6 +838,30 @@ impl Drop for Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+    #[test]
+    fn pump_leaves_the_talk_key_for_its_owner() {
+        let overlay = Overlay::new().expect("a hidden overlay window");
+        // SAFETY: posts to and reads from this test's own thread.
+        unsafe {
+            assert_ne!(PostMessageW(null_mut(), WM_HOTKEY, 7, 0), 0);
+            assert_ne!(PostMessageW(overlay.hwnd, WM_APP, 0, 0), 0);
+            overlay.pump();
+            let mut msg: MSG = zeroed();
+            assert_eq!(
+                PeekMessageW(&mut msg, null_mut(), WM_APP, WM_APP, PM_REMOVE),
+                0,
+                "the window's own messages are handled"
+            );
+            assert_ne!(
+                PeekMessageW(&mut msg, null_mut(), WM_HOTKEY, WM_HOTKEY, PM_REMOVE),
+                0,
+                "the talk key's message was thrown away"
+            );
+            assert_eq!(msg.wParam, 7);
+        }
+    }
 
     #[test]
     fn region_guards_release_their_gdi_objects() {
