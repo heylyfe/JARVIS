@@ -60,6 +60,246 @@ pub struct GgufInfo {
     pub size_bytes: u64,
 }
 
+/// The identity fields of a GGUF header: what the model says it is. Used only
+/// when a catalog file has the right size but may hold another model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct GgufIdentity {
+    architecture: Option<String>,
+    name: Option<String>,
+    basename: Option<String>,
+    size_label: Option<String>,
+}
+
+impl GgufIdentity {
+    fn is_empty(&self) -> bool {
+        self.architecture.is_none()
+            && self.name.is_none()
+            && self.basename.is_none()
+            && self.size_label.is_none()
+    }
+
+    fn text(&self) -> String {
+        [&self.architecture, &self.name, &self.basename, &self.size_label]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn label(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(name) = &self.name {
+            parts.push(name.clone());
+        } else if let Some(basename) = &self.basename {
+            parts.push(basename.clone());
+        }
+        for extra in [&self.architecture, &self.size_label].into_iter().flatten() {
+            if !parts.iter().any(|part| part.eq_ignore_ascii_case(extra)) {
+                parts.push(extra.clone());
+            }
+        }
+        if parts.is_empty() {
+            "another model".to_string()
+        } else {
+            parts.join(" / ")
+        }
+    }
+}
+
+const IDENTITY_KEYS: [&str; 4] = [
+    "general.architecture",
+    "general.name",
+    "general.basename",
+    "general.size_label",
+];
+/// Identity metadata sits at the start of the GGUF file. This cap keeps a
+/// damaged file from making the scan read forever.
+const MAX_IDENTITY_BYTES: u64 = 1024 * 1024;
+
+fn take_bytes(file: &mut File, read: &mut u64, limit: u64, bytes: &mut [u8]) -> bool {
+    if *read + bytes.len() as u64 > limit {
+        return false;
+    }
+    if file.read_exact(bytes).is_err() {
+        return false;
+    }
+    *read += bytes.len() as u64;
+    true
+}
+
+fn read_u32(file: &mut File, read: &mut u64, limit: u64) -> Option<u32> {
+    let mut bytes = [0u8; 4];
+    take_bytes(file, read, limit, &mut bytes).then(|| u32::from_le_bytes(bytes))
+}
+
+fn read_gguf_string(file: &mut File, read: &mut u64, limit: u64) -> Option<String> {
+    let mut length = [0u8; 8];
+    if !take_bytes(file, read, limit, &mut length) {
+        return None;
+    }
+    let length = u64::from_le_bytes(length);
+    if length > 1024 || *read + length > limit {
+        return None;
+    }
+    let mut bytes = vec![0u8; length as usize];
+    if !take_bytes(file, read, limit, &mut bytes) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn skip_gguf_value(file: &mut File, read: &mut u64, limit: u64, kind: u32, depth: u32) -> bool {
+    let fixed = match kind {
+        0 | 1 | 7 => 1usize,
+        2 | 3 => 2,
+        4 | 5 | 6 => 4,
+        10 | 11 | 12 => 8,
+        8 => {
+            let mut length = [0u8; 8];
+            if !take_bytes(file, read, limit, &mut length) {
+                return false;
+            }
+            let mut left = u64::from_le_bytes(length);
+            if *read + left > limit {
+                return false;
+            }
+            let mut buffer = [0u8; 1024];
+            while left > 0 {
+                let chunk = left.min(buffer.len() as u64) as usize;
+                if !take_bytes(file, read, limit, &mut buffer[..chunk]) {
+                    return false;
+                }
+                left -= chunk as u64;
+            }
+            return true;
+        }
+        9 => {
+            if depth >= 2 {
+                return false;
+            }
+            let Some(element) = read_u32(file, read, limit) else {
+                return false;
+            };
+            let mut count = [0u8; 8];
+            if !take_bytes(file, read, limit, &mut count) {
+                return false;
+            }
+            let count = u64::from_le_bytes(count);
+            if count > 256 {
+                return false;
+            }
+            for _ in 0..count {
+                if !skip_gguf_value(file, read, limit, element, depth + 1) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    let mut bytes = vec![0u8; fixed];
+    take_bytes(file, read, limit, &mut bytes)
+}
+
+/// Reads the first GGUF metadata entries for the model's identity. Best effort:
+/// unusual or cut metadata just yields no identity, so the header and size
+/// checks still decide on their own.
+fn read_gguf_identity(path: &Path) -> Option<GgufIdentity> {
+    let mut file = File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let limit = length.min(MAX_IDENTITY_BYTES);
+    let mut read = 0u64;
+    let mut header = [0u8; 24];
+    if !take_bytes(&mut file, &mut read, limit, &mut header) {
+        return None;
+    }
+    if &header[0..4] != b"GGUF" {
+        return None;
+    }
+    let metadata_count = u64::from_le_bytes(header[16..24].try_into().ok()?);
+    let mut identity = GgufIdentity::default();
+    for _ in 0..metadata_count.min(64) {
+        let Some(key) = read_gguf_string(&mut file, &mut read, limit) else {
+            break;
+        };
+        let Some(kind) = read_u32(&mut file, &mut read, limit) else {
+            break;
+        };
+        if IDENTITY_KEYS.contains(&key.as_str()) && kind == 8 {
+            let Some(value) = read_gguf_string(&mut file, &mut read, limit) else {
+                break;
+            };
+            match key.as_str() {
+                "general.architecture" => identity.architecture = Some(value),
+                "general.name" => identity.name = Some(value),
+                "general.basename" => identity.basename = Some(value),
+                "general.size_label" => identity.size_label = Some(value),
+                _ => {}
+            }
+        } else if !skip_gguf_value(&mut file, &mut read, limit, kind, 0) {
+            break;
+        }
+    }
+    (!identity.is_empty()).then_some(identity)
+}
+
+/// A size-like part of a match keyword, such as `0.6b`, `1.7b` or `12b`.
+fn is_size_token(text: &str) -> bool {
+    let Some(number) = text.strip_suffix('b') else {
+        return false;
+    };
+    !number.is_empty()
+        && number
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch == '.')
+        && number.chars().any(|ch| ch.is_ascii_digit())
+}
+
+/// A catalog file with the exact listed size can still hold another model.
+/// The GGUF metadata says what the file is; flag only a clear contradiction.
+fn wrong_model_problem(
+    identity: &GgufIdentity,
+    model_name: &str,
+    keywords: &[&str],
+) -> Option<String> {
+    let text = identity.text().to_ascii_lowercase();
+    if text.trim().is_empty() {
+        return None;
+    }
+    let family_match = keywords.iter().any(|keyword| {
+        keyword
+            .split('+')
+            .filter(|part| !is_size_token(part))
+            .all(|part| text.contains(&part.to_ascii_lowercase()))
+    });
+    let expected_sizes: Vec<String> = keywords
+        .iter()
+        .flat_map(|keyword| keyword.split('+'))
+        .filter(|part| is_size_token(part))
+        .map(|part| part.to_ascii_lowercase())
+        .collect();
+    let found_sizes: Vec<String> = text
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.'))
+        .filter(|token| is_size_token(token))
+        .map(str::to_string)
+        .collect();
+    let wrong_size = !expected_sizes.is_empty()
+        && !found_sizes.is_empty()
+        && !found_sizes
+            .iter()
+            .any(|found| expected_sizes.iter().any(|expected| expected == found));
+    if family_match && !wrong_size {
+        return None;
+    }
+    Some(format!(
+        "The GGUF metadata says this is {} ({}), not {}. The file has the right size but holds a different model.",
+        identity.label(),
+        identity.text(),
+        model_name
+    ))
+}
+
 /// Removes the Windows `\\?\` prefix that `canonicalize` adds.
 pub fn clean_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
@@ -188,10 +428,22 @@ fn scan(
         .collect();
 
     let mut files: Vec<PathBuf> = Vec::new();
+    let mut unreadable: Vec<PathBuf> = Vec::new();
     let mut stack: Vec<(PathBuf, usize)> = vec![(folder.to_path_buf(), 0)];
     let mut truncated = false;
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                // The folder the person asked to check must never look empty
+                // just because it cannot be read. A nested folder is noted.
+                if dir == folder {
+                    return Err(format!("Cannot read folder {}: {error}", folder.display()));
+                }
+                unreadable.push(dir);
+                continue;
+            }
+        };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with('.') {
@@ -252,7 +504,12 @@ fn scan(
                     })
                 },
             );
-            (info, size_problem)
+            let problem = size_problem.or_else(|| {
+                let (model_name, keywords) = crate::catalog::catalog_model_identity(&name)?;
+                let identity = read_gguf_identity(path)?;
+                wrong_model_problem(&identity, model_name, keywords)
+            });
+            (info, problem)
         });
         match inspected {
             Ok((info, problem)) => findings.push(ScanFinding {
@@ -287,7 +544,7 @@ fn scan(
     }
     let valid = findings.iter().filter(|finding| finding.ok).count();
     let invalid = findings.len() - valid;
-    let note = if findings.is_empty() {
+    let mut note = if findings.is_empty() {
         "No .gguf model files found in this folder.".to_string()
     } else {
         let mut note = format!(
@@ -302,6 +559,18 @@ fn scan(
         }
         note
     };
+    if !unreadable.is_empty() {
+        let names: Vec<String> = unreadable
+            .iter()
+            .map(|folder| folder.display().to_string())
+            .collect();
+        note.push_str(&format!(
+            " Could not read {} folder{}: {}.",
+            unreadable.len(),
+            if unreadable.len() == 1 { "" } else { "s" },
+            names.join(", ")
+        ));
+    }
     Ok(ScanReport {
         folder: clean_path(&folder_clean),
         scanned_files: findings.len(),
@@ -466,6 +735,72 @@ mod tests {
         assert!(problem.contains("expected 1099627808 bytes"), "{problem}");
         assert!(problem.contains("incomplete or damaged"), "{problem}");
         assert!(report.note.contains("0 ready to add, 1 with a problem"), "{}", report.note);
+    }
+
+    fn write_gguf_with_identity(path: &Path, architecture: &str, name: &str, size: u64) {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        for (key, value) in [("general.architecture", architecture), ("general.name", name)] {
+            bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(key.as_bytes());
+            bytes.extend_from_slice(&8u32.to_le_bytes());
+            bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(value.as_bytes());
+        }
+        let mut file = File::create(path).unwrap();
+        use std::io::Write as _;
+        file.write_all(&bytes).unwrap();
+        // Sparse to the catalog size: only the header is really written.
+        file.set_len(size).unwrap();
+    }
+
+    #[test]
+    fn scan_flags_a_right_size_catalog_file_that_holds_the_wrong_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        fs::create_dir_all(&models).unwrap();
+        let expected = crate::catalog::catalog_file_size("Qwen3-0.6B-Q4_K_M.gguf").unwrap().1;
+        let named = models.join("Qwen3-0.6B-Q4_K_M.gguf");
+        write_gguf_with_identity(&named, "llama", "Llama 3 8B", expected);
+        let report = scan_models_folder(&models, &[], &models).unwrap();
+        let finding = &report.findings[0];
+        assert!(!finding.ok, "the right size must not hide the wrong model");
+        let problem = finding.problem.as_deref().unwrap_or("");
+        assert!(problem.contains("right size but holds a different model"), "{problem}");
+        assert!(problem.contains("Llama 3 8B"), "{problem}");
+        assert!(problem.contains("not Qwen3 0.6B"), "{problem}");
+
+        // The same file name with Qwen3 metadata and the same size is fine.
+        let good_dir = tempfile::tempdir().unwrap();
+        let good_models = good_dir.path().join("models");
+        fs::create_dir_all(&good_models).unwrap();
+        write_gguf_with_identity(
+            &good_models.join("Qwen3-0.6B-Q4_K_M.gguf"),
+            "qwen3",
+            "Qwen3-0.6B",
+            expected,
+        );
+        let report = scan_models_folder(&good_models, &[], &good_models).unwrap();
+        assert!(report.findings[0].ok, "{:?}", report.findings[0].problem);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_folder_is_reported_instead_of_looking_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("secret");
+        fs::create_dir_all(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan_folder(&locked, &[], &dir.path().join("models"));
+        // Put the permission back first so the temp folder can always be cleaned.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let error = result.expect_err("an unreadable folder must be an error, not an empty scan");
+        assert!(error.contains("Cannot read folder"), "{error}");
+        assert!(error.contains("secret"), "{error}");
     }
 
     #[test]

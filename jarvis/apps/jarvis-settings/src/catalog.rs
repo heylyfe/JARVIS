@@ -792,6 +792,18 @@ pub fn catalog_file_size(name: &str) -> Option<(&'static str, u64)> {
         .map(|quant| (quant.file, quant.size_bytes))
 }
 
+/// The catalog model that owns this exact file name, with the words that
+/// identify its GGUF metadata. `None` for files the catalog does not list.
+pub fn catalog_model_identity(name: &str) -> Option<(&'static str, &'static [&'static str])> {
+    MODELS.iter().find_map(|choice| {
+        choice
+            .quants
+            .iter()
+            .any(|quant| quant.file.eq_ignore_ascii_case(name))
+            .then_some((choice.name, choice.match_keywords))
+    })
+}
+
 /// A plain explanation when a known catalog model file is present but bad,
 /// such as a corrupt header or a wrong size. `None` when no bad file matches.
 pub fn model_problem(
