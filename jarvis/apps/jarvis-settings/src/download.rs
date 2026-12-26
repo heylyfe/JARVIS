@@ -713,14 +713,20 @@ impl DownloadManager {
                 }
                 if error.keep_partial {
                     let kept = fs::metadata(&part_path).map(|meta| meta.len()).unwrap_or(0);
-                    if kept > 0 && kept < request.size {
+                    if kept > 0 && kept <= request.size {
                         error.removed_partial = false;
                         if !error.message.contains("was kept") {
-                            error.message.push_str(&format!(
-                                " The partial file ({} of {}) was kept. Press Retry to resume.",
-                                human_bytes(kept),
-                                human_bytes(request.size)
-                            ));
+                            if kept == request.size {
+                                error.message.push_str(
+                                    " The downloaded file was kept. Press Retry to use it without downloading it again.",
+                                );
+                            } else {
+                                error.message.push_str(&format!(
+                                    " The partial file ({} of {}) was kept. Press Retry to resume.",
+                                    human_bytes(kept),
+                                    human_bytes(request.size)
+                                ));
+                            }
                         }
                         return Err(error);
                     }
@@ -761,14 +767,30 @@ impl DownloadManager {
             ),
         );
         let mut offset = match fs::metadata(part_path) {
-            Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() < request.size => meta.len(),
-            Ok(meta) if meta.is_file() && meta.len() >= request.size => {
+            Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() <= request.size => meta.len(),
+            Ok(meta) if meta.is_file() && meta.len() > request.size => {
                 let _ = fs::remove_file(part_path);
                 0
             }
             _ => 0,
         };
-        if offset > 0 {
+        // A complete partial can be left by a stop during unpack or while a
+        // model is replaced, or by an app killed at the last byte. Check its
+        // digest and use it again instead of downloading the whole file twice.
+        let mut complete_digest = None;
+        if offset == request.size && offset > 0 {
+            let digest = hash_file(part_path).map_err(AttemptError::new)?;
+            if expected_digest
+                .as_deref()
+                .is_some_and(|expected| expected != digest)
+            {
+                let _ = fs::remove_file(part_path);
+                offset = 0;
+            } else {
+                complete_digest = Some(digest);
+            }
+        }
+        if offset > 0 && complete_digest.is_none() {
             self.update_phase(
                 &key,
                 "downloading",
@@ -780,7 +802,10 @@ impl DownloadManager {
                 ),
             );
         }
-        let (_, digest_hex) = loop {
+        let digest_hex = if let Some(digest) = complete_digest {
+            digest
+        } else {
+            let (_, digest_hex) = loop {
             if cancel.load(Ordering::SeqCst) {
                 return Err(AttemptError::cancelled());
             }
@@ -885,6 +910,8 @@ impl DownloadManager {
                     return Err(error);
                 }
             }
+            };
+            digest_hex
         };
         if cancel.load(Ordering::SeqCst) {
             return Err(AttemptError::cancelled());
@@ -924,10 +951,16 @@ impl DownloadManager {
             // locked file fails here and both the old model and the verified
             // partial are kept.
             move_entry(part_path, &dest).map_err(|error| {
-                AttemptError::new(format!(
+                let mut failure = AttemptError::new(format!(
                     "Cannot replace {}: {error}. If an engine is using this model, stop it and press Retry.",
                     dest.display()
-                ))
+                ));
+                // The file is verified; keep it so Retry places it without
+                // downloading it again.
+                failure.keep_partial = fs::metadata(part_path)
+                    .map(|meta| meta.len() == request.size)
+                    .unwrap_or(false);
+                failure
             })?;
             return Ok((dest, note));
         }
@@ -944,9 +977,16 @@ impl DownloadManager {
                 ),
             );
             extract_archive(part_path, &request.asset_name, staging).map_err(|error| {
-                AttemptError::new(format!(
+                let mut failure = AttemptError::new(format!(
                     "The downloaded archive could not be unpacked: {error}"
-                ))
+                ));
+                // A full disk stops the unpack, not the download: keep the
+                // verified archive so Retry unpacks it after space is freed.
+                failure.keep_partial = error.contains("the disk is full.")
+                    && fs::metadata(part_path)
+                        .map(|meta| meta.len() == request.size)
+                        .unwrap_or(false);
+                failure
             })?;
             if cancel.load(Ordering::SeqCst) {
                 return Err(AttemptError::cancelled());
@@ -961,10 +1001,14 @@ impl DownloadManager {
                 AttemptError::new(format!("Cannot prepare {}: {error}", engine_root.display()))
             })?;
             move_entry(staging, &final_dir).map_err(|error| {
-                AttemptError::new(format!(
+                let mut failure = AttemptError::new(format!(
                     "Cannot move the engine into {}: {error}",
                     final_dir.display()
-                ))
+                ));
+                failure.keep_partial = fs::metadata(part_path)
+                    .map(|meta| meta.len() == request.size)
+                    .unwrap_or(false);
+                failure
             })?;
             let _ = fs::remove_file(part_path);
             let _ = fs::remove_dir_all(staging);
@@ -986,7 +1030,12 @@ impl DownloadManager {
             })?;
             let dest = final_dir.join(safe_asset);
             move_entry(part_path, &dest).map_err(|error| {
-                AttemptError::new(format!("Cannot place {}: {error}", dest.display()))
+                let mut failure =
+                    AttemptError::new(format!("Cannot place {}: {error}", dest.display()));
+                failure.keep_partial = fs::metadata(part_path)
+                    .map(|meta| meta.len() == request.size)
+                    .unwrap_or(false);
+                failure
             })?;
             #[cfg(unix)]
             {
@@ -1057,6 +1106,24 @@ impl HashWriter {
         let digest = hasher.finalize();
         (written, hex(&digest))
     }
+}
+
+/// SHA-256 of a file already on disk, in 64 KiB chunks.
+fn hash_file(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path)
+        .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex(&hasher.finalize()))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1742,5 +1809,203 @@ mod tests {
         assert!(!models.join("engines/llama.cpp").exists());
         let leftovers: Vec<_> = fs::read_dir(models.join("downloads")).unwrap().flatten().collect();
         assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+    }
+
+    /// A fresh manager after the app was killed mid-file finds the partial on
+    /// disk and resumes it with a Range request.
+    #[test]
+    fn partial_left_by_a_killed_app_resumes_with_range_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let downloads = models.join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let bytes: Vec<u8> = (0..80 * 1024).map(|i| (i % 239) as u8).collect();
+        let split = 30 * 1024usize;
+        let part = downloads.join("model-qwen3-0.6b-Qwen3-0.6B-Q4_K_M.gguf.part");
+        fs::write(&part, &bytes[..split]).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = bytes.clone();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let seen_server = Arc::clone(&seen);
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let mut request = Vec::new();
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            *seen_server.lock().unwrap() = String::from_utf8_lossy(&request).to_string();
+            let remaining = &body[split..];
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\r\n",
+                remaining.len(),
+                split,
+                body.len() - 1,
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(remaining).unwrap();
+            stream.flush().unwrap();
+        });
+        let url = format!("http://{addr}/model.gguf");
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let req = model_request(&url, &bytes, Some(format!("sha256:{}", sha256_hex(&bytes))));
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "done", "{}", job.message);
+        assert_eq!(fs::read(models.join("Qwen3-0.6B-Q4_K_M.gguf")).unwrap(), bytes);
+        assert!(!part.exists());
+        let request = seen.lock().unwrap().to_ascii_lowercase();
+        assert!(request.contains(&format!("range: bytes={split}-")), "{request}");
+        server.join().unwrap();
+    }
+
+    /// Writes a little, then fails like a full disk; later calls really download.
+    struct FullDiskOnce {
+        inner: UreqDownload,
+        first: std::sync::atomic::AtomicBool,
+    }
+
+    impl DownloadClient for FullDiskOnce {
+        fn fetch(
+            &self,
+            url: &str,
+            expected_size: Option<u64>,
+            sink: &mut dyn io::Write,
+            progress: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<u64, String> {
+            self.inner.fetch(url, expected_size, sink, progress)
+        }
+
+        fn fetch_resume(
+            &self,
+            url: &str,
+            expected_size: Option<u64>,
+            offset: u64,
+            sink: &mut dyn io::Write,
+            progress: &mut dyn FnMut(u64, Option<u64>),
+            cancel: &AtomicBool,
+        ) -> Result<u64, FetchError> {
+            if self.first.swap(false, Ordering::SeqCst) {
+                let partial = b"model-bytes-written-before-the-disk-filled";
+                sink.write_all(partial)
+                    .map_err(|error| FetchError::Failed(error.to_string()))?;
+                progress(partial.len() as u64, expected_size);
+                return Err(FetchError::Failed("the disk is full.".to_string()));
+            }
+            self.inner
+                .fetch_resume(url, expected_size, offset, sink, progress, cancel)
+        }
+    }
+
+    #[test]
+    fn disk_full_download_keeps_the_partial_and_retry_resumes_from_where_it_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let partial = b"model-bytes-written-before-the-disk-filled".to_vec();
+        let split = partial.len();
+        let bytes: Vec<u8> = partial
+            .iter()
+            .copied()
+            .chain((0..64 * 1024).map(|i| (i % 233) as u8))
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = bytes.clone();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let seen_server = Arc::clone(&seen);
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let mut request = Vec::new();
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            *seen_server.lock().unwrap() = String::from_utf8_lossy(&request).to_string();
+            let remaining = &body[split..];
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\r\n",
+                remaining.len(),
+                split,
+                body.len() - 1,
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(remaining).unwrap();
+            stream.flush().unwrap();
+        });
+        let url = format!("http://{addr}/model.gguf");
+        let client = Arc::new(FullDiskOnce {
+            inner: UreqDownload::new(),
+            first: std::sync::atomic::AtomicBool::new(true),
+        });
+        let manager = Arc::new(DownloadManager::with_client(models.clone(), client));
+        let req = model_request(&url, &bytes, Some(format!("sha256:{}", sha256_hex(&bytes))));
+        manager.start(req.clone()).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "error", "{job:?}");
+        assert!(!job.broken_file_removed);
+        assert!(job.message.contains("the disk is full"), "{}", job.message);
+        assert!(job.message.contains("was kept"), "{}", job.message);
+        let part = models.join("downloads/model-qwen3-0.6b-Qwen3-0.6B-Q4_K_M.gguf.part");
+        assert_eq!(fs::read(&part).unwrap(), partial);
+
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "done", "{}", job.message);
+        assert_eq!(fs::read(models.join("Qwen3-0.6B-Q4_K_M.gguf")).unwrap(), bytes);
+        assert!(!part.exists());
+        let request = seen.lock().unwrap().to_ascii_lowercase();
+        assert!(request.contains(&format!("range: bytes={split}-")), "{request}");
+        server.join().unwrap();
+    }
+
+    /// The verified model could not replace the old one on disk (for example
+    /// the engine holds it). Retry must place it without downloading again.
+    #[test]
+    fn verified_partial_survives_a_failed_replace_and_retry_reuses_it_without_downloading() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let bytes = b"complete verified model bytes".to_vec();
+        let url = serve(bytes.clone(), 1);
+        let manager = Arc::new(DownloadManager::new(models.clone()));
+        let req = model_request(&url, &bytes, Some(format!("sha256:{}", sha256_hex(&bytes))));
+        // A folder in the destination's place makes the move fail.
+        let dest = models.join("Qwen3-0.6B-Q4_K_M.gguf");
+        fs::create_dir_all(dest.join("busy")).unwrap();
+        manager.start(req.clone()).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "error", "{job:?}");
+        assert!(!job.broken_file_removed, "the verified file is not broken: {}", job.message);
+        assert!(job.message.contains("Cannot replace"), "{}", job.message);
+        assert!(
+            job.message.contains("The downloaded file was kept"),
+            "{}",
+            job.message
+        );
+        let part = models.join("downloads/model-qwen3-0.6b-Qwen3-0.6B-Q4_K_M.gguf.part");
+        assert_eq!(fs::read(&part).unwrap(), bytes);
+
+        fs::remove_dir_all(&dest).unwrap();
+        manager.start(req).unwrap();
+        let job = wait_finished(&manager, "model:qwen3-0.6b");
+        assert_eq!(job.phase, "done", "{}", job.message);
+        assert_eq!(fs::read(&dest).unwrap(), bytes);
+        assert!(!part.exists());
     }
 }
