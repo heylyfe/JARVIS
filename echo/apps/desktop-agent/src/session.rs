@@ -1,12 +1,13 @@
 use crate::guide::{self, Guide, Kind};
 use crate::outgoing::Outgoing;
 use crate::phrases::{correction, CHANGED};
+use crate::planner::DEFAULT_MAX_ACTIONS;
 use crate::risk::LineGate;
 use crate::settings::EchoSettings;
 use crate::speed::{FinishedTask, LocalState, RecordedStep};
 use crate::takeover::{StartWatch, Watch};
 use crate::talk::DONE;
-use crate::uia::{ElementExpectation, ScreenFingerprint, UiaCache};
+use crate::uia::{normalize, ElementExpectation, ScreenFingerprint, UiaCache};
 use crate::vision::{NamedClickResolver, VisionResolver};
 use crate::waits::{self, Waits};
 use crate::{
@@ -23,7 +24,9 @@ use freefall_lines::{parse_line, Command, LineParser, Parsed};
 use jarvis_pill::{EchoButton, EchoEvent, EchoMode, SendCard};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,6 +48,10 @@ const MAX_TASK_TIME: Duration = Duration::from_secs(10 * 60);
 const REST: Duration = Duration::from_secs(1);
 /// The same lines this many times in a row, with nothing changing on screen.
 const MAX_REPEATS: usize = 3;
+/// Actions in a row with the same screen or focused window stop the task.
+const NO_PROGRESS_LIMIT: usize = 3;
+/// Plain key presses that may repeat in a row (moving through a list).
+const MAX_KEY_REPEATS: usize = 3;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -379,9 +386,10 @@ fn serve_connection(
     owner_token: Option<OwnerToken>,
     handle: Option<SessionHandle>,
 ) -> Result<(), String> {
+    let max_actions = config.max_actions;
     let planner = config.build()?;
     let vision = crate::vision::build(&config)?;
-    serve_one_inner(stream, planner, vision, settings, owner_token, handle)
+    serve_one_inner(stream, planner, vision, settings, owner_token, handle, max_actions)
 }
 
 pub fn serve_one(
@@ -390,7 +398,15 @@ pub fn serve_one(
     settings: EchoSettings,
     owner_token: Option<OwnerToken>,
 ) -> Result<(), String> {
-    serve_one_inner(stream, planner, None, settings, owner_token, None)
+    serve_one_inner(
+        stream,
+        planner,
+        None,
+        settings,
+        owner_token,
+        None,
+        DEFAULT_MAX_ACTIONS,
+    )
 }
 
 pub fn serve_one_with_handle(
@@ -400,7 +416,15 @@ pub fn serve_one_with_handle(
     owner_token: Option<OwnerToken>,
     handle: SessionHandle,
 ) -> Result<(), String> {
-    serve_one_inner(stream, planner, None, settings, owner_token, Some(handle))
+    serve_one_inner(
+        stream,
+        planner,
+        None,
+        settings,
+        owner_token,
+        Some(handle),
+        DEFAULT_MAX_ACTIONS,
+    )
 }
 
 fn serve_one_inner(
@@ -410,6 +434,7 @@ fn serve_one_inner(
     settings: EchoSettings,
     owner_token: Option<OwnerToken>,
     handle: Option<SessionHandle>,
+    max_actions: usize,
 ) -> Result<(), String> {
     let transport = ServerTransport::accept(stream)?;
     match handle {
@@ -421,8 +446,11 @@ fn serve_one_inner(
             owner_token,
             handle,
         )
+        .with_max_actions(max_actions)
         .run(),
-        None => Session::with_vision(transport, planner, vision, settings, owner_token).run(),
+        None => Session::with_vision(transport, planner, vision, settings, owner_token)
+            .with_max_actions(max_actions)
+            .run(),
     }
 }
 
@@ -437,6 +465,8 @@ pub struct Session<T: Transport> {
     planner_stream: Option<PlannerStream>,
     early: Option<Early>,
     settings: EchoSettings,
+    /// Maximum screen actions in one task.
+    max_actions: usize,
     /// How to listen for the person's mouse during a Drive task.
     start_watch: StartWatch,
     owner_token: Option<OwnerToken>,
@@ -720,6 +750,98 @@ struct Task {
     needs_input: bool,
     records: Vec<RecordedStep>,
     macroable: bool,
+    /// Actions sent in this task, for detecting loops.
+    actions: Vec<SentAction>,
+    /// A blocked action waiting to see whether another candidate runs.
+    guard_stop: Option<GuardStop>,
+    /// Screen or focused window before the pending action(s).
+    progress_before: Option<ProgressMark>,
+    progress_actions: usize,
+    progress_tried: Vec<String>,
+    progress_meta_changed: bool,
+    no_progress_actions: usize,
+    end_reason: Option<&'static str>,
+}
+
+#[derive(Clone)]
+struct SentAction {
+    key: String,
+    label: String,
+    plain_press: bool,
+}
+
+#[derive(Clone, Debug)]
+enum GuardStop {
+    Repeated { action: String },
+    SlowLoop { action: String, previous: String },
+    MaxActions,
+}
+
+impl GuardStop {
+    fn end_reason(&self) -> &'static str {
+        match self {
+            Self::Repeated { .. } => "repeated_action",
+            Self::SlowLoop { .. } => "slow_loop",
+            Self::MaxActions => "max_actions",
+        }
+    }
+
+    fn message(&self, max_actions: usize) -> String {
+        match self {
+            Self::Repeated { action } => format!(
+                "I could not find a working way to do that. I was about to {action} again, so I stopped."
+            ),
+            Self::SlowLoop { action, previous } => format!(
+                "I could not find a working way to do that. I kept switching between {previous} and {action}, so I stopped."
+            ),
+            Self::MaxActions => format!(
+                "I reached the limit of {max_actions} actions for one task, so I stopped. I could not find a working way to do that."
+            ),
+        }
+    }
+}
+
+/// What the screen and the focused window show, without a frame counter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProgressMark {
+    window: Option<String>,
+    display: Option<u32>,
+    width: Option<u32>,
+    height: Option<u32>,
+    jpeg: Option<u64>,
+    elements: Option<u64>,
+}
+
+impl ProgressMark {
+    fn capture(context: &PlanContext) -> Self {
+        let hash_bytes = |bytes: &[u8]| {
+            let mut hasher = DefaultHasher::new();
+            bytes.len().hash(&mut hasher);
+            bytes.hash(&mut hasher);
+            hasher.finish()
+        };
+        let jpeg = context.frame_jpeg.as_deref().map(hash_bytes);
+        let elements = context.elements.as_ref().map(|table| {
+            let mut hasher = DefaultHasher::new();
+            table.width.hash(&mut hasher);
+            table.height.hash(&mut hasher);
+            table.truncated.hash(&mut hasher);
+            table.elements.len().hash(&mut hasher);
+            for (number, element) in &table.elements {
+                number.hash(&mut hasher);
+                Value::Object(element.clone()).to_string().hash(&mut hasher);
+            }
+            hasher.finish()
+        });
+        Self {
+            window: context.frame_window.clone(),
+            display: context.frame_display,
+            width: context.frame_width,
+            height: context.frame_height,
+            jpeg,
+            elements,
+        }
+    }
 }
 
 impl Task {
@@ -838,6 +960,12 @@ impl<T: Transport> Session<T> {
         self
     }
 
+    /// Cap the screen actions sent for one task (default 40).
+    pub fn with_max_actions(mut self, max_actions: usize) -> Self {
+        self.max_actions = max_actions.max(1);
+        self
+    }
+
     fn with_handle_and_vision(
         transport: T,
         planner: Box<dyn Planner>,
@@ -885,6 +1013,7 @@ impl<T: Transport> Session<T> {
             planner_stream: None,
             early: None,
             settings,
+            max_actions: DEFAULT_MAX_ACTIONS,
             start_watch: Box::new(Watch::start),
             owner_token,
             session_id: None,
@@ -1284,6 +1413,14 @@ impl<T: Transport> Session<T> {
             needs_input: false,
             records: Vec::new(),
             macroable: true,
+            actions: Vec::new(),
+            guard_stop: None,
+            progress_before: None,
+            progress_actions: 0,
+            progress_tried: Vec::new(),
+            progress_meta_changed: false,
+            no_progress_actions: 0,
+            end_reason: None,
         });
         if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
             self.send_task_update("paused", Some("watching the screen".into()))?;
@@ -1644,6 +1781,14 @@ impl<T: Transport> Session<T> {
             if let Some(task) = self.task.as_mut() {
                 let already_waiting =
                     task.paused.is_some() || task.waits.is_some() || task.guide.is_some();
+                if already_waiting {
+                    task.guard_stop = None;
+                    task.progress_before = None;
+                    task.progress_actions = 0;
+                    task.progress_tried.clear();
+                    task.progress_meta_changed = false;
+                    task.no_progress_actions = 0;
+                }
                 if !already_waiting {
                     // Stop the queue and the plan right where it is. A half
                     // typed text may stand in the app already, so it can be
@@ -1663,6 +1808,12 @@ impl<T: Transport> Session<T> {
                     task.confirm = None;
                     task.waiting_frame = false;
                     task.watch = None;
+                    task.guard_stop = None;
+                    task.progress_before = None;
+                    task.progress_actions = 0;
+                    task.progress_tried.clear();
+                    task.progress_meta_changed = false;
+                    task.no_progress_actions = 0;
                     task.paused = Some(Pause {
                         why: FROZEN_WHY,
                         offer: None,
@@ -1850,6 +2001,12 @@ impl<T: Transport> Session<T> {
         task.confirm = None;
         task.waiting_frame = false;
         task.watch = None;
+        task.guard_stop = None;
+        task.progress_before = None;
+        task.progress_actions = 0;
+        task.progress_tried.clear();
+        task.progress_meta_changed = false;
+        task.no_progress_actions = 0;
         task.paused = Some(Pause {
             why,
             offer: Some(match why {
@@ -1918,6 +2075,12 @@ impl<T: Transport> Session<T> {
         task.watch = watch;
         task.started = Instant::now();
         task.lines.clear();
+        task.guard_stop = None;
+        task.progress_before = None;
+        task.progress_actions = 0;
+        task.progress_tried.clear();
+        task.progress_meta_changed = false;
+        task.no_progress_actions = 0;
         // The hand is still on the mouse after pressing the button.
         task.watch_from = Instant::now() + AFTER_ANSWER;
         task.turn = 1;
@@ -1944,15 +2107,19 @@ impl<T: Transport> Session<T> {
         task.repeats = if same { task.repeats + 1 } else { 1 };
         task.last_lines = std::mem::take(&mut task.lines);
         let stuck = if task.repeats >= MAX_REPEATS {
-            Some("I tried the same thing several times and nothing changed.")
-        } else if task.turn > MAX_TURNS || task.started.elapsed() > MAX_TASK_TIME {
-            Some("This takes too long. Tell me the next step and I go on from there.")
+            Some(("no_change", "I tried the same thing several times and nothing changed."))
+        } else if task.turn > MAX_TURNS {
+            Some(("max_turns", "This takes too long. Tell me the next step and I go on from there."))
+        } else if task.started.elapsed() > MAX_TASK_TIME {
+            Some(("time_limit", "This takes too long. Tell me the next step and I go on from there."))
         } else {
             None
         };
-        if let Some(stuck) = stuck {
-            self.say(stuck)?;
-            return self.finish_needs_input(stuck.into());
+        if let Some((reason, stuck)) = stuck {
+            task.end_reason = Some(reason);
+            let stuck = stuck.to_string();
+            self.say(&stuck)?;
+            return self.finish_needs_input(stuck);
         }
         let (id, text, turn, history, fixed) = {
             let task = self.task.as_ref().unwrap();
@@ -2257,6 +2424,9 @@ impl<T: Transport> Session<T> {
                 if self.planner_stream.is_some() {
                     return Ok(());
                 }
+                if let Some(stop) = self.task.as_mut().and_then(|task| task.guard_stop.take()) {
+                    return self.finish_guard_stop(stop);
+                }
                 let saw_command = self.task.as_ref().is_some_and(|task| task.saw_command);
                 if saw_command {
                     if let Some(task) = self.task.as_mut() {
@@ -2309,6 +2479,23 @@ impl<T: Transport> Session<T> {
                 let message = format!("Blocked: {} ({})", line.checked.line, line.checked.reason);
                 self.say(&message)?;
                 return self.finish_needs_input(message);
+            }
+            if let Some(command) = line
+                .command
+                .as_ref()
+                .filter(|command| self.guards_actions() && guardable_command(command))
+            {
+                if let Some(stop) = self.guard_stop(command) {
+                    let line_text = line.checked.line.clone();
+                    if let Some(task) = self.task.as_mut() {
+                        task.guard_stop = Some(stop);
+                        task.history
+                            .push(format!("Skipped a repeated action: {line_text}"));
+                        task.notes
+                            .push(format!("skipped repeated action: {line_text}"));
+                    }
+                    continue;
+                }
             }
             if !line.approved && posts_input {
                 if let Some(what) = self.sends(&line, table.as_ref()) {
@@ -2448,7 +2635,21 @@ impl<T: Transport> Session<T> {
                 frame_seq: wire.frame_seq,
             },
         )?;
+        let progress = guardable_command(&command).then(|| ProgressMark::capture(&context));
+        let key = progress.as_ref().map(|_| action_key(&command));
+        let label = progress.as_ref().map(|_| describe_action(&command));
         if let Some(task) = self.task.as_mut() {
+            if let (Some(key), Some(label), Some(progress)) = (key, label, progress) {
+                task.actions.push(SentAction {
+                    key,
+                    label: label.clone(),
+                    plain_press: is_plain_press(&command),
+                });
+                task.progress_before.get_or_insert(progress);
+                task.progress_actions += 1;
+                task.progress_tried.push(label);
+                task.guard_stop = None;
+            }
             task.awaiting = Some(wire.cmd_id);
             task.running = Some(ran);
             task.rested = false;
@@ -2699,6 +2900,8 @@ impl<T: Transport> Session<T> {
             return Ok(());
         };
         let moved = moved(&meta);
+        let reported = reported_change(&meta);
+        let settled = meta.settled == Some(true);
         let frame = self.frame.get_or_insert_with(|| Frame {
             seq,
             ..Frame::default()
@@ -2718,7 +2921,14 @@ impl<T: Transport> Session<T> {
         frame.window = meta.window;
         if let Some(task) = self.task.as_mut() {
             task.changed |= moved;
-            task.rested |= meta.settled == Some(true) && task.awaiting.is_none();
+            task.rested |= settled && task.awaiting.is_none();
+            if reported
+                && task.progress_before.is_some()
+                && task.awaiting.is_none()
+                && task.planning_frame.is_none_or(|previous| seq > previous)
+            {
+                task.progress_meta_changed = true;
+            }
         }
         self.look_again()
     }
@@ -2743,8 +2953,44 @@ impl<T: Transport> Session<T> {
         {
             return Ok(());
         }
-        task.until_change = false;
-        task.turn += 1;
+        let after = ProgressMark::capture(&self.make_context(0, &[]));
+        let stop = {
+            let Some(task) = self.task.as_mut() else {
+                return Ok(());
+            };
+            let mut stop = None;
+            if let Some(before) = task.progress_before.take() {
+                let actions = std::mem::take(&mut task.progress_actions);
+                let reported = std::mem::take(&mut task.progress_meta_changed);
+                if actions > 0 {
+                    if after == before && !reported {
+                        task.no_progress_actions += actions;
+                        if task.no_progress_actions >= NO_PROGRESS_LIMIT {
+                            stop = Some(task.progress_tried.clone());
+                        }
+                    } else {
+                        task.no_progress_actions = 0;
+                        task.progress_tried.clear();
+                    }
+                }
+            } else {
+                task.progress_meta_changed = false;
+            }
+            if stop.is_none() {
+                task.until_change = false;
+                task.turn += 1;
+            }
+            stop
+        };
+        if let Some(tried) = stop {
+            let message = no_progress_message(&tried);
+            if let Some(task) = self.task.as_mut() {
+                task.end_reason = Some("no_progress");
+                task.guard_stop = None;
+            }
+            self.say(&message)?;
+            return self.finish_needs_input(message);
+        }
         self.begin_planning()
     }
 
@@ -2897,6 +3143,9 @@ impl<T: Transport> Session<T> {
                     _ => Value::Null,
                 },
             );
+            if let Some(reason) = task.end_reason {
+                object.insert("end_reason".into(), json!(reason));
+            }
         }
         // Long jobs leave a short card, with an undo for the last action.
         if matches!(state, "done" | "stopped") {
@@ -2915,6 +3164,55 @@ impl<T: Transport> Session<T> {
             control.handle.update(value);
         }
         self.send(ev::TASK_UPDATED, &update)
+    }
+
+    /// True when this task's actions are real screen inputs to guard.
+    fn guards_actions(&self) -> bool {
+        self.mode != ClientMode::Guide
+            && self.task.as_ref().is_some_and(|task| task.guide.is_none())
+    }
+
+    /// A stop reason for this action, or None when it may run.
+    fn guard_stop(&self, command: &Command) -> Option<GuardStop> {
+        let task = self.task.as_ref()?;
+        if task.actions.len() >= self.max_actions {
+            return Some(GuardStop::MaxActions);
+        }
+        let key = action_key(command);
+        let label = describe_action(command);
+        let plain_press = is_plain_press(command);
+        if let Some(last) = task.actions.last() {
+            if last.key == key {
+                let repeats = task
+                    .actions
+                    .iter()
+                    .rev()
+                    .take_while(|action| action.plain_press && action.key == key)
+                    .count();
+                let allowed = plain_press && repeats < MAX_KEY_REPEATS;
+                if !allowed {
+                    return Some(GuardStop::Repeated { action: label });
+                }
+            } else if task.actions.len() >= 3 {
+                let n = task.actions.len();
+                if task.actions[n - 2].key == key && task.actions[n - 1].key == task.actions[n - 3].key {
+                    return Some(GuardStop::SlowLoop {
+                        action: label,
+                        previous: task.actions[n - 1].label.clone(),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn finish_guard_stop(&mut self, stop: GuardStop) -> Result<(), String> {
+        let message = stop.message(self.max_actions);
+        if let Some(task) = self.task.as_mut() {
+            task.end_reason = Some(stop.end_reason());
+        }
+        self.say(&message)?;
+        self.finish_needs_input(message)
     }
 
     fn finish_needs_input(&mut self, note: String) -> Result<(), String> {
@@ -3416,6 +3714,141 @@ fn moved(meta: &brain::FrameMeta) -> bool {
     match rect[..] {
         [_, _, w, h] => w * h * 1000 > i64::from(width) * i64::from(height),
         _ => false,
+    }
+}
+
+/// A screen rectangle the client explicitly reported as changed.
+fn reported_change(meta: &brain::FrameMeta) -> bool {
+    let (Some(rect), Some(width), Some(height)) = (&meta.changed_rect, meta.width, meta.height)
+    else {
+        return false;
+    };
+    match rect[..] {
+        [_, _, w, h] => w * h * 1000 > i64::from(width) * i64::from(height),
+        _ => false,
+    }
+}
+
+/// Commands that change the screen, not words or overlay drawings.
+fn guardable_command(command: &Command) -> bool {
+    let verb = command.verb.as_str();
+    !matches!(
+        verb,
+        "say" | "done" | "note" | "task" | "wait" | "answer" | "point_at" | "el_point"
+    ) && !freefall_lines::draw::is_draw_verb(verb)
+}
+
+fn is_plain_press(command: &Command) -> bool {
+    command.verb == "press"
+        && !command.args.contains_key("element")
+        && !command.args.contains_key("el")
+}
+
+/// The same verb on the same target, without frame or table numbers.
+fn action_key(command: &Command) -> String {
+    let mut key = command.verb.clone();
+    if let Some(element) = command.args.get("element").and_then(Value::as_object) {
+        if let Some(expected) = ElementExpectation::from_element(element) {
+            key.push_str(&format!(
+                " target={}:{}",
+                normalize(&expected.role),
+                normalize(&expected.title)
+            ));
+        } else {
+            let rect = ["x", "y", "w", "h"]
+                .iter()
+                .map(|name| element.get(*name).and_then(Value::as_i64))
+                .collect::<Vec<_>>();
+            key.push_str(&format!(" target={rect:?}"));
+        }
+    }
+    let mut rest = command
+        .args
+        .iter()
+        .filter(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "el" | "table" | "element" | "frame" | "label"
+            )
+        })
+        .collect::<Vec<_>>();
+    rest.sort_by_key(|(name, _)| *name);
+    for (name, value) in rest {
+        key.push_str(&format!(" {name}={value}"));
+    }
+    key
+}
+
+fn describe_action(command: &Command) -> String {
+    if let Some(element) = command.args.get("element").and_then(Value::as_object) {
+        if let Some(expected) = ElementExpectation::from_element(element) {
+            let verb = match command.verb.as_str() {
+                "press" | "el_press" | "click" | "el_click" | "el_focus" => "click",
+                "double_click" | "el_double" => "double-click",
+                "right_click" => "right-click",
+                "type" | "el_type" => "type",
+                "scroll" | "el_scroll" => "scroll",
+                other => other,
+            };
+            return format!("{verb} \"{}\"", expected.title);
+        }
+    }
+    match command.verb.as_str() {
+        "press" => {
+            let keys = command
+                .args
+                .get("keys")
+                .and_then(Value::as_array)
+                .map(|keys| {
+                    keys.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("+")
+                })
+                .filter(|keys| !keys.is_empty());
+            if let Some(keys) = keys {
+                return format!("press {keys}");
+            }
+            if let Some(key) = command.args.get("key").and_then(Value::as_str) {
+                return format!("press {key}");
+            }
+        }
+        "type" => {
+            if let Some(text) = command.args.get("text").and_then(Value::as_str) {
+                let text: String = text.chars().take(40).collect();
+                return format!("type \"{text}\"");
+            }
+        }
+        _ => {}
+    }
+    let raw = command.raw.trim();
+    if raw.is_empty() {
+        command.verb.clone()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn no_progress_message(tried: &[String]) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for label in tried {
+        if !unique.contains(&label.as_str()) {
+            unique.push(label.as_str());
+        }
+        if unique.len() == 4 {
+            break;
+        }
+    }
+    let list = match unique.as_slice() {
+        [] => String::new(),
+        [one] => format!("I tried {one},"),
+        [first @ .., last] => format!("I tried {} and {last},", first.join(", ")),
+    };
+    if list.is_empty() {
+        "I tried the same step but nothing changed on the screen. I could not find a working way to do that."
+            .to_string()
+    } else {
+        format!("{list} but nothing changed on the screen. I could not find a working way to do that.")
     }
 }
 

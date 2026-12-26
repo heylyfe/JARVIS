@@ -26,6 +26,8 @@ pub const DEFAULT_LLAMA_MODEL: &str = "LFM 3 1.7B";
 pub const DEFAULT_MISTRAL_MODEL: &str = "mistral-small-latest";
 pub const DEFAULT_VISION_MODEL: &str = "Echo Vision 1";
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// A generous but finite cap on screen actions in one task.
+pub const DEFAULT_MAX_ACTIONS: usize = 40;
 /// The big model may have to be loaded first and writes slower.
 const MIN_BIG_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const MISTRAL_URL: &str = "https://api.mistral.ai/v1/chat/completions";
@@ -80,6 +82,8 @@ pub struct PlannerConfig {
     pub vision_url: Option<String>,
     pub vision_model: String,
     pub timeout_ms: u64,
+    /// Maximum screen actions sent for one task before Echo stops.
+    pub max_actions: usize,
     pub send_screenshots: bool,
     pub primary_send_screenshots: Option<bool>,
     /// Let the Mistral planner see the names and text of on-screen items.
@@ -113,6 +117,7 @@ impl Default for PlannerConfig {
             vision_url: None,
             vision_model: DEFAULT_VISION_MODEL.into(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            max_actions: DEFAULT_MAX_ACTIONS,
             send_screenshots: false,
             primary_send_screenshots: None,
             mistral_send_screen_text: false,
@@ -311,6 +316,12 @@ impl PlannerConfig {
                 .parse()
                 .map_err(|_| "DESKTOP_AGENT_TIMEOUT_MS must be a positive integer".to_string())?;
         }
+        if let Ok(value) = env::var("DESKTOP_AGENT_MAX_ACTIONS") {
+            self.max_actions = value
+                .trim()
+                .parse()
+                .map_err(|_| "DESKTOP_AGENT_MAX_ACTIONS must be a positive integer".to_string())?;
+        }
         if let Ok(value) = env::var("DESKTOP_AGENT_SEND_SCREENSHOTS") {
             self.send_screenshots = match value.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" => true,
@@ -347,6 +358,9 @@ impl PlannerConfig {
     fn validate(&self) -> Result<(), String> {
         if self.timeout_ms == 0 {
             return Err("timeout_ms must be greater than zero".into());
+        }
+        if self.max_actions == 0 {
+            return Err("max_actions must be greater than zero".into());
         }
         match self.planner {
             PlannerKind::Lines => {}
@@ -1172,6 +1186,18 @@ pub(crate) fn request_error(error: ureq::Error, kind: &str) -> String {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn max_actions_has_a_finite_default_and_rejects_zero() {
+        let config: PlannerConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.max_actions, DEFAULT_MAX_ACTIONS);
+        assert!(DEFAULT_MAX_ACTIONS > 0);
+        let config: PlannerConfig = serde_json::from_str(r#"{"max_actions": 7}"#).unwrap();
+        assert_eq!(config.max_actions, 7);
+        let mut invalid = PlannerConfig::default();
+        invalid.max_actions = 0;
+        assert!(invalid.validate().unwrap_err().contains("max_actions"));
+    }
 
     #[test]
     fn default_config_lives_beside_the_jarvis_settings_file() {

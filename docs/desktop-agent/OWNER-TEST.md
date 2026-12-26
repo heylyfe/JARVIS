@@ -28,11 +28,12 @@ Use a normal, non-elevated user terminal throughout. No administrator rights, Wi
      "llama_url": "http://127.0.0.1:8080/v1/chat/completions",
      "llama_model": "LFM 3 1.7B",
      "timeout_ms": 30000,
+     "max_actions": 40,
      "send_screenshots": false
    }
    ```
 
-   To use another engine or a second, bigger model, see [Choose the model and the engine](VOICE-CONTROL.md#choose-the-model-and-the-engine). `llama_url` may instead be the server base URL `http://127.0.0.1:8080`; the agent appends `/v1/chat/completions`. Set `llama_model` to the name reported by your server if it differs. The URL is validated as `127.0.0.1` only and redirects are disabled. Environment overrides are `DESKTOP_AGENT_PLANNER`, `DESKTOP_AGENT_LLAMA_URL`, `DESKTOP_AGENT_LLAMA_MODEL`, `DESKTOP_AGENT_VISION_URL`, `DESKTOP_AGENT_VISION_MODEL`, `DESKTOP_AGENT_TIMEOUT_MS`, `DESKTOP_AGENT_SEND_SCREENSHOTS`, and `DESKTOP_AGENT_PRIMARY_SEND_SCREENSHOTS`.
+   To use another engine or a second, bigger model, see [Choose the model and the engine](VOICE-CONTROL.md#choose-the-model-and-the-engine). `llama_url` may instead be the server base URL `http://127.0.0.1:8080`; the agent appends `/v1/chat/completions`. Set `llama_model` to the name reported by your server if it differs. The URL is validated as `127.0.0.1` only and redirects are disabled. `max_actions` caps screen actions per task (default 40). Environment overrides are `DESKTOP_AGENT_PLANNER`, `DESKTOP_AGENT_LLAMA_URL`, `DESKTOP_AGENT_LLAMA_MODEL`, `DESKTOP_AGENT_VISION_URL`, `DESKTOP_AGENT_VISION_MODEL`, `DESKTOP_AGENT_TIMEOUT_MS`, `DESKTOP_AGENT_MAX_ACTIONS`, `DESKTOP_AGENT_SEND_SCREENSHOTS`, and `DESKTOP_AGENT_PRIMARY_SEND_SCREENSHOTS`.
 
    LFM 3 1.7B is a **text-only** model, so `send_screenshots` defaults to `false`. The agent sends frame metadata and the validated UIA table as text by default; capture still supplies the frame references used by Echo's executor. Only set `send_screenshots` to `true` (or `DESKTOP_AGENT_SEND_SCREENSHOTS=true`) when every selected image recipient explicitly accepts OpenAI `image_url` content. This is the shared consent boundary for every image recipient. Without a vision endpoint it retains the phase-3 meaning for the primary planner; with vision configured, the primary stays text-only unless you separately opt in as described below.
 
