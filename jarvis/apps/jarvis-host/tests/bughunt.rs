@@ -5,7 +5,7 @@
 
 use jarvis_host::{
     run_host_watched, FixedActivity, HostCoreAdapter, HostControl, HostRenderer, HostWatch,
-    MonitorSource, NoopHotkey, VoiceHost,
+    MonitorSource, NoopHotkey, QuietTts, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame};
 use jarvis_settings::settings::{JarvisSettings, Paths, QuietHoursConfig};
@@ -238,6 +238,101 @@ fn an_overdue_timer_in_quiet_hours_shows_the_pill_notice_without_speaking() {
         frames.iter().any(|frame| frame.dimmed),
         "quiet hours dim the pill"
     );
+}
+
+/// Scenario: a timer set while quiet hours are on. The confirmation is silent,
+/// and when the timer rings the pill shows it without a sound.
+#[test]
+fn a_timer_set_inside_quiet_hours_confirms_silently_and_rings_without_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::custom(
+        dir.path().join("Jarvis/settings.json"),
+        dir.path().join("Jarvis/models"),
+        None,
+    );
+    let (mut settings, _) = JarvisSettings::load(&paths).unwrap();
+    settings.quiet_hours = QuietHoursConfig {
+        enabled: true,
+        start: "22:00".into(),
+        end: "07:00".into(),
+    };
+    settings.save(&paths).unwrap();
+
+    // Set the timer the same way a voice command does, timed to ring in 400 ms.
+    let mut core = HostCoreAdapter::new().unwrap();
+    core.use_jarvis_paths(&paths);
+    let fake_now = chrono::Local::now() - chrono::Duration::minutes(5)
+        + chrono::Duration::milliseconds(400);
+    let answer = core
+        .timer_answer("set a timer for 5 minutes", fake_now)
+        .expect("a timer command");
+    assert_eq!(answer, "Timer set for 5 minutes.");
+    let timer_file = paths.config_file.parent().unwrap().join("voice-timers.json");
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&timer_file).unwrap()).unwrap();
+    assert_eq!(saved["timers"].as_array().unwrap().len(), 1);
+
+    let (tts, spoken) = mpsc::channel();
+    let raw_tts = Arc::new(RecordingTts { sender: tts });
+    let quiet = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tts: Arc<dyn TtsProvider> = Arc::new(QuietTts::new(raw_tts, Arc::clone(&quiet)));
+    let (started_sender, started) = mpsc::channel();
+    let host = VoiceHost::with_core(
+        config(),
+        Arc::new(BlockingInput {
+            started: started_sender,
+        }),
+        Arc::new(MockAsrProvider::new("unused", Language::English)),
+        Arc::new(core),
+        tts,
+        Arc::new(NullAudioOutput),
+        Box::new(DisabledWakeWord),
+    )
+    .unwrap();
+    let watch = HostWatch::new(paths)
+        .with_fixed_minute(23 * 60)
+        .with_quiet_flag(Arc::clone(&quiet));
+    let (control_sender, controls) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let mut renderer = TestRenderer::default();
+        let mut activity = FixedActivity::new(PolicyState::Normal);
+        let presence = FixedPresence(SystemPresence::Available);
+        let mut hotkey = NoopHotkey;
+        let result = run_host_watched(
+            host,
+            &mut renderer,
+            &mut activity,
+            &presence,
+            &mut hotkey,
+            PillConfig {
+                reduced_motion: true,
+                full_access: true,
+                ..PillConfig::default()
+            },
+            controls,
+            false,
+            Some(watch),
+        );
+        (result, renderer)
+    });
+    started.recv_timeout(Duration::from_secs(1)).unwrap();
+    thread::sleep(Duration::from_millis(800));
+    control_sender.send(HostControl::Quit).unwrap();
+    let (result, renderer) = handle.join().unwrap();
+    result.unwrap();
+
+    let spoken: Vec<String> = spoken.try_iter().collect();
+    assert!(spoken.is_empty(), "quiet hours must stay silent: {spoken:?}");
+    assert!(
+        renderer.frames.iter().any(|frame| frame.dimmed),
+        "quiet hours dim the pill"
+    );
+    let notices = notices(&renderer.frames);
+    assert!(
+        notices.iter().any(|text| text == "Timer finished"),
+        "a timer set in quiet hours must still ring on the pill: {notices:?}"
+    );
+    assert!(quiet.load(std::sync::atomic::Ordering::Acquire));
 }
 
 /// Scenario: a timer saved but not fired before a restart must not fire twice.

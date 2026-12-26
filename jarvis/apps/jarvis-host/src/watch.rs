@@ -54,6 +54,15 @@ impl HostWatch {
         self
     }
 
+    /// Minute source for tests that move the clock, such as across midnight.
+    pub fn with_clock<F>(mut self, clock: F) -> Self
+    where
+        F: Fn() -> u16 + Send + 'static,
+    {
+        self.clock = Box::new(clock);
+        self
+    }
+
     /// The host TTS wrapper reads this flag to mute speech in quiet hours.
     pub fn with_quiet_flag(mut self, flag: Arc<AtomicBool>) -> Self {
         self.quiet_flag = Some(flag);
@@ -250,6 +259,51 @@ mod tests {
         assert!(!fourth.quiet);
         assert!(!flag.load(Ordering::Acquire));
         assert!((0..1440).contains(&local_minute_of_day()));
+    }
+
+    #[test]
+    fn quiet_hours_crossing_midnight_follow_the_clock_and_clear_at_the_end() {
+        use std::sync::atomic::AtomicU16;
+
+        let (paths, _dir) = temp_paths();
+        set_quiet(
+            &paths,
+            QuietHoursConfig {
+                enabled: true,
+                start: "22:00".to_string(),
+                end: "07:00".to_string(),
+            },
+        );
+        let minute = Arc::new(AtomicU16::new(21 * 60 + 59));
+        let flag = Arc::new(AtomicBool::new(false));
+        let clock = Arc::clone(&minute);
+        let mut watch = HostWatch::new(paths)
+            .with_clock(move || clock.load(Ordering::SeqCst))
+            .with_quiet_flag(Arc::clone(&flag));
+        let t0 = Instant::now();
+
+        assert!(!watch.poll(t0).quiet, "21:59 is before quiet hours");
+        assert!(!flag.load(Ordering::Acquire));
+        let steps = [
+            (22 * 60, true),
+            (23 * 60 + 59, true),
+            (0, true),
+            (6 * 60 + 59, true),
+            (7 * 60, false),
+            (12 * 60, false),
+            (0, true),
+        ];
+        for (step, (minute_of_day, want)) in steps.into_iter().enumerate() {
+            minute.store(minute_of_day, Ordering::SeqCst);
+            let update = watch.poll(t0 + WATCH_POLL * (step as u32 + 1));
+            assert_eq!(update.quiet, want, "quiet state at minute {minute_of_day}");
+            assert_eq!(
+                flag.load(Ordering::Acquire),
+                want,
+                "speech flag at minute {minute_of_day}"
+            );
+            assert!(update.notices.is_empty());
+        }
     }
 
     #[test]
