@@ -1,8 +1,10 @@
-use desktop_agent::session::{Session, SessionHandle};
+use desktop_agent::planner::{PlannerConfig, PlannerKind};
+use desktop_agent::session::{self, Session, SessionHandle};
 use desktop_agent::vision::VisionResolver;
 use desktop_agent::{
     Brain, EchoSettings, LinesPlanner, LlamaServerPlanner, LocalState, PlanContext, Planner,
 };
+use freefall_client_core::disclosure;
 use freefall_client_core::fakes::{self, FakeConfirmer, FakeHandles};
 use freefall_client_core::overlay::{Ink, Overlay};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
@@ -2111,4 +2113,29 @@ fn instant_command_on_a_risky_name_asks_first() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     harness.close();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_pinned_client_is_told_that_a_local_planner_names_no_one() {
+    let listener = session::bind(0).expect("a free port");
+    let url = format!(
+        "ws://127.0.0.1:{}/v1/session",
+        listener.local_addr().expect("an address").port()
+    );
+    let config = PlannerConfig {
+        planner: PlannerKind::Local,
+        ..PlannerConfig::default()
+    };
+    let settings = std::env::temp_dir().join("desktop-agent-no-settings.json");
+    std::thread::spawn(move || session::serve(listener, config, Some(settings)));
+    let transport = WsTransport::connect(&url, Duration::from_secs(5)).expect("a connection");
+    let (backends, _handles) = fakes::backends(Some(APP));
+    let mut client = Client::new(
+        ClientConfig::new("freefall-windows/0.3"),
+        transport,
+        backends,
+    );
+    let created = client.start(Duration::from_secs(5)).expect("a session");
+    assert!(disclosure::recipients(&created, &|_| None).is_empty());
+    assert!(disclosure::line(&created, &|_| None).starts_with("hosted services: none"));
 }

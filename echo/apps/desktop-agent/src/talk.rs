@@ -193,7 +193,7 @@ impl Talk {
         if !done.is_empty() {
             text.push_str(&format!("Already done:\n{done}\n"));
         }
-        text + "Next command?"
+        text + small::button_hint(&self.task) + "Next command?"
     }
 
     fn small_news(&self, context: &PlanContext, items: &BTreeMap<i64, String>) -> String {
@@ -217,6 +217,7 @@ impl Talk {
             text.push('\n');
         }
         let task = in_a_row(without_words(&self.task));
+        text.push_str(small::button_hint(&task));
         text + &format!("Task: {task}. Next command?")
     }
 

@@ -101,6 +101,20 @@ mod tests {
         assert!(SYSTEM_PROMPT.contains("have not tried"));
         assert!(SYSTEM_PROMPT.contains("finish step: done"));
     }
+
+    #[test]
+    fn only_a_button_that_is_not_named_gets_the_hint() {
+        for task in [
+            "press the button",
+            "Click a button.",
+            "appuie sur le bouton",
+        ] {
+            assert!(!button_hint(task).is_empty(), "{task}");
+        }
+        for task in ["press the Save button", "open the Recycle Bin", "button up"] {
+            assert!(button_hint(task).is_empty(), "{task}");
+        }
+    }
 }
 
 /// The grammar for one command. With `table`, a click can only name an item
@@ -132,4 +146,25 @@ pub(crate) fn grammar(table: Option<&ElementTable>) -> String {
          line ::= \"click @\" name | \"type \" text | \"press \" combo | \"open \" short | \"wait 3000\" | \"say \" text | \"done \" text\n\
          name ::= {names}\n{rules}\n"
     )
+}
+
+/// One more line for "press the button": without it LFM 3 1.7B clicked the
+/// first name on the screen, a field. Only for such a request, because the same
+/// words in every question made it pick wrong items elsewhere.
+pub(crate) fn button_hint(task: &str) -> &'static str {
+    let words: Vec<String> = task
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let said = words.windows(2).any(|two| {
+        matches!(
+            (two[0].as_str(), two[1].as_str()),
+            ("the" | "a", "button") | ("le" | "un", "bouton")
+        )
+    });
+    match said {
+        true => "\"the button\" is an item listed as button.\n",
+        false => "",
+    }
 }

@@ -113,6 +113,10 @@ impl VisionResolver for LlamaVisionResolver {
     }
 }
 
+/// The desktop with its icons switched off looks like this: nothing to name.
+const NOTHING_LISTED: &str = ". No item on the screen was listed. On the desktop, check that \
+    its icons are shown: right-click it, then View, Show desktop icons";
+
 pub(crate) struct NamedClickResolver<'context, 'vision, 'object> {
     context: &'context PlanContext,
     vision: Option<&'vision mut (dyn VisionResolver + 'object)>,
@@ -153,9 +157,14 @@ impl<'context, 'vision, 'object> NamedClickResolver<'context, 'vision, 'object> 
             None => None,
         };
         let Some((x, y)) = point else {
-            return Err(format!(
+            let mut error = format!(
                 "could not resolve {target:?} through UI Automation or the configured local vision fallback"
-            ));
+            );
+            let elements = self.context.elements.as_ref();
+            if elements.is_none_or(|table| table.elements.is_empty()) {
+                error.push_str(NOTHING_LISTED);
+            }
+            return Err(error);
         };
         // The point alone loses the name the safety gate has to judge.
         if crate::risk::risky(&target) {
@@ -201,4 +210,45 @@ pub fn build(config: &PlannerConfig) -> Result<Option<Box<dyn VisionResolver>>, 
         )?
         .with_screenshots(config.send_screenshots),
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_miss_on_an_empty_desktop_explains_hidden_icons() {
+        let context = PlanContext::default();
+        let mut cache = UiaCache::default();
+        let mut resolver = NamedClickResolver::new(&context, None, &mut cache);
+        let error = resolver
+            .resolve_line("click @\"Recycle Bin\"")
+            .expect_err("nothing is listed");
+        assert!(error.contains("Show desktop icons"), "{error}");
+    }
+
+    #[test]
+    fn a_miss_with_items_listed_does_not_blame_hidden_icons() {
+        use serde_json::json;
+        let mut store = freefall_lines::elements::ElementStore::default();
+        let value = json!({
+            "table": "t1",
+            "frame_seq": 1,
+            "frame": [400, 300],
+            "elements": [{"n": 1, "role": "button", "title": "Other", "x": 0, "y": 10, "w": 40, "h": 8}]
+        });
+        store
+            .receive(value.as_object().expect("an object"))
+            .expect("a table");
+        let context = PlanContext {
+            elements: store.for_frame(400, 300).cloned(),
+            ..PlanContext::default()
+        };
+        let mut cache = UiaCache::default();
+        let mut resolver = NamedClickResolver::new(&context, None, &mut cache);
+        let error = resolver
+            .resolve_line("click @\"Recycle Bin\"")
+            .expect_err("nothing matched");
+        assert!(!error.contains("desktop icons"), "{error}");
+    }
 }

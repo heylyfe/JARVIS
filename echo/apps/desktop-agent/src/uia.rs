@@ -135,22 +135,32 @@ fn has_target(element: &Map<String, Value>, target: &str) -> bool {
             .any(|candidate| normalize(candidate) == target)
 }
 
+/// Roles that only show something.
+pub(crate) fn is_passive(element: &Map<String, Value>) -> bool {
+    matches!(
+        element.get("role").and_then(Value::as_str),
+        Some("text" | "image" | "document")
+    )
+}
+
 pub fn find_unique(table: Option<&ElementTable>, target: &str) -> UiaMatch {
     let Some(table) = table else {
         return UiaMatch::Missing;
     };
     let target = normalize(target);
-    let mut matches = table
+    let mut matches: Vec<_> = table
         .elements
         .iter()
-        .filter(|(_, element)| has_target(element, &target));
-    let Some((number, _)) = matches.next() else {
-        return UiaMatch::Missing;
-    };
-    if matches.next().is_some() {
-        UiaMatch::Ambiguous
-    } else {
-        UiaMatch::Unique(*number)
+        .filter(|(_, element)| has_target(element, &target))
+        .collect();
+    // The label beside a field has its name; the field is what was meant.
+    if matches.iter().any(|(_, element)| !is_passive(element)) {
+        matches.retain(|(_, element)| !is_passive(element));
+    }
+    match matches[..] {
+        [] => UiaMatch::Missing,
+        [(number, _)] => UiaMatch::Unique(*number),
+        _ => UiaMatch::Ambiguous,
     }
 }
 
@@ -307,4 +317,38 @@ pub fn parse_named_click(line: &str) -> Result<Option<String>, String> {
 
 pub fn named_click_limit() -> usize {
     MAX_NAMED_CLICKS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn table(items: &[(&str, &str)]) -> ElementTable {
+        let elements: Vec<_> = (1..)
+            .zip(items)
+            .map(|(n, (role, title))| {
+                json!({"n": n, "role": role, "title": title, "x": 0, "y": 10 * n, "w": 40, "h": 8})
+            })
+            .collect();
+        let mut store = freefall_lines::elements::ElementStore::default();
+        let value =
+            json!({"table": "t1", "frame_seq": 1, "frame": [400, 300], "elements": elements});
+        store
+            .receive(value.as_object().expect("an object"))
+            .expect("a table");
+        store.for_frame(400, 300).expect("a table").clone()
+    }
+
+    #[test]
+    fn a_label_does_not_compete_with_the_field_it_names() {
+        let screen = table(&[("field", "Name"), ("button", "Press me"), ("text", "Name")]);
+        assert_eq!(find_unique(Some(&screen), "name"), UiaMatch::Unique(1));
+        let labels = table(&[("text", "Name"), ("text", "Name")]);
+        assert_eq!(find_unique(Some(&labels), "Name"), UiaMatch::Ambiguous);
+        let buttons = table(&[("button", "OK"), ("button", "OK"), ("text", "OK")]);
+        assert_eq!(find_unique(Some(&buttons), "OK"), UiaMatch::Ambiguous);
+        let words = table(&[("text", "Continue")]);
+        assert_eq!(find_unique(Some(&words), "Continue"), UiaMatch::Unique(1));
+    }
 }

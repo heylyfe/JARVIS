@@ -389,7 +389,17 @@ fn serve_connection(
     let max_actions = config.max_actions;
     let planner = config.build()?;
     let vision = crate::vision::build(&config)?;
-    serve_one_inner(stream, planner, vision, settings, owner_token, handle, max_actions)
+    let recipient = Some(config.recipient());
+    serve_one_inner(
+        stream,
+        planner,
+        vision,
+        settings,
+        owner_token,
+        handle,
+        max_actions,
+        recipient,
+    )
 }
 
 pub fn serve_one(
@@ -406,6 +416,7 @@ pub fn serve_one(
         owner_token,
         None,
         DEFAULT_MAX_ACTIONS,
+        None,
     )
 }
 
@@ -424,6 +435,7 @@ pub fn serve_one_with_handle(
         owner_token,
         Some(handle),
         DEFAULT_MAX_ACTIONS,
+        None,
     )
 }
 
@@ -435,9 +447,10 @@ fn serve_one_inner(
     owner_token: Option<OwnerToken>,
     handle: Option<SessionHandle>,
     max_actions: usize,
+    recipient: Option<String>,
 ) -> Result<(), String> {
     let transport = ServerTransport::accept(stream)?;
-    match handle {
+    let mut session = match handle {
         Some(handle) => Session::with_handle_and_vision(
             transport,
             planner,
@@ -445,13 +458,11 @@ fn serve_one_inner(
             settings,
             owner_token,
             handle,
-        )
-        .with_max_actions(max_actions)
-        .run(),
-        None => Session::with_vision(transport, planner, vision, settings, owner_token)
-            .with_max_actions(max_actions)
-            .run(),
-    }
+        ),
+        None => Session::with_vision(transport, planner, vision, settings, owner_token),
+    };
+    session.recipient = recipient;
+    session.with_max_actions(max_actions).run()
 }
 
 pub struct Session<T: Transport> {
@@ -470,6 +481,8 @@ pub struct Session<T: Transport> {
     /// How to listen for the person's mouse during a Drive task.
     start_watch: StartWatch,
     owner_token: Option<OwnerToken>,
+    /// Who the configured planner sends to; None for a planner handed in.
+    recipient: Option<String>,
     session_id: Option<String>,
     mode: ClientMode,
     started: Instant,
@@ -1042,6 +1055,7 @@ impl<T: Transport> Session<T> {
             max_actions: DEFAULT_MAX_ACTIONS,
             start_watch: Box::new(Watch::start),
             owner_token,
+            recipient: None,
             session_id: None,
             mode: ClientMode::Guide,
             started: Instant::now(),
@@ -1243,10 +1257,12 @@ impl<T: Transport> Session<T> {
             &protocol::SessionCreated {
                 session: self.session_id.clone().unwrap_or_default(),
                 brain: "desktop-agent/0.3".into(),
-                provider: None,
-                decider: None,
-                stt: None,
-                voice_local: None,
+                // So the client can say who receives the screen: the safety
+                // gate is local rules, and no audio comes through here.
+                provider: self.recipient.clone(),
+                decider: self.recipient.as_ref().map(|_| "local".into()),
+                stt: self.recipient.as_ref().map(|_| "off".into()),
+                voice_local: self.recipient.as_ref().map(|_| true),
                 owner_proof,
             },
         )?;

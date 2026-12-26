@@ -198,6 +198,46 @@ impl PlannerConfig {
         Ok(self)
     }
 
+    /// Who receives the task and screen, as Echo's client reads a planner
+    /// spec: "none" or "local" stays on this PC, anything else is named in its
+    /// consent question. The client lowercases it and cuts at a colon.
+    pub fn recipient(&self) -> String {
+        let engines: Vec<(Engine, &str)> = match self.planner {
+            PlannerKind::Lines => return "none".into(),
+            PlannerKind::Mistral => return "mistral".into(),
+            PlannerKind::Local => std::iter::once((self.engine, self.llama_url.as_str()))
+                .chain(self.big.iter().map(|big| (big.engine, big.url.as_str())))
+                .collect(),
+        };
+        let mut names: Vec<String> = Vec::new();
+        for (engine, url) in engines.into_iter().filter(|(e, _)| e.is_cloud()) {
+            let name = match engine {
+                Engine::ClaudeCode | Engine::ClaudeApi => "anthropic".to_string(),
+                Engine::Codex | Engine::OpenAiApi => "openai".to_string(),
+                Engine::MistralApi => "mistral".to_string(),
+                Engine::Cli => format!(
+                    "the service behind {}",
+                    url.split_whitespace().next().unwrap_or("your CLI")
+                ),
+                _ => url
+                    .split_once("://")
+                    .map_or(url, |(_, rest)| rest)
+                    .split(['/', ':'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            let name = name.replace(':', " ");
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        match names.is_empty() {
+            true => "local".into(),
+            false => names.join(" and "),
+        }
+    }
+
     pub fn primary_send_screenshots(&self) -> bool {
         self.send_screenshots
             && self
@@ -1344,5 +1384,31 @@ mod tests {
             assert!(!default.contains("invoice"), "{default}");
             assert!(sent(true, streaming).contains("Bob's invoice"));
         }
+    }
+}
+
+#[cfg(test)]
+mod recipient_tests {
+    use super::*;
+
+    #[test]
+    fn only_engines_outside_this_pc_are_named() {
+        let mut config = PlannerConfig {
+            planner: PlannerKind::Local,
+            ..PlannerConfig::default()
+        };
+        assert_eq!(config.recipient(), "local");
+        config.big = Some(BigModel {
+            engine: Engine::ClaudeCode,
+            ..BigModel::default()
+        });
+        assert_eq!(config.recipient(), "anthropic");
+        config.engine = Engine::OtherApi;
+        config.llama_url = "https://openrouter.ai:443/api/v1".into();
+        assert_eq!(config.recipient(), "openrouter.ai and anthropic");
+        config.planner = PlannerKind::Mistral;
+        assert_eq!(config.recipient(), "mistral");
+        config.planner = PlannerKind::Lines;
+        assert_eq!(config.recipient(), "none");
     }
 }
