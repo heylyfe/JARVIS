@@ -36,7 +36,7 @@ A picture you chose in Windows afterwards is yours: **Put mine back** leaves it 
 
 - A slideshow or Windows Spotlight is switched off by a change, as in Windows' own settings. The last picture comes back; the slideshow or Spotlight has to be turned on again in Settings. The app says so.
 - One picture for all monitors.
-- An IT policy that fixes the lock screen wins; the app shows Windows' message.
+- An IT policy that fixes the lock screen wins; the app says the lock screen did not change.
 
 ## Checked
 

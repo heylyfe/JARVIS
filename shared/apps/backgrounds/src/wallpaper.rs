@@ -146,6 +146,29 @@ fn set_lock_picture(picture: &Path) -> Win<()> {
     LockScreen::SetImageFileAsync(&file)?.join()
 }
 
+fn lock_print() -> Option<u64> {
+    on_lock_screen().map(|bytes| print_of(&bytes))
+}
+
+/// Whether the lock screen took the picture with this print. Windows can
+/// report an error ("Class not registered") for a change it has made, so
+/// after an error what the lock screen shows decides.
+fn took(want: Option<u64>, show: impl Fn() -> Option<u64>, set: impl FnOnce() -> Win<()>) -> bool {
+    let before = show();
+    if want.is_some() && before == want {
+        return true;
+    }
+    if set().is_ok() {
+        return true;
+    }
+    let after = show();
+    after.is_some() && (after == want || (before.is_some() && after != before))
+}
+
+fn print_of_file(picture: &Path) -> Option<u64> {
+    std::fs::read(picture).ok().map(|bytes| print_of(&bytes))
+}
+
 /// Puts `picture` on the lock screen.
 pub fn use_on_lock_screen(folder: &Folder, picture: &Path) -> Result<String, String> {
     let mut before = folder.read().map_err(|e| e.to_string())?;
@@ -156,11 +179,15 @@ pub fn use_on_lock_screen(folder: &Folder, picture: &Path) -> Result<String, Str
         before.lock = Some(Lock { copy, ours: 0 });
         folder.write(&before).map_err(|e| e.to_string())?;
     }
-    set_lock_picture(picture).map_err(words)?;
+    let want = print_of_file(picture);
+    if !took(want, lock_print, || set_lock_picture(picture)) {
+        return Err(format!(
+            "your lock screen picture did not change. You can choose it in {ELSEWHERE}."
+        ));
+    }
     // Windows may store it in its own way, so the print is of what it shows.
-    let shown = lock_picture().map_err(words)?;
     let lock = before.lock.as_mut().expect("set above");
-    lock.ours = print_of(&shown);
+    lock.ours = lock_print().unwrap_or(0);
     let kept = lock.copy.is_some();
     folder.write(&before).map_err(|e| e.to_string())?;
     Ok(if kept {
@@ -171,38 +198,82 @@ pub fn use_on_lock_screen(folder: &Folder, picture: &Path) -> Result<String, Str
 }
 
 /// Puts back what was there. A picture chosen in Windows since then stays.
+/// The desktop and the lock screen are each tried, whatever the other does;
+/// a part that fails is remembered, so it can be tried again.
 pub fn put_back(folder: &Folder) -> Result<String, String> {
     let mut before = folder.read().map_err(|e| e.to_string())?;
-    let mut told: Vec<String> = Vec::new();
-    if let Some(desktop) = before.desktop.take() {
-        let desk = Desk::open().map_err(words)?;
-        let lost = restore_desktop(&desk, folder, &desktop).map_err(words)?;
-        told.push(if lost {
-            format!("One desktop picture is gone. Choose another in {ELSEWHERE}.")
-        } else if desktop.slideshow {
-            format!("Your desktop picture is back. Turn your slideshow on again in {ELSEWHERE}.")
-        } else {
-            "Your desktop is back.".into()
-        });
-        folder.write(&before).map_err(|e| e.to_string())?;
-    }
-    if let Some(lock) = before.lock.take() {
-        let shown = lock_picture().ok().map(|bytes| print_of(&bytes));
-        let still_ours = lock.shows(shown);
-        match lock.copy.filter(|copy| copy.exists()) {
-            _ if !still_ours => {}
-            Some(copy) => {
-                set_lock_picture(&copy).map_err(words)?;
-                told.push("Your lock screen is back. If it changed by itself every day, choose Windows Spotlight in Settings again.".into());
-            }
-            None => told.push(format!("Choose your lock screen in {ELSEWHERE}.")),
+    let mut parts = Vec::new();
+    if let Some(desktop) = &before.desktop {
+        let done = Desk::open().and_then(|desk| restore_desktop(&desk, folder, desktop));
+        let part = desktop_words(done.ok(), desktop.slideshow);
+        if part.is_ok() {
+            before.desktop = None;
         }
-        folder.write(&before).map_err(|e| e.to_string())?;
+        parts.push(part.map(Some));
     }
+    if let Some(lock) = &before.lock {
+        let part = restore_lock(lock, lock_print, set_lock_picture);
+        if part.is_ok() {
+            before.lock = None;
+        }
+        parts.push(part);
+    }
+    if folder.write(&before).is_err() {
+        parts.push(Err(
+            "What is left to put back could not be saved, so this button stays on.".into(),
+        ));
+    }
+    Ok(report(parts))
+}
+
+/// One sentence for each part, the ones that failed included.
+fn report(parts: Vec<Result<Option<String>, String>>) -> String {
+    let told = parts.into_iter().filter_map(|part| match part {
+        Ok(words) => words,
+        Err(words) => Some(words),
+    });
+    let told = told.collect::<Vec<_>>().join(" ");
     if told.is_empty() {
-        told.push("Nothing to put back.".into());
+        "Nothing to put back.".into()
+    } else {
+        told
     }
-    Ok(told.join(" "))
+}
+
+/// `lost` is `None` when Windows would not put the desktop back.
+fn desktop_words(lost: Option<bool>, slideshow: bool) -> Result<String, String> {
+    match lost {
+        None => Err(format!(
+            "Your desktop picture could not be put back. Try again, or choose it in {ELSEWHERE}."
+        )),
+        Some(true) => Ok(format!(
+            "One desktop picture is gone. Choose another in {ELSEWHERE}."
+        )),
+        Some(false) if slideshow => Ok(format!(
+            "Your desktop picture is back. Turn your slideshow on again in {ELSEWHERE}."
+        )),
+        Some(false) => Ok("Your desktop is back.".into()),
+    }
+}
+
+fn restore_lock(
+    lock: &Lock,
+    show: impl Fn() -> Option<u64>,
+    set: impl FnOnce(&Path) -> Win<()>,
+) -> Result<Option<String>, String> {
+    if !lock.shows(show()) {
+        return Ok(None);
+    }
+    let Some(copy) = lock.copy.as_deref().filter(|copy| copy.exists()) else {
+        return Ok(Some(format!("Choose your lock screen in {ELSEWHERE}.")));
+    };
+    if took(print_of_file(copy), show, || set(copy)) {
+        Ok(Some("Your lock screen is back. If it changed by itself every day, choose Windows Spotlight in Settings again.".into()))
+    } else {
+        Err(format!(
+            "Your lock screen picture could not be put back. Try again, or choose it in {ELSEWHERE}."
+        ))
+    }
 }
 
 /// Says whether a picture could not be put back.
@@ -218,6 +289,7 @@ fn restore_desktop(desk: &Desk, folder: &Folder, before: &Desktop) -> Win<bool> 
         return Ok(false);
     }
     let mut lost = false;
+    let mut failed = Ok(());
     unsafe {
         desk.0
             .SetPosition(shell::DESKTOP_WALLPAPER_POSITION(before.position))?;
@@ -234,16 +306,24 @@ fn restore_desktop(desk: &Desk, folder: &Folder, before: &Desktop) -> Win<bool> 
         }
         for screen in screens {
             let monitor = HSTRING::from(&screen.monitor);
-            match screen.best() {
-                Some(path) => desk.0.SetWallpaper(&monitor, &HSTRING::from(&*path))?,
-                None if screen.picture.is_empty() => {
-                    desk.0.SetWallpaper(&monitor, &HSTRING::new())?;
+            let picture = match screen.best() {
+                Some(path) => HSTRING::from(&*path),
+                None if screen.picture.is_empty() => HSTRING::new(),
+                None => {
+                    lost = true;
+                    continue;
                 }
-                None => lost = true,
+            };
+            if let Err(error) = desk.0.SetWallpaper(&monitor, &picture) {
+                // A screen that is unplugged (or a virtual one that is off)
+                // has no place on the desktop; there is nothing to show there.
+                if desk.0.GetMonitorRECT(&monitor).is_ok() {
+                    failed = Err(error);
+                }
             }
         }
     }
-    Ok(lost)
+    failed.map(|()| lost)
 }
 
 /// Whether there is something to put back.
@@ -339,6 +419,69 @@ mod tests {
         fn Enable(&self, _: BOOL) -> Win<()> {
             Err(Error::from(E_NOTIMPL))
         }
+    }
+
+    #[test]
+    fn a_part_that_fails_is_named_and_the_others_are_still_told() {
+        assert_eq!(report(vec![]), "Nothing to put back.");
+        assert_eq!(report(vec![Ok(None)]), "Nothing to put back.");
+        let told = report(vec![
+            desktop_words(Some(false), false).map(Some),
+            Err("Your lock screen picture could not be put back.".into()),
+        ]);
+        assert_eq!(
+            told,
+            "Your desktop is back. Your lock screen picture could not be put back."
+        );
+        let failed = desktop_words(None, true).unwrap_err();
+        assert!(failed.starts_with("Your desktop picture could not be put back."));
+    }
+
+    #[test]
+    fn an_error_for_a_change_that_was_made_is_not_a_failure() {
+        use std::cell::Cell;
+        let refuse = || Err(Error::from(windows::Win32::Foundation::REGDB_E_CLASSNOTREG));
+        let shown = Cell::new(1);
+        let show = || Some(shown.get());
+        // The call fails and nothing changes.
+        assert!(!took(Some(2), show, refuse));
+        // The call fails, though the picture is there now (or a re-saved one).
+        for now in [2, 3] {
+            shown.set(1);
+            assert!(took(Some(2), show, || {
+                shown.set(now);
+                refuse()
+            }));
+        }
+        // It is there already, so Windows is not asked.
+        shown.set(2);
+        assert!(took(Some(2), show, || panic!("asked")));
+        // Nothing to read back: believe the error.
+        assert!(!took(Some(2), || None, refuse));
+    }
+
+    #[test]
+    fn the_lock_screen_is_forgotten_only_once_it_is_back() {
+        let copy = std::env::temp_dir().join(format!("backgrounds-lock-{}", std::process::id()));
+        std::fs::write(&copy, b"old").unwrap();
+        let lock = Lock {
+            copy: Some(copy.clone()),
+            ours: 0,
+        };
+        let refuse = |_: &Path| Err(Error::from(E_NOTIMPL));
+        let other = || Some(1);
+        let failed = restore_lock(&lock, other, refuse).unwrap_err();
+        assert!(failed.starts_with("Your lock screen picture could not be put back."));
+        // The old picture already shows, so there is nothing to ask for.
+        let back = restore_lock(&lock, || Some(print_of(b"old")), refuse).unwrap();
+        assert!(back.unwrap().starts_with("Your lock screen is back."));
+        // A picture chosen in Windows since then stays.
+        let chosen = Lock {
+            copy: Some(copy.clone()),
+            ours: 7,
+        };
+        assert_eq!(restore_lock(&chosen, other, refuse), Ok(None));
+        std::fs::remove_file(copy).unwrap();
     }
 
     #[test]
