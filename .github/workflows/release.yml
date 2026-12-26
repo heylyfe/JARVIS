@@ -224,7 +224,29 @@ jobs:
             echo "the French model must not be in the release stage" >&2
             exit 1
           fi
-          (cd "$stage" && zip -9 "../Jarvis-${{ github.ref_name }}-linux-x64.zip" ./*)
+          (cd "$stage" && zip -9 -r "../Jarvis-${{ github.ref_name }}-linux-x64.zip" ./*)
+          python3 - "$PWD/dist/Jarvis-${GITHUB_REF_NAME}-linux-x64.zip" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              bad = z.testzip()
+              if bad is not None:
+                  raise SystemExit(f"corrupt zip member: {bad}")
+              names = {i.filename for i in z.infolist() if not i.is_dir()}
+          required = {
+              "install.sh", "uninstall.sh", "jarvis-settings", "jarvis-settings-window",
+              "jarvis-host", "jarvis-host.bin", "jarvis-pill-demo", "desktop-agent",
+              "README.txt", "THIRD_PARTY.md", "ECHO.md",
+              "TINYASR-LICENSE", "ESPEAK-NG-LICENSE", "SILERO-VAD-LICENSE",
+              "voice/tinyasr-worker", "voice/espeak-ng-worker",
+              "voice/en-ru-uk.tzf", "voice/silero_vad.onnx",
+          }
+          missing = sorted(required - names)
+          if missing:
+              raise SystemExit(f"Linux zip is missing: {missing}")
+          if "voice/fr-de.tzf" in names:
+              raise SystemExit("Linux zip must not contain voice/fr-de.tzf")
+          print("Linux zip contents verified:", len(names), "files")
+          PY
           ls -l "$stage" "$stage/voice"
 
       - name: Upload Linux zip
