@@ -1,18 +1,19 @@
 use desktop_agent::control::ControlClient;
 use jarvis_core::llama_server::{LlamaDevice, LlamaServerConfig, LlamaServerProvider};
 use jarvis_core::model::{ModelRole, ModelSpec};
+#[cfg(windows)]
+use jarvis_host::{engines_memory, OwnEngines, ResourceEngineActivity, WithSession};
 use jarvis_host::{
     load_host_settings, look_for_engine_updates, platform_hotkey, platform_panic_hotkey,
     run_host_watched, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter,
     HostRenderer, HostSettings, HostWatch, HotkeyBackend, NoopHotkey, NoteVault, QuietTts,
     VoiceAppTable, VoiceHost, ECHO_PANIC_HOTKEY,
 };
+
 #[cfg(feature = "native-audio")]
 use jarvis_host::RestartingTtsProvider;
 #[cfg(not(feature = "native-audio"))]
 use jarvis_host::{ConsoleTts, SilentAudioInput};
-#[cfg(windows)]
-use jarvis_host::{ResourceEngineActivity, WithSession};
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::MockAsrProvider;
 #[cfg(feature = "native-audio")]
@@ -369,7 +370,17 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         core.attach_desktop_agent(Arc::new(agent))
     }
     .map_err(|error| error.to_string())?;
-    let mut activity = live_activity(options.game_allowlist.as_deref())?;
+    let engines: Vec<PathBuf> = [
+        options.tinyasr_worker.as_ref(),
+        options.espeak_worker.as_ref(),
+        options.pocket_tts.as_ref(),
+        options.llama.server.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
+    let mut activity = live_activity(options.game_allowlist.as_deref(), &engines)?;
     #[cfg(not(windows))]
     eprintln!("Game and resource sensors are Windows-only; JARVIS runs without them on Linux.");
     let (input, output) = live_audio()?;
@@ -820,7 +831,10 @@ fn live_audio() -> Result<AudioPair, String> {
 }
 
 #[cfg(windows)]
-fn live_activity(allowlist: Option<&Path>) -> Result<impl ActivityPoll, String> {
+fn live_activity(
+    allowlist: Option<&Path>,
+    engines: &[PathBuf],
+) -> Result<impl ActivityPoll, String> {
     let sensors = WindowsSensorSource::new(SensorOptions {
         game_allowlist: match allowlist {
             Some(path) => read_allowlist(path)?,
@@ -828,17 +842,17 @@ fn live_activity(allowlist: Option<&Path>) -> Result<impl ActivityPoll, String> 
         },
         ..SensorOptions::default()
     })?;
+    // JARVIS's own models must not count as other programs taking memory.
+    let engines = engines.to_vec();
+    let sensors = OwnEngines::new(sensors, move || engines_memory(&engines));
+    let memory = sensors.seen();
     let own = ResourceEngineActivity::new(PolicyConfig::default(), sensors)?;
     session_core::listen(|_| {});
-    Ok(WithSession::new(
-        own,
-        session_core::gaming,
-        session_core::performance,
-    ))
+    Ok(WithSession::new(own, session_core::gaming, session_core::performance).with_memory(memory))
 }
 
 #[cfg(not(windows))]
-fn live_activity(_allowlist: Option<&Path>) -> Result<FixedActivity, String> {
+fn live_activity(_allowlist: Option<&Path>, _engines: &[PathBuf]) -> Result<FixedActivity, String> {
     // Windows-only sensors and Session. JARVIS still runs: quick answers,
     // models and typed console commands work, without game detection.
     Ok(FixedActivity::new(PolicyState::Normal))

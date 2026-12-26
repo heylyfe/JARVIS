@@ -2,6 +2,11 @@ use resource_engine::{PolicyConfig, PolicyEngine, PolicyState, SensorSource};
 
 pub trait ActivityPoll {
     fn poll(&mut self) -> Result<PolicyState, String>;
+
+    /// Why the last `poll` did not say Normal, in a few plain words.
+    fn why(&self) -> Option<String> {
+        None
+    }
 }
 
 pub struct ResourceEngineActivity<S> {

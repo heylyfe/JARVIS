@@ -12,6 +12,7 @@ mod hotkey;
 mod media_control;
 mod model_keeper;
 mod notes;
+mod own_memory;
 mod pc_control;
 mod quick_answers;
 mod resource;
@@ -38,6 +39,9 @@ pub use hotkey::{
     platform_hotkey, platform_panic_hotkey, HotkeyBackend, NoopHotkey, ECHO_PANIC_HOTKEY,
 };
 pub use notes::{NoteReading, NoteVault, MAX_NOTE_CHARS};
+#[cfg(windows)]
+pub use own_memory::engines_memory;
+pub use own_memory::{OwnEngines, SeenMemory};
 pub use resource::{ActivityPoll, FixedActivity, ResourceEngineActivity, WithSession};
 pub use settings_bridge::{MonitorSource, SettingsMonitor};
 pub use supervision::{ConsoleTts, QuietTts, RestartingTtsProvider};

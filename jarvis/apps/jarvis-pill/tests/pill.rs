@@ -969,3 +969,21 @@ fn a_running_timer_stays_on_the_pill_and_counts_down() {
     model.tick(t2 + ms(500));
     assert_eq!(model.state(), PillState::Hidden);
 }
+
+#[test]
+fn an_error_says_what_failed() {
+    let t0 = Instant::now();
+    let mut model = PillModel::new(PillConfig::default(), t0);
+    let _ = model.apply(PillInput::Woken, t0);
+    let _ = model.apply(
+        PillInput::Failed {
+            reason: "Can't speak right now".into(),
+        },
+        t0,
+    );
+    let frame = model.frame(t0 + ms(500)).unwrap();
+    let colors = jarvis_pill::Colors::from_tokens();
+    let words = jarvis_pill::paint::pill_text(&frame, 1.0, &colors).unwrap();
+    assert_eq!(words.text, "Can't speak right now");
+    assert!(words.rect[2] - words.rect[0] > 180);
+}

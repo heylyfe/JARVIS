@@ -150,19 +150,30 @@ pub fn pill_notice_text(frame: &PillFrame, scale: f32, colors: &Colors) -> Optio
     })
 }
 
+/// The guest's name, or what failed, which the platform draws over [`paint`]'s
+/// canvas. That canvas must then be painted at full opacity.
 pub fn pill_text(frame: &PillFrame, scale: f32, colors: &Colors) -> Option<TextRun> {
-    let name = frame.guest.filter(|_| frame.state != PillState::Hidden)?;
+    let failed = frame
+        .error
+        .as_deref()
+        .filter(|_| frame.state == PillState::Error);
+    let name = failed.or(frame.guest.filter(|_| frame.state != PillState::Hidden))?;
+    // The reason takes the room right of the mark; the guest's edge still shows.
+    let (room, ink) = match failed {
+        Some(_) => (frame.shape.width - content_left(frame) - 12.0, colors.error),
+        None => (GUEST_WIDTH - 10.0, colors.guest),
+    };
     let left =
         canvas_size(scale).0 as f32 / 2.0 + (content_left(frame) - frame.shape.width / 2.0) * scale;
     let shown = frame.content_opacity.clamp(0.0, 1.0);
     let mix = |from: u8, to: u8| (from as f32 + (to as f32 - from as f32) * shown).round() as u8;
-    let (from, to) = (colors.surface, colors.guest);
+    let (from, to) = (colors.surface, ink);
     Some(TextRun {
         text: name.to_string(),
         rect: [
             left,
             TOP_MARGIN * scale,
-            left + (GUEST_WIDTH - 10.0) * scale,
+            left + room.max(0.0) * scale,
             (TOP_MARGIN + frame.shape.height) * scale,
         ]
         .map(|edge| edge.round() as i32),
@@ -300,7 +311,7 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
                 });
             }
         }
-        PillState::Error => {
+        PillState::Error if frame.error.is_none() => {
             let w = u(1.5);
             c.fill(colors.error, a, |x, y| {
                 capsule(x, y, mid, cy - u(7.0), mid, cy + u(2.0), w).min(circle(
@@ -310,7 +321,7 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
                 ))
             });
         }
-        PillState::Hidden => {}
+        PillState::Error | PillState::Hidden => {}
     }
     if frame.full_access {
         let (mx, my, radius) = if frame.state == PillState::Hidden {

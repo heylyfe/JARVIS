@@ -347,6 +347,7 @@ where
 {
     let mut activity_state = PolicyState::Gaming;
     let mut presence_state = SystemPresence::Available;
+    let mut announced = PolicyState::Normal;
     let mut last_activity = None;
     let mut last_presence = None;
     let mut pushed = initial_push_to_talk;
@@ -370,6 +371,10 @@ where
                 }
             }
             last_activity = Some(now);
+            if let Some(line) = rest_line(announced, activity_state, activity.why()) {
+                eprintln!("jarvis-host: {line}");
+            }
+            announced = activity_state;
         }
         if last_presence
             .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(200))
@@ -682,6 +687,22 @@ fn current_time_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// What to print when the language model and voice leave memory or come back.
+fn rest_line(before: PolicyState, now: PolicyState, why: Option<String>) -> Option<String> {
+    if before == now {
+        return None;
+    }
+    Some(match now {
+        PolicyState::Normal => {
+            "the language model and JARVIS's voice are loading again".to_string()
+        }
+        _ => format!(
+            "the language model and JARVIS's voice are resting: {}",
+            why.unwrap_or_else(|| "the PC needs its memory".to_string())
+        ),
+    })
+}
+
 fn forward_event(model: &mut PillModel, event: &VoiceEvent, now: Instant) {
     if let Some(notification) = apply_voice_event(model, event, now) {
         eprintln!("jarvis-host: {}", notification.body);
@@ -702,6 +723,21 @@ fn typed_input_notice(error: &VoiceError) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resting_and_loading_again_are_each_said_once() {
+        use PolicyState::{Normal, Pressure};
+        let low = Some("the PC is low on memory".to_string());
+        assert_eq!(rest_line(Normal, Normal, None), None);
+        assert_eq!(
+            rest_line(Normal, Pressure, low.clone()).unwrap(),
+            "the language model and JARVIS's voice are resting: the PC is low on memory"
+        );
+        assert_eq!(rest_line(Pressure, Pressure, low), None);
+        assert!(rest_line(Pressure, Normal, None)
+            .unwrap()
+            .ends_with("loading again"));
+    }
 
     #[test]
     fn an_over_8000_character_message_gets_a_plain_spoken_notice() {

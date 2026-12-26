@@ -31,7 +31,7 @@ What you say goes to the first of these that knows it:
 2. **Echo's command library**, see [voice control](../desktop-agent/VOICE-CONTROL.md). Without hands-on control, JARVIS tells you to say "Echo" first.
 3. **LFM 3**, for the rest. The first sentence is spoken while the model still writes the next one. After "summon Gemma", Gemma 4 answers instead, see [Summon Gemma](#summon-gemma).
 
-**LFM 3 stays loaded and rests by itself.** It loads and warms up when the host starts. It is unloaded whenever Resource Engine reports anything but Normal (a game, a heavy app, low memory, away), and loads again when the PC is free. While it rests, 1 and 2 still work, and JARVIS says that it is resting for the rest. The check runs in `src/model_keeper.rs`.
+**LFM 3 stays loaded and rests by itself.** It loads and warms up when the host starts. It is unloaded whenever Resource Engine reports anything but Normal (a game, a heavy app, low memory, away), and loads again when the PC is free. While it rests, 1 and 2 still work, and JARVIS says that it is resting for the rest. The check runs in `src/model_keeper.rs`. What the engines JARVIS itself started hold (LFM 3, Pocket TTS, TinyASR, eSpeak) does not count as used memory, or loading them on a PC with about 3 GB free would unload them again at once (`src/own_memory.rs`). Under 512 MB free or over 95 % committed it counts. The host prints one line when they leave memory, with the reason, and one when they load again.
 
 A desktop task that LFM 3 chose itself always asks first, also with hands-on control.
 

@@ -32,7 +32,7 @@ weather = { path = "../../../shared/apps/weather" }
 
 [target.'cfg(windows)'.dependencies]
 resource-engine-bench = { path = "../../../shared/apps/resource-engine-bench" }
-windows = { version = "=0.101.0", features = ["Media_Control", "Win32_System_Power", "Win32_System_Shutdown"] }
+windows = { version = "=0.101.0", features = ["Media_Control", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Shutdown", "Win32_System_Threading"] }
 
 [dev-dependencies]
 freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "7b57c7d4aa9463981968cca895da0ef5b35f9e6d" }
