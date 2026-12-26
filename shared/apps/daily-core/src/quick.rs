@@ -171,8 +171,13 @@ fn day(words: &[String], today: NaiveDate) -> Option<(Day, usize)> {
     };
     let first = words[0].as_str();
     match first {
-        "today" | "aujourd'hui" | "aujourd’hui" => return on(today, 1),
-        "tomorrow" | "demain" => return on(today.succ_opt()?, 1),
+        // Short forms / common misspellings are a small fixed list so real
+        // title words (e.g. a person called Tdy) are never eaten.
+        "today" | "aujourd'hui" | "aujourd’hui" | "tdy" => return on(today, 1),
+        "tomorrow" | "demain"
+        | "tommorow" | "tomorow" | "tommorrow" | "tomoro"
+        | "tmrw" | "tmr" | "2moro"
+        | "demin" => return on(today.succ_opt()?, 1),
         _ => {}
     }
     let (skip, next, every) = match first {
