@@ -2,7 +2,7 @@
 
 For the install script, desktop entry and removal, see [INSTALL-LINUX.md](INSTALL-LINUX.md).
 
-Jarvis v0.3.7 runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), `jarvis-host` with a real microphone and speaker when audio hardware and `libasound` exist, the voice bridge library, the two GPL voice workers, and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
+Jarvis v0.3.8 runs headless on Linux: the settings screen (with the live Monitor and engine Start/Stop), `jarvis-host` with a real microphone and speaker when audio hardware and `libasound` exist, the voice bridge library, the two GPL voice workers, and a console pill demo. No engine window and no Strata window are opened. Nothing here touches LyfeOS files.
 
 ## Install Rust
 
