@@ -2,7 +2,7 @@ use crate::audio::{AudioData, CancellationToken};
 use crate::error::{VoiceError, VoiceResult};
 use crate::io::{AudioDeviceInfo, AudioInput, AudioOutput};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Data, Device, Host, Sample, SampleFormat, Stream, StreamConfig, I24, U24};
+use cpal::{Data, Device, ErrorKind, Host, Sample, SampleFormat, Stream, StreamConfig, I24, U24};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -408,6 +408,9 @@ fn build_input_stream(
                 }
             },
             move |error| {
+                if !stops_stream(error.kind()) {
+                    return;
+                }
                 let _ = error_sender.try_send(CaptureMessage::Error(error.to_string()));
                 error_cancel.cancel();
             },
@@ -446,12 +449,24 @@ fn build_output_stream(
                 }
             },
             move |error| {
+                if !stops_stream(error.kind()) {
+                    return;
+                }
                 let _ = error_sender.send(error.to_string());
                 error_cancel.cancel();
             },
             Some(Duration::from_secs(5)),
         )
         .map_err(|error| VoiceError::AudioOutput(error.to_string()))
+}
+
+/// False for a report that the stream outlives: a short glitch when the PC is
+/// busy, no real-time priority, or Windows moving it to another device.
+fn stops_stream(error: ErrorKind) -> bool {
+    !matches!(
+        error,
+        ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
+    )
 }
 
 fn ensure_input_format(format: SampleFormat) -> VoiceResult<()> {
@@ -634,6 +649,25 @@ mod tests {
 
     fn data_from_mut<T>(samples: &mut [T], format: SampleFormat) -> Data {
         unsafe { Data::from_parts(samples.as_mut_ptr() as *mut (), samples.len(), format) }
+    }
+
+    #[test]
+    fn a_glitch_does_not_stop_the_stream_but_a_lost_device_does() {
+        for kind in [
+            ErrorKind::Xrun,
+            ErrorKind::RealtimeDenied,
+            ErrorKind::DeviceChanged,
+        ] {
+            assert!(!stops_stream(kind), "{kind:?}");
+        }
+        for kind in [
+            ErrorKind::DeviceNotAvailable,
+            ErrorKind::StreamInvalidated,
+            ErrorKind::PermissionDenied,
+            ErrorKind::BackendError,
+        ] {
+            assert!(stops_stream(kind), "{kind:?}");
+        }
     }
 
     #[test]
