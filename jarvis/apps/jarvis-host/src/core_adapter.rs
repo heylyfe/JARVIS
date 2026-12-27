@@ -769,10 +769,27 @@ impl HostCoreAdapter {
         if !current.is_open() {
             return Ok(Some(current));
         }
-        let updated = context
-            .port
-            .task_status(current.id, &CancelToken::new())
-            .map_err(map_core_error)?;
+        let updated = match context.port.task_status(current.id, &CancelToken::new()) {
+            Ok(task) => task,
+            Err(error) if lost_desktop_task(&error) => {
+                let mut state = context
+                    .state
+                    .lock()
+                    .map_err(|_| VoiceError::Core("Desktop Agent state lock is poisoned".into()))?;
+                if state.current.as_ref().map(|task| task.id) == Some(current.id) {
+                    let lost = DesktopTask {
+                        state: "stopped".into(),
+                        outcome: Some("stopped".into()),
+                        notes: vec!["Echo session ended before the outcome was known".into()],
+                        ..current.clone()
+                    };
+                    state.current = Some(lost.clone());
+                    return Ok(Some(lost));
+                }
+                return Ok(state.current.clone());
+            }
+            Err(error) => return Err(map_core_error(error)),
+        };
         let mut state = context
             .state
             .lock()
@@ -855,10 +872,11 @@ impl HostCoreAdapter {
         let Some(current) = current.filter(DesktopTask::is_open) else {
             return Ok(None);
         };
-        context
-            .port
-            .stop(&CancelToken::new())
-            .map_err(map_core_error)?;
+        match context.port.stop(&CancelToken::new()) {
+            Ok(()) => {}
+            Err(error) if lost_desktop_task(&error) => {}
+            Err(error) => return Err(map_core_error(error)),
+        }
         let stopped = DesktopTask {
             state: "stopped".into(),
             outcome: Some("stopped".into()),
@@ -1469,6 +1487,14 @@ fn to_voice_language(language: CoreLanguage) -> Language {
         CoreLanguage::English => Language::English,
         CoreLanguage::French => Language::French,
     }
+}
+
+/// Echo restarted, stopped, or its session ended: the task is no longer there.
+fn lost_desktop_task(error: &CoreError) -> bool {
+    let text = error.to_string().to_lowercase();
+    text.contains("unknown task")
+        || text.contains("not started in this app session")
+        || text.contains("not running")
 }
 
 fn map_core_error(error: jarvis_core::CoreError) -> VoiceError {

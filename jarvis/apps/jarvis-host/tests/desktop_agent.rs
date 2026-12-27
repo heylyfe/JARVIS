@@ -13,6 +13,7 @@ use lyfe_voice::tts::MockTtsProvider;
 use lyfe_voice::wake_word::DisabledWakeWord;
 use lyfe_voice::{AudioData, CancellationToken, VoiceError, VoiceResult};
 use notifications_core::{FixedPresence, SystemPresence};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -30,6 +31,7 @@ struct FakePort {
     fail_stop: bool,
     fail_freeze: bool,
     fail_resume: bool,
+    echo_down: AtomicBool,
 }
 
 impl FakePort {
@@ -79,18 +81,24 @@ impl DesktopAgentPort for FakePort {
 
     fn task_status(&self, id: u64, cancel: &CancelToken) -> CoreResult<DesktopTask> {
         cancel.check()?;
+        if self.echo_down.load(Ordering::SeqCst) {
+            return Err(CoreError::ToolFailed("Desktop Agent is not running".into()));
+        }
         let state = self.state.lock().unwrap();
         state
             .status
             .clone()
             .filter(|task| task.id == id)
-            .ok_or_else(|| CoreError::ToolFailed("unknown fake task".into()))
+            .ok_or_else(|| CoreError::ToolFailed("unknown task: not started in this app session".into()))
     }
 
     fn stop(&self, cancel: &CancelToken) -> CoreResult<()> {
         cancel.check()?;
         let mut state = self.state.lock().unwrap();
         state.calls.push("stop".into());
+        if self.echo_down.load(Ordering::SeqCst) {
+            return Err(CoreError::ToolFailed("Desktop Agent is not running".into()));
+        }
         if self.fail_stop {
             return Err(CoreError::ToolFailed("fake stop failed".into()));
         }
@@ -244,6 +252,64 @@ fn clear_screen_requests_go_to_core_instead_of_name_hint() {
         assert!(response.contains("accepted"), "{text}: {response}");
         assert_eq!(port.calls(), vec![format!("run:{task}")], "{text}");
     }
+}
+
+#[test]
+fn a_task_lost_by_an_echo_restart_is_stopped_instead_of_blocking() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    // Echo restarted; its new session no longer knows the running task.
+    port.state.lock().unwrap().status = None;
+    let status = adapter.poll_desktop_task().unwrap().unwrap();
+    assert_eq!(status.state, "stopped");
+    assert!(
+        status
+            .notes
+            .iter()
+            .any(|note| note.contains("Echo session ended")),
+        "{status:?}"
+    );
+    assert!(!port.calls().iter().any(|call| call == "stop"));
+    // The next screen request is accepted instead of blocked as busy.
+    let prompt = handle(&adapter, 3, "Echo, open my inbox");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    let response = handle(&adapter, 4, "confirm");
+    assert!(response.contains("accepted"), "{response}");
+    assert_eq!(port.run_count(), 2);
+}
+
+#[test]
+fn a_task_is_cleared_when_echo_is_not_running() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    port.echo_down.store(true, Ordering::SeqCst);
+    let status = adapter.poll_desktop_task().unwrap().unwrap();
+    assert_eq!(status.state, "stopped");
+    assert!(
+        status
+            .notes
+            .iter()
+            .any(|note| note.contains("Echo session ended")),
+        "{status:?}"
+    );
+    let prompt = handle(&adapter, 3, "Echo, open my inbox");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    let response = handle(&adapter, 4, "confirm");
+    assert!(response.contains("accepted"), "{response}");
+    assert_eq!(port.run_count(), 2);
+}
+
+#[test]
+fn cancel_still_clears_the_task_and_pending_when_echo_is_down() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    port.echo_down.store(true, Ordering::SeqCst);
+    let response = handle(&adapter, 3, "cancel");
+    assert!(response.contains("stopped"), "{response}");
+    assert!(adapter.poll_desktop_task().unwrap().unwrap().state == "stopped");
 }
 
 #[test]
