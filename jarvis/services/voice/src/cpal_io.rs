@@ -185,13 +185,18 @@ fn capture_loop(
         }
         if stream_cancel.is_cancelled() {
             // The callback queues its message before cancelling; prefer
-            // the real device error over the generic stopped text.
-            return match receiver.try_recv() {
-                Ok(CaptureMessage::Error(message)) => Err(VoiceError::AudioInput(message)),
-                _ => Err(VoiceError::AudioInput(
-                    "capture stream stopped".to_string(),
-                )),
-            };
+            // the real device error over the generic stopped text, even when
+            // audio was queued ahead of the error.
+            let mut stopped = None;
+            while let Ok(message) = receiver.try_recv() {
+                if let CaptureMessage::Error(error) = message {
+                    stopped = Some(error);
+                    break;
+                }
+            }
+            return Err(VoiceError::AudioInput(
+                stopped.unwrap_or_else(|| "capture stream stopped".to_string()),
+            ));
         }
         if dropped.swap(0, Ordering::AcqRel) > 0 {
             // The input callback drops a new buffer when this bounded queue
@@ -667,6 +672,38 @@ mod tests {
             ErrorKind::BackendError,
         ] {
             assert!(stops_stream(kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_lost_device_error_is_reported_after_queued_audio() {
+        let (sender, receiver) = mpsc::sync_channel::<CaptureMessage>(4);
+        let dropped = AtomicUsize::new(0);
+        let cancel = CancellationToken::new();
+        let stream_cancel = CancellationToken::new();
+        sender
+            .try_send(CaptureMessage::Audio(AudioData::mono(
+                vec![0.0; 16],
+                16_000,
+            )))
+            .unwrap();
+        sender
+            .try_send(CaptureMessage::Error("device not available".into()))
+            .unwrap();
+        // The device went away after audio was queued but before the loop read it.
+        stream_cancel.cancel();
+        let mut on_audio = |_audio: AudioData| Ok(());
+        let result = capture_loop(
+            &receiver,
+            &dropped,
+            16_000,
+            &cancel,
+            &stream_cancel,
+            &mut on_audio,
+        );
+        match result {
+            Err(VoiceError::AudioInput(message)) => assert_eq!(message, "device not available"),
+            other => panic!("expected the device error, got {other:?}"),
         }
     }
 
