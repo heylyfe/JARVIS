@@ -149,12 +149,20 @@ if ($CopyVoice) {
     Write-Host 'Voice files: this source install has no voice folder, so the workers and English model are not copied. Build them and pass their paths to jarvis-host.exe, or use the Windows release zip.'
 }
 
+$VoiceDir = Join-Path $InstallDir 'voice'
+if ($CopyVoice -and (Test-Path -LiteralPath $VoiceDir -PathType Leaf)) {
+    throw "$VoiceDir exists as a file, not a folder. Remove it and run install.ps1 again."
+}
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 foreach ($name in $Binaries) {
     $from = Join-Path $ReleaseDir $name
     $to = Join-Path $InstallDir $name
     if ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to)) {
-        Copy-Item -LiteralPath $from -Destination $to -Force
+        try {
+            Copy-Item -LiteralPath $from -Destination $to -Force -ErrorAction Stop
+        } catch {
+            throw "Could not install $to : $($_.Exception.Message). Close Jarvis Settings, jarvis-host, Echo (desktop-agent.exe) and any voice workers using it, then run install.ps1 again."
+        }
     }
     Write-Host "  installed $to"
 }
@@ -181,16 +189,16 @@ foreach ($extra in $Extras) {
     if (-not $from) { continue }
     $to = Join-Path $InstallDir $name
     if ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to)) {
-        Copy-Item -LiteralPath $from -Destination $to -Force
+        try {
+            Copy-Item -LiteralPath $from -Destination $to -Force -ErrorAction Stop
+        } catch {
+            throw "Could not copy $name to ${to}: $($_.Exception.Message). Close any program using it, then run install.ps1 again."
+        }
     }
 }
 
 # Copy the voice files beside the programs so jarvis-host.exe can find them.
 if ($CopyVoice) {
-    $VoiceDir = Join-Path $InstallDir 'voice'
-    if (Test-Path -LiteralPath $VoiceDir -PathType Leaf) {
-        throw "$VoiceDir exists as a file, not a folder. Remove it and run install.ps1 again."
-    }
     New-Item -ItemType Directory -Force -Path $VoiceDir | Out-Null
     foreach ($name in $VoiceFiles) {
         $from = Join-Path $SourceVoice $name
@@ -235,7 +243,11 @@ $shortcut.TargetPath = Join-Path $InstallDir 'jarvis-settings.exe'
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = $InstallDir
 $shortcut.Description = 'Open Jarvis settings and live Monitor'
-$shortcut.Save()
+try {
+    $shortcut.Save()
+} catch {
+    throw "Could not create the Start menu shortcut at ${ShortcutPath}: $($_.Exception.Message). Close any program using it, then run install.ps1 again."
+}
 Write-Host "  installed $ShortcutPath"
 
 Write-Host ''
