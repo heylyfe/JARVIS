@@ -215,6 +215,20 @@ fn voice_command_requires_core_confirmation_before_starting() {
 }
 
 #[test]
+fn screen_request_uses_the_attached_desktop_agent() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    let prompt = handle(&adapter, 1, "click the Help button");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    assert!(prompt.contains("click the Help button"), "{prompt}");
+    assert_eq!(port.run_count(), 0);
+    let response = handle(&adapter, 2, "confirm");
+    assert!(response.contains("accepted"), "{response}");
+    assert_eq!(port.calls(), vec!["run:click the Help button"]);
+    assert!(adapter.pending_confirmation_id().unwrap().is_none());
+}
+
+#[test]
 fn voice_cancel_stops_the_active_task() {
     let port = Arc::new(FakePort::default());
     let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();

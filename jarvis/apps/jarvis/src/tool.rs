@@ -466,6 +466,27 @@ impl PendingAction {
     }
 }
 
+fn validated_definition(tool: &dyn Tool) -> Result<ToolDefinition> {
+    let definition = tool.definition();
+    if definition.name.is_empty()
+        || !definition
+            .name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+    {
+        return Err(CoreError::Internal(
+            "Tool names must be lowercase snake case".to_string(),
+        ));
+    }
+    if !definition.parameters.is_object() {
+        return Err(CoreError::Internal(format!(
+            "Tool '{}' has a non-object parameter schema",
+            definition.name
+        )));
+    }
+    Ok(definition)
+}
+
 #[derive(Clone, Debug)]
 pub enum Dispatch {
     Executed(ExecutionRecord),
@@ -504,29 +525,21 @@ impl ToolRegistry {
     }
 
     pub fn register(&mut self, tool: Box<dyn Tool>) -> Result<()> {
-        let definition = tool.definition();
-        if definition.name.is_empty()
-            || !definition
-                .name
-                .chars()
-                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
-        {
-            return Err(CoreError::Internal(
-                "Tool names must be lowercase snake case".to_string(),
-            ));
-        }
-        if !definition.parameters.is_object() {
-            return Err(CoreError::Internal(format!(
-                "Tool '{}' has a non-object parameter schema",
-                definition.name
-            )));
-        }
+        let definition = validated_definition(tool.as_ref())?;
         if self.tools.contains_key(&definition.name) {
             return Err(CoreError::Internal(format!(
                 "Tool '{}' is already registered",
                 definition.name
             )));
         }
+        self.tools.insert(definition.name.clone(), tool);
+        Ok(())
+    }
+
+    /// Installs a tool under its own name, replacing a built-in tool with the
+    /// same name. Hosts use this to connect a built-in name to their own port.
+    pub fn replace(&mut self, tool: Box<dyn Tool>) -> Result<()> {
+        let definition = validated_definition(tool.as_ref())?;
         self.tools.insert(definition.name.clone(), tool);
         Ok(())
     }

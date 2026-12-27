@@ -263,11 +263,23 @@ pub(crate) struct DesktopContext {
 
 pub(crate) struct DesktopAgentTool {
     context: DesktopContext,
+    name: &'static str,
 }
 
 impl DesktopAgentTool {
     pub(crate) fn new(context: DesktopContext) -> Self {
-        Self { context }
+        Self {
+            context,
+            name: "desktop_agent",
+        }
+    }
+
+    /// The built-in screen task name, served by the attached desktop agent.
+    pub(crate) fn screen_task(context: DesktopContext) -> Self {
+        Self {
+            context,
+            name: "screen_task",
+        }
     }
 
     fn mode(&self) -> &'static str {
@@ -282,7 +294,7 @@ impl DesktopAgentTool {
 impl Tool for DesktopAgentTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
-            name: "desktop_agent".into(),
+            name: self.name.into(),
             description: format!(
                 "Run one typed Desktop Agent task in {} mode after explicit confirmation.",
                 self.mode()

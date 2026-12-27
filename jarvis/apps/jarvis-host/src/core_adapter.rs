@@ -677,6 +677,7 @@ impl HostCoreAdapter {
             return Some(answer);
         }
         // Echo does these, but only takes them without its name hands-on.
+        // Clear screen requests go to Core, which asks before Echo acts.
         (self.desktop.is_some()
             && !self.hands_on()
             && self.apps.resolve(text).is_none()
@@ -707,8 +708,12 @@ impl HostCoreAdapter {
         let tools = core.tools_mut();
         tools.policy_mut().set_launch_enabled(true);
         tools.policy_mut().allow_tool("desktop_agent");
+        tools.policy_mut().allow_tool("screen_task");
         tools
             .register(Box::new(DesktopAgentTool::new(context.clone())))
+            .map_err(map_core_error)?;
+        tools
+            .replace(Box::new(DesktopAgentTool::screen_task(context.clone())))
             .map_err(map_core_error)?;
         drop(core);
         self.desktop = Some(context);
