@@ -109,9 +109,10 @@ Settings are kept in ~/.config/Jarvis; models and engines are kept in
 
 To remove the programs, launcher, voice folder, menu entry, notices and
 runtime files (voice-timers.json, echo-jobs.json, desktop-agent.json,
-control-*.json, pill-events.jsonl, engine.log, a stale settings.json.lock and
-the echo folder; settings.json, llama-api-key.txt, models, engines and any
-partial downloads stay):
+control-*.json, pill-events.jsonl and .1, engine.log, engine.log.1,
+engine-<id>.log and .1, a stale settings.json.lock and the echo folder;
+settings.json with its .bak and .corrupt backups, llama-api-key.txt, models,
+engines and any partial downloads stay):
   bash ./uninstall.sh
 
 A settings.json.lock still held by a running JARVIS program is kept, and

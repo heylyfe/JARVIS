@@ -110,12 +110,14 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Jarvis\uninstall.ps1
 
 It removes all five programs (`jarvis-settings.exe`, `jarvis-settings-window.exe`,
 `jarvis-host.exe`, `jarvis-pill-demo.exe`, `desktop-agent.exe`), the `voice`
-folder (workers and English model), the readme and notices (including the
-voice licences), the Start menu shortcut, `uninstall.ps1`, and the new runtime
+  folder (workers and English model), the readme and notices (including the
+voice licences), the Start menu shortcut, `uninstall.ps1`, and the runtime
 files (`voice-timers.json`, `echo-jobs.json`, `desktop-agent.json`,
-`control-*.json`, `pill-events.jsonl`, `engine.log`, `settings.json.lock` and
-the `echo` folder). It keeps `settings.json` and `llama-api-key.txt` in
-`%APPDATA%\Jarvis`, and models and engines in `%LOCALAPPDATA%\Jarvis\models`.
+`control-*.json`, `pill-events.jsonl` and `.1`, `engine.log` and `.1`,
+`engine-<id>.log` and `.1`, `settings.json.lock` and the `echo` folder). It
+keeps `settings.json` (with `settings.json.bak` and `settings.json.corrupt`
+when present) and `llama-api-key.txt` in `%APPDATA%\Jarvis`, and models and
+engines in `%LOCALAPPDATA%\Jarvis\models`.
 Remove the
 Jarvis Start-up entry with the Start-up switch in Settings before uninstalling,
 or with `reg delete` later.
