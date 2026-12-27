@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "jarvis-settings"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "design-tokens",
  "flate2",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "jarvis-window"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "jarvis-settings",
  "serde_json",
