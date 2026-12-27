@@ -7,9 +7,10 @@ host (`jarvis-host`) runs the wake pill, timers and reminders, quick spoken
 answers (GPU use, game mode, weather on Windows) and Echo control. Nothing is
 sent to a cloud service.
 
-Current release: **Jarvis v0.3.8**. Both release zips carry the voice workers
-(TinyASR and eSpeak NG) and the English TinyASR and Silero VAD models in
-`voice/`, with pinned sizes and SHA-256 checks.
+Current release: **Jarvis v0.3.9**. See [the v0.3.9 release notes](docs/RELEASE-NOTES-v0.3.9.md)
+for what changed. Both release zips carry the voice workers (TinyASR and eSpeak NG)
+and the English TinyASR and Silero VAD models in `voice/`, with pinned sizes and
+SHA-256 checks.
 
 Echo is a desktop agent from [deegolol/echo](https://github.com/deegolol/echo)
 (MIT licence) that shares Jarvis's settings, brain model and engine. Echo is
@@ -21,7 +22,7 @@ Linux `desktop-agent serve` starts from the same settings folder but those
 actions are gated.
 
 Settings → About shows the app **Version**, the **Release** it came from (for
-example `v0.3.8`, or `local build (not from a release)`), the source commit,
+example `v0.3.9`, or `local build (not from a release)`), the source commit,
 and the exact settings file and models folder in use.
 
 ## Install

@@ -1,6 +1,6 @@
 # v0.3.9 bug hunt: findings, fixes and tests
 
-Follow-up to the six LyfeOS ports on `main` after v0.3.8. No tag was cut.
+Follow-up to the six LyfeOS ports on `main` after v0.3.8. Released as v0.3.9.
 
 Commits from this hunt (all on `heylyfe/JARVIS` `main`):
 
