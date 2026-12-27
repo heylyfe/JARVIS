@@ -52,6 +52,8 @@ Jarvis Settings opens a native window with the LyfeOS look, and a tray icon
 with Open settings, Start engine, Stop engine, Unload model and Quit.
 Closing the window hides it to the tray; Quit stops a running engine and exits.
 Use --open on jarvis-settings.exe to open the page in your browser instead.
+Before you close a browser-only server on Windows, click Stop engine in the
+page: a forced close cannot run cleanup.
 
 Echo desktop agent
 Echo stays OFF until you turn on Settings -> Echo. Pick a main brain and

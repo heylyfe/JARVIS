@@ -28,6 +28,11 @@ tar = "0.4"
 ureq = { version = "=2.12.1", default-features = false, features = ["json", "tls"] }
 zip = { version = "=2.2.2", default-features = false, features = ["deflate"] }
 
+[target.'cfg(unix)'.dependencies]
+# Catch SIGTERM and SIGINT in the browser settings server so it can stop the
+# engines it started before it exits.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # Reuse the shared sensor readers: resource-engine-bench for the adapter total
 # and physical RAM, resource-engine for its SensorSource trait, and jarvis-core

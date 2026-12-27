@@ -2,7 +2,7 @@
 //! It binds to 127.0.0.1 by default; every change is saved in Jarvis's own
 //! settings file.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -389,6 +389,43 @@ pub fn serve_listener(listener: TcpListener, state: Arc<AppState>) -> Result<(),
     println!("Models folder: {}", state.models_dir().display());
     accept_loop(listener, state);
     Ok(())
+}
+
+/// Serves the browser settings page until `should_stop` returns true, then
+/// stops the Echo task and every running engine before returning. Used by the
+/// browser-only server so SIGTERM or SIGINT does not leave an engine behind.
+pub fn serve_browser_listener(
+    listener: TcpListener,
+    state: Arc<AppState>,
+    mut should_stop: impl FnMut() -> bool,
+) -> Result<(), String> {
+    state.start_watchdog();
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    println!("Jarvis settings: http://{addr}/");
+    println!("Settings file: {}", state.paths.config_file.display());
+    println!("Models folder: {}", state.models_dir().display());
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Cannot watch the settings server for shutdown: {e}"))?;
+    loop {
+        if should_stop() {
+            state.stop_for_quit();
+            return Ok(());
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let state = Arc::clone(&state);
+                thread::spawn(move || {
+                    let _ = handle_connection(stream, state);
+                });
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(25)),
+        }
+    }
 }
 
 /// Serves on an already bound listener in a background thread. Returns the

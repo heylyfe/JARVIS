@@ -23,7 +23,7 @@ On a machine running the release zip, the only audio package needed is the `liba
 ~/.local/bin/jarvis-settings
 ```
 
-That opens the settings screen and Monitor in a native window using WebKitGTK, with the same LyfeOS look as the page. If WebKitGTK is missing, it prints one line that says so and opens the page in your browser instead. Add `--open` to open the page in your browser directly for debugging. The **Jarvis Settings** desktop entry does the same from the applications menu. `~/.local/bin/jarvis-host` is the host (for example `jarvis-host mic-test`). Run `./install.sh` again after an update.
+That opens the settings screen and Monitor in a native window using WebKitGTK, with the same LyfeOS look as the page. If WebKitGTK is missing, it prints one line that says so and opens the page in your browser instead. Add `--open` to open the page in your browser directly for debugging. Closing the native window stops running engines. In browser mode (`--open` or the fallback), Ctrl+C or a plain `kill` stops the settings server and any engine it started. The **Jarvis Settings** desktop entry does the same from the applications menu. `~/.local/bin/jarvis-host` is the host (for example `jarvis-host mic-test`). Run `./install.sh` again after an update.
 
 To use voice, start the host with its voice files found automatically in `~/.local/bin/voice`:
 

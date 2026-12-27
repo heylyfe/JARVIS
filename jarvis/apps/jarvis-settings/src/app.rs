@@ -7,6 +7,8 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -220,9 +222,30 @@ pub fn wait_for_existing(host: &str, port: u16, attempts: u32) -> Option<Existin
     None
 }
 
+#[cfg(unix)]
+static BROWSER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+/// Sets the shutdown flag when the browser settings server gets SIGTERM or
+/// SIGINT (for example from `kill` or Ctrl+C).
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn install_browser_shutdown_handler() {
+    extern "C" fn request_shutdown(_signal: libc::c_int) {
+        BROWSER_SHUTDOWN.store(true, Ordering::SeqCst);
+    }
+    // SAFETY: the handler only stores to an atomic flag. It allocates nothing,
+    // takes no lock and does no I/O, so it is safe to run in a signal handler.
+    unsafe {
+        libc::signal(libc::SIGTERM, request_shutdown as libc::sighandler_t);
+        libc::signal(libc::SIGINT, request_shutdown as libc::sighandler_t);
+    }
+}
+
 /// Runs the loopback server and opens the page in the browser. Used by
 /// `--open` and by the fallback when no native webview can start. The listener
 /// is bound first, so a busy port never opens a browser at another service.
+/// On Unix, SIGTERM and SIGINT stop the Echo task and every engine this server
+/// started before the process exits.
 pub fn serve_in_browser(state: std::sync::Arc<AppState>, host: &str, port: u16) -> Result<(), String> {
     let listener = match crate::server::bind_listener(host, port) {
         Ok(listener) => listener,
@@ -239,7 +262,16 @@ pub fn serve_in_browser(state: std::sync::Arc<AppState>, host: &str, port: u16) 
     let local = listener.local_addr().map_err(|error| error.to_string())?;
     let url = format!("http://{}:{}/", client_host(host), local.port());
     open_browser_when_ready(host.to_string(), local.port(), url);
-    crate::server::serve_listener(listener, state)
+    #[cfg(unix)]
+    {
+        BROWSER_SHUTDOWN.store(false, Ordering::SeqCst);
+        install_browser_shutdown_handler();
+    }
+    #[cfg(unix)]
+    let should_stop = || BROWSER_SHUTDOWN.load(Ordering::SeqCst);
+    #[cfg(not(unix))]
+    let should_stop = || false;
+    crate::server::serve_browser_listener(listener, state, should_stop)
 }
 
 pub fn helper_binary_name() -> &'static str {

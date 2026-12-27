@@ -21,7 +21,9 @@ menu. The settings screen opens in its own native window with the LyfeOS look,
 with a tray icon for Open settings, Start engine, Stop engine, Unload model
 and Quit. Closing the window hides it to the tray; Quit stops a running engine
 and exits. Add `--open` to `jarvis-settings.exe` to open the page in the
-default browser for debugging. After the first time, use the Start menu
+default browser for debugging. Before you close a browser-only server on
+Windows, click Stop engine in the page: a forced close cannot run cleanup.
+After the first time, use the Start menu
 shortcut; it opens no terminal window. Both settings programs are
 GUI-subsystem programs, and engines are started headless with
 `CREATE_NO_WINDOW`.

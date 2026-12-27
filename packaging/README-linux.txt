@@ -49,7 +49,9 @@ French, add your own fr-de.tzf and pass --tinyasr-french-model PATH.
 
 Jarvis Settings opens a native window with WebKitGTK. If WebKitGTK is missing,
 it prints one line and opens the page in your browser instead. Use --open on
-jarvis-settings to open the browser directly for debugging.
+jarvis-settings to open the browser directly for debugging. With --open (or
+the browser fallback), Ctrl+C or a plain kill stops the settings server and
+any engine it started. Closing the native window also stops running engines.
 
 Real voice on Linux (microphone and speaker)
 The Linux zip includes the Linux voice workers and models in voice/

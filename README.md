@@ -89,7 +89,9 @@ bash ./install.sh
 ```
 
 `install.sh` copies the programs to `~/.local/bin` and adds **Jarvis
-Settings** to the applications menu. In Settings, the first-run setup asks for an engine
+Settings** to the applications menu. Closing the native settings window stops
+running engines. In browser mode (`--open` or the fallback), Ctrl+C or a plain
+`kill` stops the settings server and any engine it started. In Settings, the first-run setup asks for an engine
 (Linux x64 llama.cpp works on CPU), a model and a quant, downloads them with
 size and SHA-256 checks, and starts the engine. `install.sh` checks the four
 `voice/` files (sizes and SHA-256 for both models) before copying anything,
