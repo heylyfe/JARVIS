@@ -111,3 +111,49 @@ fn short_question_that_starts_at_once_is_heard() {
         "moon question transcript has no moon: {text:?}"
     );
 }
+
+/// The full-context pass can return no words at all for this clip. The
+/// finished-recording mode must retry with the streaming pass instead of
+/// failing with an empty final transcript.
+/// TINYASR_TEST_MODEL=... TINYASR_TEST_VAD=... \
+///   cargo test --manifest-path jarvis/services/voice-tinyasr/Cargo.toml \
+///   --test process_contract -- --ignored
+#[test]
+#[ignore = "requires explicitly supplied pinned TinyASR model and VAD"]
+fn empty_finished_pass_falls_back_to_streaming() {
+    let model = std::env::var("TINYASR_TEST_MODEL").expect("TINYASR_TEST_MODEL");
+    let vad = std::env::var("TINYASR_TEST_VAD").expect("TINYASR_TEST_VAD");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/moon-question-16k.wav");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tinyasr-worker"))
+        .args([
+            "--model",
+            &model,
+            "--vad",
+            &vad,
+            "--decode-mode",
+            "finished_recording",
+            "--one-shot",
+            "--input",
+            fixture.to_str().unwrap(),
+            "--language",
+            "en",
+            "--threads",
+            "2",
+            "--beam",
+            "4",
+        ])
+        .output()
+        .expect("tinyasr-worker starts");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = text.trim();
+    assert!(
+        output.status.success() && !text.is_empty(),
+        "16 kHz moon question was not heard: stdout={text:?} stderr={:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.to_ascii_lowercase().contains("moon"),
+        "16 kHz moon question transcript has no moon: {text:?}"
+    );
+}

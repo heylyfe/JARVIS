@@ -260,7 +260,22 @@ impl AsrProvider for TinyAsrProvider {
                 self.transcribe_streaming(segment, language, &codes, cancel, on_partial)?
             }
             TinyAsrDecodeMode::FinishedRecording => {
-                self.transcribe_finished(segment, language, &code_refs, cancel)?
+                let finished = self.transcribe_finished(segment, language, &code_refs, cancel)?;
+                if finished.text.trim().is_empty() && !cancel.is_cancelled() {
+                    // The full-context pass can drop a whole short clip when its
+                    // own VAD finds no speech in it (for example a fast question
+                    // starting at the first sample). The streaming pass emits
+                    // partial words, so it still hears the clip.
+                    self.transcribe_streaming(
+                        segment,
+                        language,
+                        &codes,
+                        cancel,
+                        &mut |_| {},
+                    )?
+                } else {
+                    finished
+                }
             }
         };
         if transcription.text.trim().is_empty() {
