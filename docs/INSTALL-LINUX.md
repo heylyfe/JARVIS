@@ -58,12 +58,12 @@ It removes all programs (including `jarvis-host.bin` and the `jarvis-host` launc
 
 `install.sh` and `uninstall.sh` were checked from a staged release folder whose path and home contain spaces and non-ASCII letters, with a running host, a held lock, a model download in progress, a read-only program folder, an incomplete or damaged voice folder, a repeat install that repairs a damaged model, and a repeat uninstall.
 
-## What works on Linux (v0.3.10)
+## What works on Linux (v0.3.11)
 
 - The settings screen with the live Monitor: RAM from `/proc/meminfo`; VRAM from AMD/Intel sysfs or NVIDIA `nvidia-smi`; power from `nvidia-smi` or hwmon; context tokens from llama.cpp, and model/endpoint info from Strata and Magnitude.
 - Engine downloads, Start/Stop and logs for llama.cpp, Strata and Magnitude (headless on loopback). Unsloth Studio is store-only.
 - Model downloads with size/SHA-256 checks, resume and cancel; the Model checker scan/import; model removal (a model in use by a running engine is refused).
-- Native voice in `jarvis-host run --enabled`: real microphone capture and speaker playback through cpal/ALSA, push-to-talk with Enter, wake word with `--wake-ref`, timer speech, and the `what's eating my GPU?` answer. A missing microphone or speaker stops with a plain message and a fix hint; a missing `libasound` is named by the launcher with the package hint. When the engine is starting or shutting down the host waits a few seconds at most and then gives a plain notice, never raw HTTP JSON.
+- Native voice in `jarvis-host run --enabled`: real microphone capture and speaker playback through cpal/ALSA, push-to-talk with Enter, wake word with `--wake-ref`, timer speech, and the `what's eating my GPU?` answer. A missing microphone or speaker stops with a plain message and a fix hint; if the microphone is lost or the default input changes while listening, the host prints one plain `Microphone problem:` error and keeps retrying until the device is back; a missing `libasound` is named by the launcher with the package hint. When the engine is starting or shutting down the host waits a few seconds at most and then gives a plain notice, never raw HTTP JSON.
 - `jarvis-host mic-test`, the voice bridge library and `jarvis-pill-demo` pill states in the terminal.
 - `desktop-agent serve` builds on Linux and uses the shared Jarvis settings brain and engine; turn on Settings -> Echo first (off by default).
 

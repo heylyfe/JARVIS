@@ -1,4 +1,4 @@
-Jarvis v0.3.10 for Windows (64-bit)
+Jarvis v0.3.11 for Windows (64-bit)
 
 Two commands, in PowerShell in this folder:
 
@@ -88,7 +88,9 @@ only, and fr-de.tzf is not in this zip. Add the pack and pass it with
 the included model. The workers and the TinyASR model are separate
 GPL-3.0-or-later programs and model; Silero VAD is MIT; see
 TINYASR-LICENSE, ESPEAK-NG-LICENSE, SILERO-VAD-LICENSE and THIRD_PARTY.md.
-The host opens the default microphone when it starts. Type phrases at the
+The host opens the default microphone when it starts. If the microphone is lost or the
+default input changes while listening, the host prints one plain error and keeps
+retrying until it is back. Type phrases at the
 host console and press Enter to try commands without speaking; q then Enter
 quits.
 

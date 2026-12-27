@@ -1,4 +1,4 @@
-Jarvis v0.3.10 for Linux (x64)
+Jarvis v0.3.11 for Linux (x64)
 
 Two commands, in a terminal in this folder:
 
@@ -79,7 +79,8 @@ Linux; pill states and the microphone level print in the terminal.
 
 If no microphone or speaker is found, the host stops with a plain message and
 a fix hint (check 'arecord -l' or 'aplay -l', and 'alsamixer'), not a raw ALSA
-crash. If libasound is missing, the launcher names the package to install.
+crash. If the microphone is lost or the default input changes while listening,
+the host prints one plain error and keeps retrying until the device is back. If libasound is missing, the launcher names the package to install.
 The host waits only a few seconds for an engine that is starting or stopping,
 then says plainly that the engine is starting; it never prints raw HTTP 503
 JSON.

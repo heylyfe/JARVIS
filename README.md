@@ -7,7 +7,7 @@ host (`jarvis-host`) runs the wake pill, timers and reminders, quick spoken
 answers (GPU use, game mode, weather on Windows) and Echo control. Nothing is
 sent to a cloud service.
 
-Current release: **Jarvis v0.3.10**. See [the v0.3.10 release notes](docs/RELEASE-NOTES-v0.3.10.md)
+Current release: **Jarvis v0.3.11**. See [the v0.3.11 release notes](docs/RELEASE-NOTES-v0.3.11.md)
 for what changed. Both release zips carry the voice workers (TinyASR and eSpeak NG)
 and the English TinyASR and Silero VAD models in `voice/`, with pinned sizes and
 SHA-256 checks.
@@ -22,7 +22,7 @@ Linux `desktop-agent serve` starts from the same settings folder but those
 actions are gated.
 
 Settings → About shows the app **Version**, the **Release** it came from (for
-example `v0.3.10`, or `local build (not from a release)`), the source commit,
+example `v0.3.11`, or `local build (not from a release)`), the source commit,
 and the exact settings file and models folder in use.
 
 ## Install
@@ -117,7 +117,7 @@ A wake-word clip fires when its template score is at least 0.95. The host
 compares the microphone against the reference clip; other speech must score
 below 0.95. The launcher prints the package install hint if `libasound` is missing, and
 the host stops with a plain message and fix hint if no microphone or speaker
-is found (check `arecord -l` / `aplay -l` and `alsamixer`). The wake pill
+is found (check `arecord -l` / `aplay -l` and `alsamixer`). If the microphone is lost or the default input changes while listening, the host prints one plain error and keeps retrying until the device is back. The wake pill
 overlay and global hotkeys are Windows-only on Linux; pill states and the
 microphone level print in the terminal. Echo stays off until turned on in
 **Settings → Echo**; then start it with:
