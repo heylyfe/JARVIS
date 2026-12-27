@@ -92,9 +92,14 @@ rmdir "$DOC_DIR" 2>/dev/null || true
 # Runtime files written by timers, the pill, the engine, Echo job cards, the
 # agent and its control port. A stale settings.json.lock is removed only when
 # no running JARVIS program holds it.
-for file in voice-timers.json echo-jobs.json desktop-agent.json pill-events.jsonl engine.log; do
+for file in voice-timers.json echo-jobs.json desktop-agent.json pill-events.jsonl pill-events.jsonl.1 engine.log engine.log.1; do
   if [[ -e "$SETTINGS_DIR/$file" || -L "$SETTINGS_DIR/$file" ]]; then
     remove_file "runtime file $file" "$SETTINGS_DIR/$file"
+  fi
+done
+for log in "$SETTINGS_DIR"/engine-*.log "$SETTINGS_DIR"/engine-*.log.1; do
+  if [[ -e "$log" || -L "$log" ]]; then
+    remove_file "engine log" "$log"
   fi
 done
 remove_runtime_lock

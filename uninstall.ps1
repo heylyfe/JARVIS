@@ -66,11 +66,17 @@ if (-not $ProgramsDir) {
 $ShortcutPath = Join-Path $ProgramsDir 'Jarvis Settings.lnk'
 Remove-One $ShortcutPath
 
-# Runtime files written by the new features in the Jarvis settings folder.
-foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'pill-events.jsonl', 'engine.log')) {
+# Runtime files written by the new features in the Jarvis settings folder,
+# including the rotated log backups.
+foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'pill-events.jsonl', 'pill-events.jsonl.1', 'engine.log', 'engine.log.1')) {
     $path = Join-Path $SettingsDir $name
     if (Test-Path -LiteralPath $path) {
         Remove-One $path
+    }
+}
+if (Test-Path -LiteralPath $SettingsDir -PathType Container) {
+    Get-ChildItem -LiteralPath $SettingsDir -Filter 'engine-*.log*' -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-One $_.FullName
     }
 }
 

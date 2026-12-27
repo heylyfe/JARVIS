@@ -49,6 +49,8 @@ printf 'build\n' > "$HOME/.cache/jarvis/build/out"
 # User data, including a model download that is still in progress. uninstall.sh
 # must keep all of it.
 printf '{"main_brain":"qwen3-0.6b"}\n' > "$SETTINGS_DIR/settings.json"
+printf '{"main_brain":"qwen3-0.6b"}\n' > "$SETTINGS_DIR/settings.json.bak"
+printf '{ broken\n' > "$SETTINGS_DIR/settings.json.corrupt"
 printf 'secret-key\n' > "$SETTINGS_DIR/llama-api-key.txt"
 printf 'gguf\n' > "$MODELS_DIR/model.gguf"
 printf 'engine\n' > "$ENGINE_DIR/llama-server"
@@ -58,7 +60,8 @@ printf 'staged bytes\n' > "$DOWNLOADS_DIR/staging-model-qwen3-q4/model.gguf"
 
 # Runtime files that uninstall.sh must remove.
 for file in voice-timers.json echo-jobs.json desktop-agent.json control-8765.json \
-  pill-events.jsonl engine.log; do
+  pill-events.jsonl pill-events.jsonl.1 engine.log engine.log.1 \
+  engine-strata.log engine-strata.log.1 engine-magnitude.log engine-magnitude.log.1; do
   printf '{"runtime":true}\n' > "$SETTINGS_DIR/$file"
 done
 : > "$SETTINGS_DIR/settings.json.lock"
@@ -98,7 +101,8 @@ if [[ -e "$VOICE_DIR" ]]; then echo "uninstall.sh left $VOICE_DIR" >&2; exit 1; 
 if [[ -e "$DESKTOP_FILE" ]]; then echo "uninstall.sh left $DESKTOP_FILE" >&2; exit 1; fi
 if [[ -e "$DOC_DIR" ]]; then echo "uninstall.sh left $DOC_DIR" >&2; exit 1; fi
 for file in voice-timers.json echo-jobs.json desktop-agent.json control-8765.json \
-  pill-events.jsonl engine.log; do
+  pill-events.jsonl pill-events.jsonl.1 engine.log engine.log.1 \
+  engine-strata.log engine-strata.log.1 engine-magnitude.log engine-magnitude.log.1; do
   if [[ -e "$SETTINGS_DIR/$file" || -L "$SETTINGS_DIR/$file" ]]; then
     echo "uninstall.sh left $SETTINGS_DIR/$file" >&2
     exit 1
@@ -124,11 +128,12 @@ if [[ ! -f "$DOWNLOADS_DIR/model-qwen3-0.6b-Qwen3-0.6B-Q4_K_M.gguf.part" ]] || \
   exit 1
 fi
 left="$(find "$SETTINGS_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')"
-if [[ "$left" != "llama-api-key.txt settings.json settings.json.lock " ]]; then
+if [[ "$left" != "llama-api-key.txt settings.json settings.json.bak settings.json.corrupt settings.json.lock " ]]; then
   echo "uninstall.sh left unexpected settings files: $left" >&2
   exit 1
 fi
-for path in "$SETTINGS_DIR/settings.json" "$SETTINGS_DIR/llama-api-key.txt" \
+for path in "$SETTINGS_DIR/settings.json" "$SETTINGS_DIR/settings.json.bak" \
+  "$SETTINGS_DIR/settings.json.corrupt" "$SETTINGS_DIR/llama-api-key.txt" \
   "$MODELS_DIR/model.gguf" "$ENGINE_DIR/llama-server"; do
   if [[ ! -f "$path" ]]; then echo "uninstall.sh removed $path" >&2; exit 1; fi
 done

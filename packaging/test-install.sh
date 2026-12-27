@@ -193,8 +193,12 @@ printf 'stray file\n' > "$VOICE_DIR/stray.tmp"
 # files, and keeps settings, models and any partial download.
 mkdir -p "$SETTINGS_DIR/echo" "$MODELS_DIR/engines/llama.cpp/b1" "$DOWNLOADS_DIR"
 printf '{"main_brain":"qwen3-0.6b"}\n' > "$SETTINGS_DIR/settings.json"
+printf '{"main_brain":"qwen3-0.6b"}\n' > "$SETTINGS_DIR/settings.json.bak"
 printf 'secret-key\n' > "$SETTINGS_DIR/llama-api-key.txt"
 printf 'runtime\n' > "$SETTINGS_DIR/voice-timers.json"
+for file in pill-events.jsonl.1 engine.log.1 engine-strata.log engine-strata.log.1; do
+  printf 'runtime\n' > "$SETTINGS_DIR/$file"
+done
 printf 'partial download\n' > "$DOWNLOADS_DIR/model-qwen3.part"
 printf 'gguf\n' > "$MODELS_DIR/model.gguf"
 printf 'engine\n' > "$MODELS_DIR/engines/llama.cpp/b1/llama-server"
@@ -206,8 +210,11 @@ done
 if [[ -e "$VOICE_DIR" ]]; then echo "uninstall.sh left $VOICE_DIR" >&2; exit 1; fi
 if [[ -e "$DOC_DIR" ]]; then echo "uninstall.sh left $DOC_DIR" >&2; exit 1; fi
 if [[ -e "$DESKTOP_FILE" ]]; then echo "uninstall.sh left $DESKTOP_FILE" >&2; exit 1; fi
-if [[ -e "$SETTINGS_DIR/voice-timers.json" ]]; then echo "uninstall.sh left voice-timers.json" >&2; exit 1; fi
-for path in "$SETTINGS_DIR/settings.json" "$SETTINGS_DIR/llama-api-key.txt" \
+for file in voice-timers.json pill-events.jsonl.1 engine.log.1 engine-strata.log engine-strata.log.1; do
+  if [[ -e "$SETTINGS_DIR/$file" ]]; then echo "uninstall.sh left $file" >&2; exit 1; fi
+done
+for path in "$SETTINGS_DIR/settings.json" "$SETTINGS_DIR/settings.json.bak" \
+  "$SETTINGS_DIR/llama-api-key.txt" \
   "$MODELS_DIR/model.gguf" "$MODELS_DIR/engines/llama.cpp/b1/llama-server" \
   "$DOWNLOADS_DIR/model-qwen3.part"; do
   if [[ ! -f "$path" ]]; then echo "uninstall.sh removed $path" >&2; exit 1; fi
