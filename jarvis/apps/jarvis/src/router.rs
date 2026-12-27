@@ -287,23 +287,59 @@ fn macro_name(command: &str) -> Option<&str> {
     (name.is_empty() || name.starts_with(' ')).then(|| name.trim())
 }
 
+/// True for a clear screen request that Core routes to Echo, including a
+/// polite question like "can you open notepad?". Plain questions stay out.
+pub fn is_screen_request(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    screen_task_text(text, &lower).is_some()
+}
+
 fn screen_task_text(text: &str, lower: &str) -> Option<String> {
     for prefix in ["screen task", "ask echo", "echo"] {
         if let Some(task) = strip_prefix(text, &format!("{prefix} ")) {
             return Some(task.to_string());
         }
     }
-    let app_search = lower.starts_with("find ")
+    let mut said = lower.trim().trim_matches(['.', '!', '?', ',']).trim().to_string();
+    loop {
+        let next = [
+            "please ",
+            "can you ",
+            "could you ",
+            "would you ",
+            "will you ",
+            "i want you to ",
+            "i'd like you to ",
+            "i would like you to ",
+        ]
+        .iter()
+        .find_map(|prefix| said.strip_prefix(prefix))
+        .map(|rest| rest.trim_start().to_string());
+        match next {
+            Some(rest) if rest != said => said = rest,
+            _ => break,
+        }
+    }
+    let open_app = said.strip_prefix("open ").is_some_and(|name| {
+        let name = name.trim();
+        !name.is_empty()
+            && !name.contains(['/', '\\', ':', '.', '~'])
+            && !name.split(' ').any(|word| {
+                ["setup", "project", "workspace", "projet", "espace", "macro"].contains(&word)
+            })
+    });
+    let app_search = said.starts_with("find ")
         && [" in ", " app", " screen", " window"]
             .iter()
-            .any(|marker| lower.contains(marker));
-    let screen_request = lower.starts_with("click ")
-        || lower.starts_with("type ")
-        || lower.starts_with("fill ")
-        || lower.starts_with("open my ")
+            .any(|marker| said.contains(marker));
+    let screen_request = said.starts_with("click ")
+        || said.starts_with("type ")
+        || said.starts_with("fill ")
+        || said.starts_with("open my ")
+        || open_app
         || app_search
-        || lower.contains(" on my screen")
-        || lower.contains(" on the screen");
+        || said.contains(" on my screen")
+        || said.contains(" on the screen");
     screen_request.then(|| text.trim().to_string())
 }
 
@@ -360,6 +396,50 @@ fn help_text(language: Language) -> &'static str {
         }
         _ => {
             "Commands: remember this <fact>, forget that, what do you know about <topic>, morning brief, screen task <text>, ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, watch me do <name>, play macro <name>, open setup <name>, monitor cpu|memory|gpu. File, settings, network and vault-memory changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(text: &str) -> ProcessedInput {
+        ProcessedInput {
+            text: text.to_string(),
+            language: Language::English,
+        }
+    }
+
+    #[test]
+    fn polite_and_plain_app_requests_route_to_echo() {
+        for said in [
+            "click help",
+            "type hello in search",
+            "open my downloads folder",
+            "open notepad",
+            "can you open notepad?",
+            "Could you please click the Help button?",
+        ] {
+            assert!(is_screen_request(said), "{said}");
+            assert!(
+                matches!(DeterministicRouter.route(&input(said)), RouteDecision::Tool(call) if call.tool == "screen_task"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn questions_paths_and_setups_stay_out_of_echo_screen_tasks() {
+        for said in [
+            "what is the moon",
+            "how do I open notepad?",
+            "what happens if you open my downloads folder?",
+            "open /tmp/report.txt",
+            "open setup coding",
+            "open readme.txt",
+        ] {
+            assert!(!is_screen_request(said), "{said}");
         }
     }
 }

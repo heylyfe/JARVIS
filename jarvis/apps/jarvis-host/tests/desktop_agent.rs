@@ -229,6 +229,24 @@ fn screen_request_uses_the_attached_desktop_agent() {
 }
 
 #[test]
+fn clear_screen_requests_go_to_core_instead_of_name_hint() {
+    for (text, task) in [
+        ("type hello in search", "type hello in search"),
+        ("can you open notepad?", "can you open notepad?"),
+        ("open notepad", "open notepad"),
+    ] {
+        let port = Arc::new(FakePort::default());
+        let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+        let prompt = handle(&adapter, 1, text);
+        assert!(prompt.contains("Confirmation required"), "{text}: {prompt}");
+        assert!(!prompt.contains("Say Echo first"), "{text}: {prompt}");
+        let response = handle(&adapter, 2, "confirm");
+        assert!(response.contains("accepted"), "{text}: {response}");
+        assert_eq!(port.calls(), vec![format!("run:{task}")], "{text}");
+    }
+}
+
+#[test]
 fn voice_cancel_stops_the_active_task() {
     let port = Arc::new(FakePort::default());
     let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();

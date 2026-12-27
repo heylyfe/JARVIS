@@ -682,6 +682,7 @@ impl HostCoreAdapter {
             && !self.hands_on()
             && self.apps.resolve(text).is_none()
             && desktop_agent::instant::is_command(text)
+            && !jarvis_core::router::is_screen_request(text)
             && !text.trim_start().to_lowercase().starts_with("open "))
         .then(|| {
             let (hint, language) = match heard {
