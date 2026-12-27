@@ -386,7 +386,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $settingsDir 'echo') | Out-Null
           Set-Content -LiteralPath (Join-Path $settingsDir 'settings.json') -Value '{"echo":{"enabled":false}}'
           Set-Content -LiteralPath (Join-Path $settingsDir 'settings.json.bak') -Value '{"echo":{"enabled":false}}'
-          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'pill-events.jsonl.1', 'engine.log', 'engine.log.1', 'engine-strata.log', 'engine-strata.log.1', 'engine-magnitude.log', 'engine-magnitude.log.1')) {
+          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'pill-events.jsonl.1', 'pill-events.jsonl.2', 'engine.log', 'engine.log.1', 'engine.log.2', 'engine-strata.log', 'engine-strata.log.1', 'engine-strata.log.2', 'engine-magnitude.log', 'engine-magnitude.log.1')) {
             Set-Content -LiteralPath (Join-Path $settingsDir $name) -Value '{}'
           }
           [IO.File]::WriteAllText((Join-Path $settingsDir 'settings.json.lock'), '')
@@ -410,7 +410,7 @@ jobs:
           if (Test-Path -LiteralPath $installedVoice) { throw 'uninstall.ps1 left the voice folder behind' }
           if (Test-Path -LiteralPath (Join-Path $installDir 'uninstall.ps1')) { throw 'uninstall.ps1 left itself behind' }
           if (Test-Path -LiteralPath $shortcutPath) { throw 'uninstall.ps1 left the shortcut behind' }
-          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'pill-events.jsonl.1', 'engine.log', 'engine.log.1', 'engine-strata.log', 'engine-strata.log.1', 'engine-magnitude.log', 'engine-magnitude.log.1', 'settings.json.lock')) {
+          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'pill-events.jsonl.1', 'pill-events.jsonl.2', 'engine.log', 'engine.log.1', 'engine.log.2', 'engine-strata.log', 'engine-strata.log.1', 'engine-strata.log.2', 'engine-magnitude.log', 'engine-magnitude.log.1', 'settings.json.lock')) {
             if (Test-Path -LiteralPath (Join-Path $settingsDir $name)) { throw "uninstall.ps1 left $name behind" }
           }
           if (Test-Path -LiteralPath (Join-Path $settingsDir 'echo')) { throw 'uninstall.ps1 left the echo folder behind' }
