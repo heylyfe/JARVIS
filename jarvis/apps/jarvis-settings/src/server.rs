@@ -198,8 +198,9 @@ impl AppState {
         }
     }
 
-    /// Stops every running managed engine. Used by Quit from the tray and by
-    /// the window close button, so no engine is left behind.
+    /// Stops every running managed engine. Used by Quit from the tray, by
+    /// closing the window when there is no tray, and by shutdown signals, so no
+    /// engine is left behind.
     pub fn stop_running_engines(&self) -> Result<Vec<String>, String> {
         let mut stopped = Vec::new();
         for (id, engine) in self.engines.all() {
@@ -352,9 +353,10 @@ impl AppState {
         self.settings_snapshot().models_dir
     }
 
-    /// Stops Echo's running screen task, then every managed engine. Tray Quit
-    /// and closing the window use this so no click continues after Jarvis
-    /// exits and no engine process is left behind.
+    /// Stops Echo's running screen task, then every managed engine. Tray Quit,
+    /// closing the window when there is no tray, and browser-only shutdown use
+    /// this so no click continues after Jarvis exits and no engine process is
+    /// left behind.
     pub fn stop_for_quit(&self) {
         let endpoint = self
             .echo_endpoint

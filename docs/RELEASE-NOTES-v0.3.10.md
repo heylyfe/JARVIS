@@ -5,7 +5,7 @@ Jarvis v0.3.10 makes uninstall clean up rotated logs, makes the browser-only set
 ## What changed for you
 
 - **Uninstall removes rotated logs:** `pill-events.jsonl.*`, `engine.log.*` and `engine-<id>.log*` backups are now removed on Linux and Windows, including extra backups beyond `.1`. `settings.json` (with its `.bak` and `.corrupt` backups), `llama-api-key.txt`, models, engines and any partial download stay. The install and uninstall docs now match this behavior.
-- **Browser-only settings server stops its engine:** On Linux, Ctrl+C or a plain `kill` on a browser-only settings server (`--open` or the WebKitGTK fallback) now stops the Echo task and every engine that server started. The engine log records `Engine stopped.`. Closing the native window and Quit from the tray still stop engines as before.
+- **Browser-only settings server stops its engine:** On Linux, Ctrl+C or a plain `kill` on a browser-only settings server (`--open` or the WebKitGTK fallback) now stops the Echo task and every engine that server started. The engine log records `Engine stopped.`. Closing the native window hides it to the tray and keeps an engine running; Quit from the tray stops engines. If the tray icon could not start, closing the window stops engines too.
 - **Plain microphone and speaker errors:** Console errors now start with `Microphone problem:` or `Speaker problem:` instead of `audio input:` or `audio output:`.
 
 ## Still needs a hand test on a Windows PC
