@@ -62,8 +62,8 @@ impl Display for VoiceError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidConfig(message) => write!(f, "invalid configuration: {message}"),
-            Self::AudioInput(message) => write!(f, "audio input: {message}"),
-            Self::AudioOutput(message) => write!(f, "audio output: {message}"),
+            Self::AudioInput(message) => write!(f, "Microphone problem: {message}"),
+            Self::AudioOutput(message) => write!(f, "Speaker problem: {message}"),
             Self::Asr(message) => write!(f, "speech recognition: {message}"),
             Self::Language(message) => write!(f, "language: {message}"),
             Self::Tts(message) => write!(f, "speech synthesis: {message}"),
