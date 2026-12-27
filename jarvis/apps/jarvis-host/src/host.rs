@@ -705,7 +705,17 @@ fn rest_line(before: PolicyState, now: PolicyState, why: Option<String>) -> Opti
 
 fn forward_event(model: &mut PillModel, event: &VoiceEvent, now: Instant) {
     if let Some(notification) = apply_voice_event(model, event, now) {
-        eprintln!("jarvis-host: {}", notification.body);
+        eprintln!("jarvis-host: {}", console_body(event, &notification.body));
+    }
+}
+
+/// Device errors keep their plain "Microphone problem:" / "Speaker problem:"
+/// message in the console; the pill still shows its short fixed reason.
+fn console_body<'a>(event: &'a VoiceEvent, notification_body: &'a str) -> &'a str {
+    match event {
+        VoiceEvent::Input(VoiceInputEvent::Error { error, .. })
+        | VoiceEvent::Output(AudioOutputEvent::Error { error, .. }) => &error.message,
+        _ => notification_body,
     }
 }
 
@@ -737,6 +747,30 @@ mod tests {
         assert!(rest_line(Pressure, Normal, None)
             .unwrap()
             .ends_with("loading again"));
+    }
+
+    #[test]
+    fn device_errors_keep_their_plain_console_message() {
+        use lyfe_voice::contract::VOICE_CONTRACT_VERSION;
+        use lyfe_voice::error::ErrorInfo;
+
+        let output = VoiceEvent::Output(AudioOutputEvent::Error {
+            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+            request_id: 1,
+            error: ErrorInfo::new(&VoiceError::AudioOutput("device lost".into()), None),
+        });
+        assert_eq!(
+            console_body(&output, "Can't speak right now"),
+            "Speaker problem: device lost"
+        );
+        let input = VoiceEvent::Input(VoiceInputEvent::Error {
+            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+            error: ErrorInfo::new(&VoiceError::AudioInput("device lost".into()), None),
+        });
+        assert_eq!(
+            console_body(&input, "Microphone problem"),
+            "Microphone problem: device lost"
+        );
     }
 
     #[test]
