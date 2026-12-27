@@ -397,8 +397,10 @@ fn serve_connection(
         settings,
         owner_token,
         handle,
-        max_actions,
-        recipient,
+        Setup {
+            max_actions,
+            recipient,
+        },
     )
 }
 
@@ -415,8 +417,7 @@ pub fn serve_one(
         settings,
         owner_token,
         None,
-        DEFAULT_MAX_ACTIONS,
-        None,
+        Setup::default(),
     )
 }
 
@@ -434,9 +435,22 @@ pub fn serve_one_with_handle(
         settings,
         owner_token,
         Some(handle),
-        DEFAULT_MAX_ACTIONS,
-        None,
+        Setup::default(),
     )
+}
+
+struct Setup {
+    max_actions: usize,
+    recipient: Option<String>,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            max_actions: DEFAULT_MAX_ACTIONS,
+            recipient: None,
+        }
+    }
 }
 
 fn serve_one_inner(
@@ -446,8 +460,7 @@ fn serve_one_inner(
     settings: EchoSettings,
     owner_token: Option<OwnerToken>,
     handle: Option<SessionHandle>,
-    max_actions: usize,
-    recipient: Option<String>,
+    setup: Setup,
 ) -> Result<(), String> {
     let transport = ServerTransport::accept(stream)?;
     let mut session = match handle {
@@ -461,8 +474,8 @@ fn serve_one_inner(
         ),
         None => Session::with_vision(transport, planner, vision, settings, owner_token),
     };
-    session.recipient = recipient;
-    session.with_max_actions(max_actions).run()
+    session.recipient = setup.recipient;
+    session.with_max_actions(setup.max_actions).run()
 }
 
 pub struct Session<T: Transport> {
