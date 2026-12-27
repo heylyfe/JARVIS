@@ -290,7 +290,19 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     #[cfg(feature = "native-audio")]
     let (tinyasr_worker, tinyasr_model, tinyasr_vad, espeak_worker) = required_workers(&options)?;
     let settings = load_host_settings(options.settings.path.clone())?;
-    let model = llama_model(&options.llama, settings.dflash2, &settings)?;
+    // Programs JARVIS's own engines run as, so the memory sensors can leave
+    // their memory out. This includes workers found in the voice folder and
+    // the engine Jarvis Settings started.
+    let mut engines: Vec<PathBuf> = Vec::new();
+    #[cfg(feature = "native-audio")]
+    {
+        engines.push(tinyasr_worker.clone());
+        engines.push(espeak_worker.clone());
+    }
+    if let Some(pocket) = &options.pocket_tts {
+        engines.push(pocket.clone());
+    }
+    let model = llama_model(&options.llama, settings.dflash2, &settings, &mut engines)?;
     if settings.engine_updates {
         look_for_engine_updates(options.llama.server.clone());
     }
@@ -370,16 +382,6 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         core.attach_desktop_agent(Arc::new(agent))
     }
     .map_err(|error| error.to_string())?;
-    let engines: Vec<PathBuf> = [
-        options.tinyasr_worker.as_ref(),
-        options.espeak_worker.as_ref(),
-        options.pocket_tts.as_ref(),
-        options.llama.server.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .cloned()
-    .collect();
     let mut activity = live_activity(options.game_allowlist.as_deref(), &engines)?;
     #[cfg(not(windows))]
     eprintln!("Game and resource sensors are Windows-only; JARVIS runs without them on Linux.");
@@ -528,9 +530,10 @@ fn llama_model(
     options: &LlamaOptions,
     dflash2: bool,
     settings: &HostSettings,
+    engines: &mut Vec<PathBuf>,
 ) -> Result<Option<(ModelSpec, LlamaServerProvider)>, String> {
     if options.server.is_none() && options.model.is_none() && options.key.is_none() {
-        return llama_model_from_settings(dflash2, settings);
+        return llama_model_from_settings(dflash2, settings, engines);
     }
     let (server, model, key) = match (&options.server, &options.model, &options.key) {
         (Some(server), Some(model), Some(key)) => (server, model, key),
@@ -540,6 +543,7 @@ fn llama_model(
             )
         }
     };
+    engines.push(server.clone());
     llama_provider(
         LlamaChoice {
             server: server.clone(),
@@ -561,6 +565,7 @@ fn llama_model(
 fn llama_model_from_settings(
     dflash2: bool,
     host: &HostSettings,
+    engines: &mut Vec<PathBuf>,
 ) -> Result<Option<(ModelSpec, LlamaServerProvider)>, String> {
     let jarvis = &host.jarvis;
     let paths = &host.jarvis_paths;
@@ -606,6 +611,7 @@ fn llama_model_from_settings(
         eprintln!("jarvis-host: cannot prepare the llama.cpp API key: {error}");
         return Ok(None);
     }
+    engines.push(server.clone());
     llama_provider(
         LlamaChoice {
             server,
@@ -1056,9 +1062,16 @@ mod tests {
     fn llama_model_without_flags_comes_from_jarvis_settings() {
         let (settings, _dir) = fake_jarvis(9944, Some("Vulkan0"));
         assert_eq!(settings.jarvis.engine.port, 9944);
-        let (spec, _provider) = llama_model(&LlamaOptions::default(), false, &settings)
-            .unwrap()
-            .expect("a model from Jarvis settings");
+        let mut engines = Vec::new();
+        let (spec, _provider) = llama_model(
+            &LlamaOptions::default(),
+            false,
+            &settings,
+            &mut engines,
+        )
+        .unwrap()
+        .expect("a model from Jarvis settings");
+        assert_eq!(engines, vec![settings.jarvis.llama_server_path.clone().unwrap()]);
         assert_eq!(spec.context_tokens, 16384);
         assert!(spec.estimated_dedicated_vram_bytes > 0);
         assert_eq!(spec.estimated_shared_vram_bytes, 0);
@@ -1071,14 +1084,24 @@ mod tests {
     #[test]
     fn llama_model_on_cpu_has_no_vram_estimate_and_missing_model_is_none() {
         let (settings, dir) = fake_jarvis(9944, None);
-        let (spec, _provider) = llama_model(&LlamaOptions::default(), false, &settings)
-            .unwrap()
-            .unwrap();
+        let (spec, _provider) = llama_model(
+            &LlamaOptions::default(),
+            false,
+            &settings,
+            &mut Vec::new(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(spec.estimated_dedicated_vram_bytes, 0);
         std::fs::remove_file(dir.path().join("Jarvis/models/LFM3-1.7B-custom.gguf")).unwrap();
-        assert!(llama_model(&LlamaOptions::default(), false, &settings)
-            .unwrap()
-            .is_none());
+        assert!(llama_model(
+            &LlamaOptions::default(),
+            false,
+            &settings,
+            &mut Vec::new()
+        )
+        .unwrap()
+        .is_none());
     }
 
     #[test]
@@ -1088,7 +1111,7 @@ mod tests {
             server: Some(PathBuf::from("/x/llama-server")),
             ..Default::default()
         };
-        let error = llama_model(&options, false, &settings).unwrap_err();
+        let error = llama_model(&options, false, &settings, &mut Vec::new()).unwrap_err();
         assert!(
             error.contains("--llama-server, --llama-model and --llama-key"),
             "{error}"
