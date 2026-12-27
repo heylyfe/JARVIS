@@ -704,18 +704,26 @@ fn rest_line(before: PolicyState, now: PolicyState, why: Option<String>) -> Opti
 }
 
 fn forward_event(model: &mut PillModel, event: &VoiceEvent, now: Instant) {
-    if let Some(notification) = apply_voice_event(model, event, now) {
-        eprintln!("jarvis-host: {}", console_body(event, &notification.body));
+    let notification = apply_voice_event(model, event, now);
+    if let Some(message) = error_console_line(event) {
+        eprintln!("jarvis-host: {message}");
+    } else if let Some(notification) = notification {
+        eprintln!("jarvis-host: {}", notification.body);
     }
 }
 
-/// Device errors keep their plain "Microphone problem:" / "Speaker problem:"
-/// message in the console; the pill still shows its short fixed reason.
-fn console_body<'a>(event: &'a VoiceEvent, notification_body: &'a str) -> &'a str {
+/// Voice errors keep their plain "Microphone problem:" / "Speaker problem:"
+/// message in the console even when the pill shows the failure on screen.
+/// Cancellation is not a failure.
+fn error_console_line(event: &VoiceEvent) -> Option<&str> {
     match event {
         VoiceEvent::Input(VoiceInputEvent::Error { error, .. })
-        | VoiceEvent::Output(AudioOutputEvent::Error { error, .. }) => &error.message,
-        _ => notification_body,
+        | VoiceEvent::Output(AudioOutputEvent::Error { error, .. })
+            if error.code != "cancelled" =>
+        {
+            Some(&error.message)
+        }
+        _ => None,
     }
 }
 
@@ -760,17 +768,27 @@ mod tests {
             error: ErrorInfo::new(&VoiceError::AudioOutput("device lost".into()), None),
         });
         assert_eq!(
-            console_body(&output, "Can't speak right now"),
-            "Speaker problem: device lost"
+            error_console_line(&output),
+            Some("Speaker problem: device lost")
         );
         let input = VoiceEvent::Input(VoiceInputEvent::Error {
             contract_version: VOICE_CONTRACT_VERSION.to_string(),
             error: ErrorInfo::new(&VoiceError::AudioInput("device lost".into()), None),
         });
         assert_eq!(
-            console_body(&input, "Microphone problem"),
-            "Microphone problem: device lost"
+            error_console_line(&input),
+            Some("Microphone problem: device lost")
         );
+        let cancelled = VoiceEvent::Input(VoiceInputEvent::Error {
+            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+            error: ErrorInfo::new(&VoiceError::Cancelled, None),
+        });
+        assert_eq!(error_console_line(&cancelled), None);
+        let normal = VoiceEvent::Input(VoiceInputEvent::ListeningStarted {
+            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+            mode: "push_to_talk".into(),
+        });
+        assert_eq!(error_console_line(&normal), None);
     }
 
     #[test]
