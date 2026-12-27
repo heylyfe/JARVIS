@@ -30,6 +30,8 @@ pub fn take(window: Window, id: i32, shortcut: Shortcut) -> Result<Keys, Keys> {
 }
 
 /// The same with keys that the app read already, such as from its command line.
+// A window handle is passed through to Windows, not read here.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn take_keys(window: Window, id: i32, keys: Keys) -> bool {
     // SAFETY: plain numbers, and a window that Windows checks itself.
     unsafe {
@@ -38,6 +40,7 @@ pub fn take_keys(window: Window, id: i32, keys: Keys) -> bool {
     }
 }
 
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn let_go(window: Window, id: i32) {
     // SAFETY: as above.
     unsafe { UnregisterHotKey(window, id) };
