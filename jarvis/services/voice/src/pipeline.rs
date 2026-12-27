@@ -297,19 +297,50 @@ impl VoicePipeline {
         let worker = self.spawn_worker(segment_receiver)?;
         let mut vad = VadSegmenter::new(self.config.vad.clone())?;
         let mut wake_until: Option<Instant> = None;
-        let capture_result = self.input.capture(
-            self.config.input_device_id.as_deref(),
-            self.config.sample_rate,
-            &self.cancel,
-            &mut |audio| {
-                self.capture_audio(
-                    audio,
-                    &mut vad,
-                    &mut wake_until,
-                    &segment_sender,
-                )
-            },
-        );
+        let mut capture_error_reported = false;
+        let capture_result = loop {
+            if self.cancel.is_cancelled() {
+                break Err(VoiceError::Cancelled);
+            }
+            let mut heard_audio = false;
+            let result = self.input.capture(
+                self.config.input_device_id.as_deref(),
+                self.config.sample_rate,
+                &self.cancel,
+                &mut |audio| {
+                    heard_audio = true;
+                    self.capture_audio(
+                        audio,
+                        &mut vad,
+                        &mut wake_until,
+                        &segment_sender,
+                    )
+                },
+            );
+            if heard_audio {
+                capture_error_reported = false;
+            }
+            match result {
+                Ok(()) => break Ok(()),
+                Err(VoiceError::Cancelled) => break Err(VoiceError::Cancelled),
+                Err(error @ VoiceError::AudioInput(_)) => {
+                    // A changed or lost device ends this stream. Drop the
+                    // unfinished speech, show one plain error, then reopen the
+                    // input so the next command after reconnect works.
+                    vad.reset();
+                    self.stop_vad.lock().expect("stop VAD lock").reset();
+                    wake_until = None;
+                    if !capture_error_reported {
+                        self.report_error(&error, None);
+                        capture_error_reported = true;
+                    }
+                    if !wait_for_capture_retry(&self.cancel) {
+                        break Err(VoiceError::Cancelled);
+                    }
+                }
+                Err(error) => break Err(error),
+            }
+        };
         let final_events = vad.finish();
         self.handle_vad_events(final_events, &segment_sender);
         drop(segment_sender);
@@ -704,6 +735,23 @@ fn join_worker(worker: JoinHandle<()>) -> VoiceResult<()> {
         .map_err(|_| VoiceError::Disconnected)
 }
 
+/// Waits before reopening a lost input device; false if JARVIS is stopping.
+const CAPTURE_RETRY_DELAY: Duration = Duration::from_millis(200);
+
+fn wait_for_capture_retry(cancel: &CancellationToken) -> bool {
+    let deadline = Instant::now() + CAPTURE_RETRY_DELAY;
+    loop {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        thread::sleep((deadline - now).min(Duration::from_millis(25)));
+    }
+}
+
 fn vad_last_timestamp(vad: &VadSegmenter, audio: &AudioData) -> u64 {
     vad.position_ms().saturating_add(audio.duration_ms())
 }
@@ -871,6 +919,95 @@ mod tests {
         pipeline.run().unwrap();
         assert!(output.played().is_empty());
         assert_eq!(pipeline.metrics().snapshot().segments_started, 0);
+    }
+
+    struct ReconnectingInput {
+        failures: u64,
+        calls: std::sync::atomic::AtomicU64,
+        samples: Vec<f32>,
+    }
+
+    impl AudioInput for ReconnectingInput {
+        fn name(&self) -> &str {
+            "reconnecting-input"
+        }
+
+        fn list_devices(&self) -> VoiceResult<Vec<crate::io::AudioDeviceInfo>> {
+            Ok(Vec::new())
+        }
+
+        fn capture(
+            &self,
+            _device_id: Option<&str>,
+            target_sample_rate: u32,
+            cancel: &CancellationToken,
+            on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+        ) -> VoiceResult<()> {
+            cancel.check()?;
+            let call = self.calls.fetch_add(1, Ordering::AcqRel);
+            if call < self.failures {
+                return Err(VoiceError::AudioInput(
+                    "device not available".to_string(),
+                ));
+            }
+            on_audio(AudioData::mono(self.samples.clone(), target_sample_rate))?;
+            Err(VoiceError::Cancelled)
+        }
+    }
+
+    #[test]
+    fn lost_microphone_is_reported_once_and_listening_resumes() {
+        let mut samples = vec![0.0; 480];
+        samples.extend(vec![0.4; 1_920]);
+        samples.extend(vec![0.0; 1_920]);
+        let input = Arc::new(ReconnectingInput {
+            failures: 2,
+            calls: std::sync::atomic::AtomicU64::new(0),
+            samples,
+        });
+        let output = Arc::new(MockAudioOutput::default());
+        let (events, receiver) = mpsc::channel();
+        let mut config = PipelineConfig::default();
+        config.capture_mode = CaptureMode::Continuous;
+        config.vad = short_vad_config();
+        let pipeline = VoicePipeline::new(
+            config,
+            input.clone(),
+            Arc::new(MockAsrProvider::new("test", Language::English)),
+            Arc::new(MockCoreAdapter::new()),
+            Arc::new(MockTtsProvider::default()),
+            output.clone(),
+            Box::new(DisabledWakeWord),
+            events,
+        )
+        .unwrap();
+        pipeline.run().unwrap();
+        assert_eq!(input.calls.load(Ordering::Acquire), 3);
+        let metrics = pipeline.metrics().snapshot();
+        assert_eq!(metrics.errors, 1);
+        assert_eq!(metrics.segments_completed, 1);
+        assert_eq!(output.played().len(), 1);
+        let events: Vec<_> = receiver.try_iter().collect();
+        let errors: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                VoiceEvent::Input(VoiceInputEvent::Error { error, .. }) => {
+                    Some(error.message.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, ["Microphone problem: device not available"]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    VoiceEvent::Input(VoiceInputEvent::TranscriptionFinal { .. })
+                ))
+                .count(),
+            1
+        );
     }
 
     struct ScriptedPushToTalkInput {
