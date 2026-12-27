@@ -138,7 +138,8 @@ bash ./uninstall.sh
 `uninstall.sh` also removes the voice folder, the `jarvis-host` launcher and
 `.bin`, notices, and runtime files such as timers, Echo job cards,
 `pill-events.jsonl` and its `.1` backup, `engine.log`, `engine-<id>.log` and
-their `.1` backups, and a stale `settings.json.lock`, while keeping
+their `.1` backups, `jarvis-window.log`, and a stale `settings.json.lock`,
+while keeping
 `settings.json` (and its `.bak` and `.corrupt` backups), `llama-api-key.txt`,
 models, engines and any partial downloads. A `settings.json.lock` still held by a running host or settings
 server is kept; locked files are named with a close-JARVIS retry hint while

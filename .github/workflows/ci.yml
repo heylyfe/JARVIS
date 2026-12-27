@@ -380,13 +380,43 @@ jobs:
           }
           Set-Content -LiteralPath (Join-Path $installedVoice 'stray.tmp') -Value 'stray file'
 
+          # A locked installed program must fail with the close-JARVIS hint and
+          # leave the binary as it was.
+          $lockedExe = Join-Path $installDir 'jarvis-host.exe'
+          $lockedBefore = (Get-FileHash -LiteralPath $lockedExe -Algorithm SHA256).Hash
+          $exeLock = [IO.File]::Open($lockedExe, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+          try {
+            $lockedInstall = & powershell -NoProfile -ExecutionPolicy Bypass -File $installScript 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0) { throw "install.ps1 succeeded with a locked program`n$lockedInstall" }
+            if ($lockedInstall -notlike '*Could not install*') { throw "install.ps1 gave no locked-program message`n$lockedInstall" }
+            if ($lockedInstall -notlike '*Close Jarvis Settings*') { throw "install.ps1 gave no close-JARVIS hint`n$lockedInstall" }
+          } finally {
+            $exeLock.Close()
+          }
+          if ((Get-FileHash -LiteralPath $lockedExe -Algorithm SHA256).Hash -ne $lockedBefore) { throw 'install.ps1 changed the locked program' }
+
+          # A file in place of the installed voice folder must fail before any
+          # installed program changes.
+          $voiceHold = Join-Path $stage 'installed-voice-hold'
+          Move-Item -LiteralPath $installedVoice -Destination $voiceHold
+          Set-Content -LiteralPath $installedVoice -Value 'not a folder'
+          try {
+            $voiceFileOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $installScript 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0) { throw "install.ps1 accepted a file in place of the voice folder`n$voiceFileOut" }
+            if ($voiceFileOut -notlike '*exists as a file, not a folder*') { throw "install.ps1 did not name the voice file problem`n$voiceFileOut" }
+            if ((Get-FileHash -LiteralPath $lockedExe -Algorithm SHA256).Hash -ne $lockedBefore) { throw 'install.ps1 changed programs before rejecting the voice file' }
+          } finally {
+            Remove-Item -LiteralPath $installedVoice -Force
+            Move-Item -LiteralPath $voiceHold -Destination $installedVoice
+          }
+
           # Runtime files written by timers, Echo job cards and the agent, plus
           # settings.json which uninstall must keep.
           $settingsDir = Join-Path $env:APPDATA 'Jarvis'
           New-Item -ItemType Directory -Force -Path (Join-Path $settingsDir 'echo') | Out-Null
           Set-Content -LiteralPath (Join-Path $settingsDir 'settings.json') -Value '{"echo":{"enabled":false}}'
           Set-Content -LiteralPath (Join-Path $settingsDir 'settings.json.bak') -Value '{"echo":{"enabled":false}}'
-          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'pill-events.jsonl.1', 'pill-events.jsonl.2', 'engine.log', 'engine.log.1', 'engine.log.2', 'engine-strata.log', 'engine-strata.log.1', 'engine-strata.log.2', 'engine-magnitude.log', 'engine-magnitude.log.1')) {
+          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'pill-events.jsonl.1', 'pill-events.jsonl.2', 'engine.log', 'engine.log.1', 'engine.log.2', 'engine-strata.log', 'engine-strata.log.1', 'engine-strata.log.2', 'engine-magnitude.log', 'engine-magnitude.log.1', 'jarvis-window.log')) {
             Set-Content -LiteralPath (Join-Path $settingsDir $name) -Value '{}'
           }
           [IO.File]::WriteAllText((Join-Path $settingsDir 'settings.json.lock'), '')
@@ -410,7 +440,7 @@ jobs:
           if (Test-Path -LiteralPath $installedVoice) { throw 'uninstall.ps1 left the voice folder behind' }
           if (Test-Path -LiteralPath (Join-Path $installDir 'uninstall.ps1')) { throw 'uninstall.ps1 left itself behind' }
           if (Test-Path -LiteralPath $shortcutPath) { throw 'uninstall.ps1 left the shortcut behind' }
-          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'pill-events.jsonl.1', 'pill-events.jsonl.2', 'engine.log', 'engine.log.1', 'engine.log.2', 'engine-strata.log', 'engine-strata.log.1', 'engine-strata.log.2', 'engine-magnitude.log', 'engine-magnitude.log.1', 'settings.json.lock')) {
+          foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'control-8765.json', 'pill-events.jsonl', 'pill-events.jsonl.1', 'pill-events.jsonl.2', 'engine.log', 'engine.log.1', 'engine.log.2', 'engine-strata.log', 'engine-strata.log.1', 'engine-strata.log.2', 'engine-magnitude.log', 'engine-magnitude.log.1', 'jarvis-window.log', 'settings.json.lock')) {
             if (Test-Path -LiteralPath (Join-Path $settingsDir $name)) { throw "uninstall.ps1 left $name behind" }
           }
           if (Test-Path -LiteralPath (Join-Path $settingsDir 'echo')) { throw 'uninstall.ps1 left the echo folder behind' }

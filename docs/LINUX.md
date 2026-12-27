@@ -72,7 +72,7 @@ Press Enter in the console to toggle push-to-talk (the global hotkey is Windows-
 
 ## Remove
 
-`uninstall.sh` removes the programs (including `jarvis-host.bin` and the launcher), the `voice` folder, the desktop entry, installed notices, stored runtime files (timers, Echo job cards, `pill-events.jsonl` and `.1`, `engine.log`, `engine.log.1`, `engine-<id>.log` and `.1`, `control-*.json` and `echo/`) and the build cache. It keeps `settings.json` (with `settings.json.bak` and `settings.json.corrupt` when present), `llama-api-key.txt`, models, engines and any model download in progress. A `settings.json.lock` held by a running host is kept with a notice; a stale one is removed. Locked files are reported and the rest is still removed; run it again after closing JARVIS. Running it twice is safe. See [INSTALL-LINUX.md](INSTALL-LINUX.md).
+`uninstall.sh` removes the programs (including `jarvis-host.bin` and the launcher), the `voice` folder, the desktop entry, installed notices, stored runtime files (timers, Echo job cards, `pill-events.jsonl` and `.1`, `engine.log`, `engine.log.1`, `engine-<id>.log` and `.1`, `jarvis-window.log`, `control-*.json` and `echo/`) and the build cache. It keeps `settings.json` (with `settings.json.bak` and `settings.json.corrupt` when present), `llama-api-key.txt`, models, engines and any model download in progress. A `settings.json.lock` held by a running host is kept with a notice; a stale one is removed. Locked files are reported and the rest is still removed; run it again after closing JARVIS. Running it twice is safe. See [INSTALL-LINUX.md](INSTALL-LINUX.md).
 
 ## Engines that work on Linux
 

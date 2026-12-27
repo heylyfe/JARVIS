@@ -142,8 +142,8 @@ Settings are kept in %APPDATA%\Jarvis; models and engines are kept in
 To remove the programs, Start menu shortcut, notices, the voice folder
 (voice\ with the workers and English model) and runtime files
 (voice-timers.json, echo-jobs.json, desktop-agent.json, control-*.json,
-pill-events.jsonl and .1, engine.log and .1, engine-<id>.log and .1, a stale
-settings.json.lock and the echo folder; settings.json with its .bak and
+pill-events.jsonl and .1, engine.log and .1, engine-<id>.log and .1,
+jarvis-window.log, a stale settings.json.lock and the echo folder; settings.json with its .bak and
 .corrupt backups, llama-api-key.txt, models, engines and partial model
 downloads stay). If a JARVIS program is still running, uninstall.ps1 keeps the held
 settings.json.lock, names the locked files, removes what it can, and asks you

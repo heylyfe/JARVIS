@@ -196,6 +196,7 @@ printf '{"main_brain":"qwen3-0.6b"}\n' > "$SETTINGS_DIR/settings.json"
 printf '{"main_brain":"qwen3-0.6b"}\n' > "$SETTINGS_DIR/settings.json.bak"
 printf 'secret-key\n' > "$SETTINGS_DIR/llama-api-key.txt"
 printf 'runtime\n' > "$SETTINGS_DIR/voice-timers.json"
+printf 'window error\n' > "$SETTINGS_DIR/jarvis-window.log"
 for file in pill-events.jsonl.1 pill-events.jsonl.2 engine.log.1 engine.log.2 engine-strata.log engine-strata.log.1; do
   printf 'runtime\n' > "$SETTINGS_DIR/$file"
 done
@@ -210,7 +211,7 @@ done
 if [[ -e "$VOICE_DIR" ]]; then echo "uninstall.sh left $VOICE_DIR" >&2; exit 1; fi
 if [[ -e "$DOC_DIR" ]]; then echo "uninstall.sh left $DOC_DIR" >&2; exit 1; fi
 if [[ -e "$DESKTOP_FILE" ]]; then echo "uninstall.sh left $DESKTOP_FILE" >&2; exit 1; fi
-for file in voice-timers.json pill-events.jsonl.1 pill-events.jsonl.2 engine.log.1 engine.log.2 engine-strata.log engine-strata.log.1; do
+for file in voice-timers.json jarvis-window.log pill-events.jsonl.1 pill-events.jsonl.2 engine.log.1 engine.log.2 engine-strata.log engine-strata.log.1; do
   if [[ -e "$SETTINGS_DIR/$file" ]]; then echo "uninstall.sh left $file" >&2; exit 1; fi
 done
 for path in "$SETTINGS_DIR/settings.json" "$SETTINGS_DIR/settings.json.bak" \

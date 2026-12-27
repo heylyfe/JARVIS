@@ -101,6 +101,7 @@ for log in "$SETTINGS_DIR"/pill-events.jsonl \
   "$SETTINGS_DIR"/pill-events.jsonl.* \
   "$SETTINGS_DIR"/engine.log \
   "$SETTINGS_DIR"/engine.log.* \
+  "$SETTINGS_DIR"/jarvis-window.log \
   "$SETTINGS_DIR"/engine-*.log \
   "$SETTINGS_DIR"/engine-*.log.*; do
   if [[ -e "$log" || -L "$log" ]]; then

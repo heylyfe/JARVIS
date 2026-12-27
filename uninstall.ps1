@@ -68,7 +68,7 @@ Remove-One $ShortcutPath
 
 # Runtime files written by the new features in the Jarvis settings folder,
 # including the rotated log backups.
-foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'pill-events.jsonl', 'engine.log')) {
+foreach ($name in @('voice-timers.json', 'echo-jobs.json', 'desktop-agent.json', 'pill-events.jsonl', 'engine.log', 'jarvis-window.log')) {
     $path = Join-Path $SettingsDir $name
     if (Test-Path -LiteralPath $path) {
         Remove-One $path

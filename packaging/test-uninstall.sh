@@ -61,7 +61,8 @@ printf 'staged bytes\n' > "$DOWNLOADS_DIR/staging-model-qwen3-q4/model.gguf"
 # Runtime files that uninstall.sh must remove.
 for file in voice-timers.json echo-jobs.json desktop-agent.json control-8765.json \
   pill-events.jsonl pill-events.jsonl.1 pill-events.jsonl.2 engine.log engine.log.1 engine.log.2 \
-  engine-strata.log engine-strata.log.1 engine-strata.log.2 engine-magnitude.log engine-magnitude.log.1; do
+  engine-strata.log engine-strata.log.1 engine-strata.log.2 engine-magnitude.log engine-magnitude.log.1 \
+  jarvis-window.log; do
   printf '{"runtime":true}\n' > "$SETTINGS_DIR/$file"
 done
 : > "$SETTINGS_DIR/settings.json.lock"
@@ -102,7 +103,8 @@ if [[ -e "$DESKTOP_FILE" ]]; then echo "uninstall.sh left $DESKTOP_FILE" >&2; ex
 if [[ -e "$DOC_DIR" ]]; then echo "uninstall.sh left $DOC_DIR" >&2; exit 1; fi
 for file in voice-timers.json echo-jobs.json desktop-agent.json control-8765.json \
   pill-events.jsonl pill-events.jsonl.1 pill-events.jsonl.2 engine.log engine.log.1 engine.log.2 \
-  engine-strata.log engine-strata.log.1 engine-strata.log.2 engine-magnitude.log engine-magnitude.log.1; do
+  engine-strata.log engine-strata.log.1 engine-strata.log.2 engine-magnitude.log engine-magnitude.log.1 \
+  jarvis-window.log; do
   if [[ -e "$SETTINGS_DIR/$file" || -L "$SETTINGS_DIR/$file" ]]; then
     echo "uninstall.sh left $SETTINGS_DIR/$file" >&2
     exit 1

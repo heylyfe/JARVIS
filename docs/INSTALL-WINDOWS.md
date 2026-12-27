@@ -93,8 +93,9 @@ for the optional environment variables and what to try.
 - Runtime files in `%APPDATA%\Jarvis`: `voice-timers.json` (timers and
   reminders), `echo-jobs.json` (Echo job cards), optional `desktop-agent.json`,
   `control-*.json` while the agent runs, `pill-events.jsonl`, and the `echo`
-  folder (history and macros). `engine.log` and `settings.json.lock` also live
-  there; an empty lock file left behind is stale.
+  folder (history and macros). `engine.log`, `jarvis-window.log` (window
+  helper error log) and `settings.json.lock` also live there; an empty lock
+  file left behind is stale.
 - Models and downloaded engines: `%LOCALAPPDATA%\Jarvis\models`.
 
 On first start with no `%APPDATA%\Jarvis\settings.json`, the settings screen
@@ -116,7 +117,8 @@ It removes all five programs (`jarvis-settings.exe`, `jarvis-settings-window.exe
 voice licences), the Start menu shortcut, `uninstall.ps1`, and the runtime
 files (`voice-timers.json`, `echo-jobs.json`, `desktop-agent.json`,
 `control-*.json`, `pill-events.jsonl` and `.1`, `engine.log` and `.1`,
-`engine-<id>.log` and `.1`, `settings.json.lock` and the `echo` folder). It
+`engine-<id>.log` and `.1`, `jarvis-window.log`, `settings.json.lock` and the
+`echo` folder). It
 keeps `settings.json` (with `settings.json.bak` and `settings.json.corrupt`
 when present) and `llama-api-key.txt` in `%APPDATA%\Jarvis`, and models and
 engines in `%LOCALAPPDATA%\Jarvis\models`.
