@@ -1,4 +1,4 @@
-Jarvis v0.3.11 for Windows (64-bit)
+Jarvis v0.3.12 for Windows (64-bit)
 
 Two commands, in PowerShell in this folder:
 
