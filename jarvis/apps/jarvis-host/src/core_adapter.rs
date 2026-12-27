@@ -1097,6 +1097,11 @@ impl CoreAdapter for HostCoreAdapter {
                 ));
             }
         }
+        if confirmation.is_none() && self.pending_confirmation_id()?.is_some() {
+            let mut core = self.lock_core()?;
+            core.clear_pending_for_plain_question(&transcription.text)
+                .map_err(map_core_error)?;
+        }
         if confirmation.is_none() {
             if let Some((answer, language)) = self.quick_answer(&transcription.text, language) {
                 let language = to_core_language(language);

@@ -25,8 +25,8 @@ use crate::{
     router::{DeterministicRouter, RouteDecision},
     security::resolve_existing_path,
     tool::{
-        ActionRequest, Dispatch, ExecutionRecord, PendingAction, PermissionPolicy, ToolAvailability,
-        ToolCall, ToolRegistry, VerificationStatus,
+        ActionRequest, ConfirmationRequirement, Dispatch, ExecutionRecord, PendingAction,
+        PermissionPolicy, ToolAvailability, ToolCall, ToolRegistry, VerificationStatus,
     },
     tools::{register_default_tools, ToolAdapters},
 };
@@ -349,6 +349,9 @@ impl JarvisCore {
                         .id()
                         .to_string();
                     return self.deny(&id);
+                }
+                None if plain_answer_request(text) => {
+                    self.clear_pending_for_plain_question(text)?;
                 }
                 None => return Err(CoreError::ConfirmationPending),
             }
@@ -861,6 +864,9 @@ impl JarvisCore {
         let request = self.model_request(processed.text.clone(), processed.language, history);
         let allow_escalation = request.allow_escalation;
         let intent = self.complete_and_parse(request_id, &model_id, &request, cancel, on_words)?;
+        if self.plain_question_needs_answer(&processed.text, &intent) {
+            return self.plain_answer_turn(request_id, processed, &request, &model_id, cancel);
+        }
         match intent {
             ModelIntent::Escalate(escalation) if allow_escalation => self.escalated_turn(
                 request_id,
@@ -886,12 +892,20 @@ impl JarvisCore {
         context: Vec<ContextMessage>,
     ) -> ModelRequest {
         let allow_escalation = self.specialist_model.is_some();
+        let mut tools = self.tools.definitions();
+        if plain_answer_request(&input) {
+            // A plain question gets no confirmation-requiring tools, so the
+            // model cannot turn it into a pending action.
+            tools.retain(|tool| {
+                tool.confirmation != ConfirmationRequirement::Always && tool.name != "screen_task"
+            });
+        }
         ModelRequest {
             system_prompt: model_system_prompt(self.memory.as_ref(), allow_escalation),
             input,
             language,
             context,
-            tools: self.tools.definitions(),
+            tools,
             max_output_bytes: self.max_model_output_bytes,
             allow_escalation,
         }
@@ -1088,6 +1102,19 @@ impl JarvisCore {
                         "A specialist cannot request another escalation".to_string(),
                     ));
                 }
+                if self.plain_question_needs_answer(&processed.text, &intent) {
+                    let primary_id = self
+                        .core_model
+                        .clone()
+                        .expect("escalation requires a primary model");
+                    return self.plain_answer_turn(
+                        request_id,
+                        processed,
+                        primary_request,
+                        &primary_id,
+                        cancel,
+                    );
+                }
                 self.audit.record(
                     request_id,
                     AuditEventKind::ModelEscalation,
@@ -1187,6 +1214,15 @@ impl JarvisCore {
                 )));
             }
         };
+        if self.plain_question_needs_answer(&processed.text, &intent) {
+            return self.plain_answer_turn(
+                request_id,
+                processed,
+                &fallback_request,
+                &primary_id,
+                cancel,
+            );
+        }
         let mut turn = self.dispatch_model_intent(
             intent,
             request_id,
@@ -1199,6 +1235,93 @@ impl JarvisCore {
             specialist_error.category()
         ));
         Ok(turn)
+    }
+
+    /// True when the model wants a confirmation for input that is only a
+    /// plain question or answer request. Small models sometimes pick a tool
+    /// for these; a plain question must never create a pending action.
+    fn plain_question_needs_answer(&self, text: &str, intent: &ModelIntent) -> bool {
+        if !plain_answer_request(text) {
+            return false;
+        }
+        match intent {
+            ModelIntent::ScreenTask(_) => true,
+            ModelIntent::ToolCall(call) => self.tools.definitions().iter().any(|tool| {
+                tool.name == call.tool && tool.confirmation == ConfirmationRequirement::Always
+            }),
+            _ => false,
+        }
+    }
+
+    /// Re-ask the model with no tools so a misrouted plain question gets a
+    /// normal answer and cannot make a pending confirmation.
+    fn plain_answer_turn(
+        &mut self,
+        request_id: &str,
+        processed: &ProcessedInput,
+        source: &ModelRequest,
+        model_id: &str,
+        cancel: &CancelToken,
+    ) -> Result<TurnResult> {
+        let mut system_prompt = model_system_prompt(self.memory.as_ref(), false);
+        system_prompt.push_str(" The user asked a plain question or asked for an explanation. Answer directly with type response. Do not call any tool.");
+        let request = ModelRequest {
+            system_prompt,
+            input: source.input.clone(),
+            language: source.language,
+            context: source.context.clone(),
+            tools: Vec::new(),
+            max_output_bytes: source.max_output_bytes,
+            allow_escalation: false,
+        };
+        let intent = self.complete_and_parse(request_id, model_id, &request, cancel, None)?;
+        match intent {
+            ModelIntent::Response(text) => Ok(self.draft(
+                request_id,
+                processed.language,
+                RouteSource::Model,
+                TurnStatus::Completed,
+                text,
+            )),
+            ModelIntent::Noop(text) => Ok(self.draft(
+                request_id,
+                processed.language,
+                RouteSource::Model,
+                TurnStatus::NoAction,
+                text,
+            )),
+            _ => Err(CoreError::InvalidModelOutput(
+                "I could not answer that question.".to_string(),
+            )),
+        }
+    }
+
+    /// Clears a pending confirmation when a plain question arrives, so an
+    /// old pending action cannot block the next question. Returns true when
+    /// a pending confirmation was cleared.
+    pub fn clear_pending_for_plain_question(&mut self, text: &str) -> Result<bool> {
+        if self.pending.is_none() || !plain_answer_request(text) {
+            return Ok(false);
+        }
+        let Some(pending) = self.pending.take() else {
+            return Ok(false);
+        };
+        let audit_tool = pending.action().audit_tool();
+        let action_app = audit_tool.as_deref().map(app_for_tool).unwrap_or("JARVIS");
+        self.audit.record(
+            pending.request_id().to_string(),
+            AuditEventKind::ConfirmationDenied,
+            audit_tool,
+            AuditOutcome::Denied,
+            "superseded_by_plain_question",
+        );
+        self.record_action_with_app(
+            action_app,
+            format!("Cancelled: {}", pending.summary()),
+            ActionLogOutcome::Denied,
+            None,
+        )?;
+        Ok(true)
     }
 
     fn dispatch_tool(
@@ -1835,10 +1958,181 @@ fn confirmation_answer(text: &str) -> Option<bool> {
         .trim()
         .to_lowercase();
     match normalized.as_str() {
-        "yes" | "oui" => Some(true),
-        "no" | "non" => Some(false),
+        "yes" | "oui" | "confirm" => Some(true),
+        "no" | "non" | "deny" | "cancel" | "cancel that" | "cancel it" | "cancel the task"
+        | "annule" | "annule ça" | "annule la tâche" | "stop" | "stop it" | "stop that"
+        | "stop this" | "stop now" | "stop the task" | "arrête" | "arrete" | "arrête ça"
+        | "arrête tout" | "arrête la tâche" | "stoppe" | "never mind" | "nevermind"
+        | "forget it" | "laisse tomber" => Some(false),
         _ => None,
     }
+}
+
+/// True for a plain question or answer request, including a polite question
+/// like "Can you explain...?". An explicit action request ("Can you click...?")
+/// is not a plain question and may still ask for confirmation.
+fn plain_answer_request(text: &str) -> bool {
+    let mut said = text
+        .trim()
+        .trim_matches(['.', '!', '?', ','])
+        .trim()
+        .to_lowercase();
+    loop {
+        let next = [
+            "please ",
+            "can you ",
+            "could you ",
+            "would you ",
+            "will you ",
+            "i want you to ",
+            "i'd like you to ",
+            "i would like you to ",
+        ]
+        .iter()
+        .find_map(|prefix| said.strip_prefix(prefix))
+        .map(|rest| rest.trim_start().to_string());
+        match next {
+            Some(rest) if rest != said => said = rest,
+            _ => break,
+        }
+    }
+    let first = said.split_whitespace().next().unwrap_or("");
+    if matches!(
+        first,
+        "click"
+            | "tap"
+            | "press"
+            | "type"
+            | "fill"
+            | "open"
+            | "search"
+            | "find"
+            | "locate"
+            | "create"
+            | "make"
+            | "send"
+            | "reply"
+            | "read"
+            | "write"
+            | "play"
+            | "run"
+            | "start"
+            | "launch"
+            | "close"
+            | "switch"
+            | "scroll"
+            | "drag"
+            | "select"
+            | "check"
+            | "uncheck"
+            | "toggle"
+            | "turn"
+            | "set"
+            | "remember"
+            | "forget"
+            | "save"
+            | "copy"
+            | "paste"
+            | "move"
+            | "rename"
+            | "add"
+            | "install"
+            | "uninstall"
+            | "download"
+            | "upload"
+            | "email"
+            | "schedule"
+            | "restart"
+            | "shutdown"
+            | "lock"
+            | "minimize"
+            | "maximize"
+            | "focus"
+            | "navigate"
+            | "go"
+            | "submit"
+            | "enter"
+            | "choose"
+            | "pick"
+            | "delete"
+            | "remove"
+            | "cancel"
+            | "confirm"
+            | "deny"
+            | "stop"
+            | "continue"
+    ) {
+        return false;
+    }
+    if text.trim_end().ends_with('?') {
+        return true;
+    }
+    if matches!(
+        first,
+        "what"
+            | "why"
+            | "how"
+            | "who"
+            | "whom"
+            | "whose"
+            | "where"
+            | "when"
+            | "which"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "do"
+            | "does"
+            | "did"
+            | "can"
+            | "could"
+            | "should"
+            | "would"
+            | "will"
+            | "isn't"
+            | "aren't"
+            | "don't"
+            | "doesn't"
+            | "hasn't"
+            | "haven't"
+            | "have"
+            | "has"
+            | "had"
+            | "what's"
+            | "what’s"
+            | "whats"
+            | "who's"
+            | "who’s"
+            | "where's"
+            | "where’s"
+            | "when's"
+            | "when’s"
+            | "why's"
+            | "why’s"
+            | "how's"
+            | "how’s"
+            | "hows"
+    ) {
+        return true;
+    }
+    [
+        "tell me ",
+        "explain ",
+        "describe ",
+        "define ",
+        "give me ",
+        "name a ",
+        "name two ",
+        "name three ",
+        "list ",
+        "say something",
+        "say a ",
+        "translate ",
+        "compare ",
+    ]
+    .iter()
+    .any(|prefix| said.starts_with(prefix))
 }
 
 fn execution_response(execution: &ExecutionRecord) -> String {
