@@ -156,6 +156,14 @@ jobs:
           Get-ChildItem -LiteralPath $stage | Select-Object Name, Length
           Get-ChildItem -LiteralPath "$stage/voice" | Select-Object Name, Length
 
+      - name: Recompress voice model in Windows zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --quiet zopfli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/recompress-zip.py "dist/Jarvis-${{ github.ref_name }}-windows-x64.zip"
+
       - name: Upload Windows zip
         uses: actions/upload-artifact@v4
         with:
@@ -291,6 +299,13 @@ jobs:
               print("Linux zip contents verified:", len(names), "files")
           PY
           ls -l "$stage" "$stage/voice"
+
+      - name: Recompress voice model in Linux zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --break-system-packages zopfli
+          python3 packaging/recompress-zip.py "dist/Jarvis-${GITHUB_REF_NAME}-linux-x64.zip"
 
       - name: Upload Linux zip
         uses: actions/upload-artifact@v4
