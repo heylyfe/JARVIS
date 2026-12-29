@@ -342,6 +342,31 @@ fn a_task_that_waits_for_continue_can_still_be_stopped_or_go_on() {
 }
 
 #[test]
+fn bare_confirmation_words_with_nothing_pending_get_a_plain_reply() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    for word in ["yes", "no", "confirm", "deny", "Yes.", "DENY"] {
+        let response = handle(&adapter, 1, word);
+        assert!(response.contains("nothing waiting for confirmation"), "{word}: {response}");
+        assert_eq!(port.run_count(), 0, "{word}");
+        assert!(adapter.pending_confirmation_id().unwrap().is_none(), "{word}");
+    }
+}
+
+#[test]
+fn a_second_confirmation_after_one_was_used_gets_a_plain_reply() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    let prompt = handle(&adapter, 1, "Echo, open my inbox");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    let first = handle(&adapter, 2, "confirm");
+    assert!(first.contains("accepted"), "{first}");
+    let second = handle(&adapter, 3, "confirm");
+    assert!(second.contains("nothing waiting for confirmation"), "{second}");
+    assert_eq!(port.run_count(), 1);
+}
+
+#[test]
 fn voice_cancel_drops_a_pending_confirmation() {
     let port = Arc::new(FakePort::default());
     let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
@@ -352,8 +377,8 @@ fn voice_cancel_drops_a_pending_confirmation() {
         assert!(response.contains("denied"), "{response}");
         assert!(adapter.pending_confirmation_id().unwrap().is_none());
     }
-    let late = adapter.handle_event(&transcription(3, "confirm"), &CancellationToken::new());
-    assert!(late.is_err());
+    let late = handle(&adapter, 3, "confirm");
+    assert!(late.contains("nothing waiting for confirmation"), "{late}");
     assert_eq!(port.run_count(), 0);
 }
 

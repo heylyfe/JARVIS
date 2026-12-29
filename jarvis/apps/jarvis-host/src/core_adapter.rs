@@ -1110,6 +1110,22 @@ impl CoreAdapter for HostCoreAdapter {
             ));
         }
         let confirmation = confirmation_command(&transcription.text);
+        if self.pending_confirmation_id()?.is_none()
+            && matches!(confirmation, None | Some((_, None)))
+            && is_bare_confirmation(&transcription.text)
+        {
+            let response = match fallback_language {
+                CoreLanguage::French => "Aucune confirmation n'est en attente.",
+                _ => "There is nothing waiting for confirmation.",
+            };
+            return Ok(speech_response_directive(
+                response.to_string(),
+                language,
+                fallback_language,
+                transcription.segment_id,
+                &self.next_request_id,
+            ));
+        }
         if confirmation.is_none() && self.pending_confirmation_id()?.is_none() {
             if let Some(response) = self.change_desktop_task(&transcription.text)? {
                 return Ok(speech_response_directive(
@@ -1419,6 +1435,19 @@ fn confirmation_command(text: &str) -> Option<(ConfirmationAction, Option<String
         return None;
     }
     Some((action, id))
+}
+
+/// A bare yes or no word, with no action attached.
+fn is_bare_confirmation(text: &str) -> bool {
+    let said = text
+        .trim()
+        .trim_matches(['.', '!', '?', ','])
+        .trim()
+        .to_lowercase();
+    matches!(
+        said.as_str(),
+        "yes" | "oui" | "confirm" | "no" | "non" | "deny"
+    )
 }
 
 fn speech_directive(
