@@ -61,6 +61,7 @@ jobs:
             jarvis/apps/jarvis-window
             jarvis/apps/jarvis-host
             jarvis/apps/jarvis-pill
+            jarvis/apps/jarvis
             jarvis/services/voice
             echo/apps/desktop-agent
             echo/third_party/echo-gate
@@ -187,6 +188,7 @@ jobs:
             jarvis/apps/jarvis-window
             jarvis/apps/jarvis-host
             jarvis/apps/jarvis-pill
+            jarvis/apps/jarvis
             jarvis/services/voice
             echo/apps/desktop-agent
             echo/third_party/echo-gate
