@@ -626,13 +626,14 @@ fn plain_question_request_uses_text_answer_prompt_and_no_json_constraints() {
     assert!(body.get("response_format").is_none());
     let messages = body["messages"].as_array().expect("messages");
     let system = messages[0]["content"].as_str().expect("system");
+    assert!(system.contains("one or two short sentences"), "{system}");
     assert!(system.contains("Return only the answer text"), "{system}");
     assert!(system.contains("\"fact\":\"blue\""), "{system}");
     assert!(!system.contains("intent router"), "{system}");
     assert!(!system.contains("Available structured tools"), "{system}");
     assert!(
         messages.iter().any(|message| message["role"] == "assistant"
-            && message["content"] == "Paris."),
+            && message["content"] == "Paris is the capital of France."),
         "{messages:?}"
     );
     assert!(
