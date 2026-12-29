@@ -217,6 +217,15 @@ jobs:
           cargo build --release --locked --manifest-path jarvis/services/voice-tinyasr/Cargo.toml
           cargo build --release --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml
 
+      - name: Strip release programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Linux release builds keep their symbol table; it is not needed at runtime.
+          for name in jarvis-settings jarvis-settings-window jarvis-host jarvis-pill-demo desktop-agent tinyasr-worker espeak-ng-worker; do
+            strip --strip-all "target/release/$name"
+          done
+
       - name: Fetch verified voice models
         shell: bash
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/fetch-voice-models.ps1 -OutDir dist/voice-models
