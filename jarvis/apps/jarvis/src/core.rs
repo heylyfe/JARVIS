@@ -32,6 +32,10 @@ use crate::{
 };
 
 const ACTION_LOG_LIMIT: usize = 20;
+const MODEL_HISTORY_BYTES: usize = 12 * 1024;
+/// Plain questions only need the latest turns for follow-ups. A smaller
+/// window keeps the prompt and attention work down.
+const PLAIN_QUESTION_HISTORY_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteSource {
@@ -370,7 +374,12 @@ impl JarvisCore {
         let request_id = self.next_request_id();
         let started = Instant::now();
         let processed = self.input.process_with_hint(text, language_hint)?;
-        let history = self.context.recent(12 * 1024);
+        let history_limit = if plain_answer_request(&processed.text) {
+            PLAIN_QUESTION_HISTORY_BYTES
+        } else {
+            MODEL_HISTORY_BYTES
+        };
+        let history = self.context.recent(history_limit);
         let result = self.process_turn(&request_id, &processed, history, cancel, on_words);
         match result {
             Ok(mut turn) => {
