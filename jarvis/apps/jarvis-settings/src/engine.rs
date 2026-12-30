@@ -367,9 +367,25 @@ impl HeadlessEngine {
         }
     }
 
+    /// Refuses a start while the managed child is still running, before any
+    /// validation can mark that running engine as failed or replace its key.
+    fn reject_if_running(&self) -> Result<(), String> {
+        let mut guard = self
+            .shared
+            .lock()
+            .map_err(|_| "Engine state is unavailable.".to_string())?;
+        if let Some(child) = guard.child.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                return Err("The engine is already running.".to_string());
+            }
+        }
+        Ok(())
+    }
+
     /// Starts `llama-server` with no window and piped output. A failed start
     /// keeps the reason in `status.error` and in the log.
     pub fn start(&self, req: StartRequest) -> Result<(), String> {
+        self.reject_if_running()?;
         if req.port == 0 {
             let message = "Engine port must not be 0.".to_string();
             self.fail(&message);
@@ -499,6 +515,7 @@ impl HeadlessEngine {
     /// Starts a non-llama.cpp managed engine headless. A failed start keeps
     /// the reason in `status.error` and in the log.
     pub fn start_launch(&self, req: LaunchRequest) -> Result<(), String> {
+        self.reject_if_running()?;
         if req.port == 0 {
             let message = "Engine port must not be 0.".to_string();
             self.fail(&message);
@@ -1288,6 +1305,74 @@ mod tests {
         // The log file also has the lines.
         let log_text = fs::read_to_string(dir.path().join("engine.log")).unwrap();
         assert!(log_text.contains("loading model"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_start_keeps_running_engine_status_and_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_program(
+            dir.path(),
+            "echo \"loading model $2\"\nexec sleep 20",
+        );
+        let engine = HeadlessEngine::new(dir.path().join("engine.log"));
+        let key_path = dir.path().join("llama-api-key.txt");
+        let model = temp_gguf(dir.path());
+        let req = StartRequest::new(
+            program.clone(),
+            model.clone(),
+            key_path.clone(),
+            free_loopback_port(),
+            8192,
+            None,
+            None,
+        );
+        engine.start(req.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if engine.status().state == "running" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "engine never started");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let running_pid = engine.status().pid;
+        assert!(running_pid.is_some());
+
+        // A second Start with bad settings is still refused for the running
+        // engine, without changing its status or its API key.
+        let bad_port = StartRequest {
+            port: 0,
+            ..req.clone()
+        };
+        let error = engine.start(bad_port).unwrap_err();
+        assert!(error.contains("already running"), "{error}");
+        assert_eq!(engine.status().state, "running");
+        assert_eq!(engine.status().pid, running_pid);
+
+        fs::remove_file(&key_path).unwrap();
+        let error = engine.start(req.clone()).unwrap_err();
+        assert!(error.contains("already running"), "{error}");
+        assert!(!key_path.exists(), "API key was regenerated under the running engine");
+        assert_eq!(engine.status().state, "running");
+        assert_eq!(engine.status().pid, running_pid);
+
+        let missing = LaunchRequest {
+            label: "Test engine".to_string(),
+            program: dir.path().join("missing-engine"),
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: None,
+            port: 19947,
+            model: None,
+            endpoint: None,
+            missing_hint: String::new(),
+        };
+        let error = engine.start_launch(missing).unwrap_err();
+        assert!(error.contains("already running"), "{error}");
+        assert_eq!(engine.status().state, "running");
+        assert_eq!(engine.status().pid, running_pid);
+        engine.stop().unwrap();
     }
 
     #[cfg(unix)]
