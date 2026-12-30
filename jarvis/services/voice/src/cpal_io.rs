@@ -47,7 +47,17 @@ impl CpalAudioOutput {
 
 enum CaptureMessage {
     Audio(AudioData),
-    Error(String),
+}
+
+/// Sends a device error on its own channel, so a full audio queue never drops
+/// the real fault. The channel is unbounded; this only runs on an error.
+fn report_capture_error(
+    sender: &mpsc::Sender<String>,
+    stream_cancel: &CancellationToken,
+    message: String,
+) {
+    let _ = sender.send(message);
+    stream_cancel.cancel();
 }
 
 /// Full silent output callbacks kept after the last sample, so dropping the
@@ -140,6 +150,7 @@ impl AudioInput for CpalAudioInput {
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.config();
         let (sender, receiver) = mpsc::sync_channel::<CaptureMessage>(CAPTURE_QUEUE_CAPACITY);
+        let (error_sender, error_receiver) = mpsc::channel::<String>();
         let dropped = Arc::new(AtomicUsize::new(0));
         let stream_cancel = CancellationToken::new();
         let stream = build_input_stream(
@@ -147,6 +158,7 @@ impl AudioInput for CpalAudioInput {
             &config,
             sample_format,
             sender,
+            error_sender,
             Arc::clone(&dropped),
             stream_cancel.clone(),
         )?;
@@ -155,6 +167,7 @@ impl AudioInput for CpalAudioInput {
             .map_err(|error| VoiceError::AudioInput(error.to_string()))?;
         let result = capture_loop(
             &receiver,
+            &error_receiver,
             &dropped,
             target_sample_rate,
             cancel,
@@ -173,6 +186,7 @@ const CAPTURE_QUEUE_CAPACITY: usize = 64;
 
 fn capture_loop(
     receiver: &Receiver<CaptureMessage>,
+    error_receiver: &Receiver<String>,
     dropped: &AtomicUsize,
     target_sample_rate: u32,
     cancel: &CancellationToken,
@@ -183,19 +197,16 @@ fn capture_loop(
         if cancel.is_cancelled() {
             return Err(VoiceError::Cancelled);
         }
+        if let Ok(message) = error_receiver.try_recv() {
+            return Err(VoiceError::AudioInput(message));
+        }
         if stream_cancel.is_cancelled() {
-            // The callback queues its message before cancelling; prefer
-            // the real device error over the generic stopped text, even when
-            // audio was queued ahead of the error.
-            let mut stopped = None;
-            while let Ok(message) = receiver.try_recv() {
-                if let CaptureMessage::Error(error) = message {
-                    stopped = Some(error);
-                    break;
-                }
-            }
+            // The callback sends its error before cancelling; prefer the real
+            // device error over the generic stopped text.
             return Err(VoiceError::AudioInput(
-                stopped.unwrap_or_else(|| "capture stream stopped".to_string()),
+                error_receiver
+                    .try_recv()
+                    .unwrap_or_else(|_| "capture stream stopped".to_string()),
             ));
         }
         if dropped.swap(0, Ordering::AcqRel) > 0 {
@@ -208,13 +219,17 @@ fn capture_loop(
                 let converted = audio.resampled(target_sample_rate)?;
                 on_audio(converted)?;
             }
-            Ok(CaptureMessage::Error(message)) => {
-                return Err(VoiceError::AudioInput(message));
+            Err(RecvTimeoutError::Timeout) => {
+                if let Ok(message) = error_receiver.try_recv() {
+                    return Err(VoiceError::AudioInput(message));
+                }
             }
-            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 if cancel.is_cancelled() {
                     return Err(VoiceError::Cancelled);
+                }
+                if let Ok(message) = error_receiver.try_recv() {
+                    return Err(VoiceError::AudioInput(message));
                 }
                 return Err(VoiceError::AudioInput(
                     "capture stream disconnected".to_string(),
@@ -382,11 +397,12 @@ fn build_input_stream(
     config: &StreamConfig,
     sample_format: SampleFormat,
     sender: SyncSender<CaptureMessage>,
+    error_sender: mpsc::Sender<String>,
     dropped: Arc<AtomicUsize>,
     stream_cancel: CancellationToken,
 ) -> VoiceResult<Stream> {
     ensure_input_format(sample_format)?;
-    let error_sender = sender.clone();
+    let data_error_sender = error_sender.clone();
     let stream_config = *config;
     let data_cancel = stream_cancel.clone();
     let error_cancel = stream_cancel;
@@ -407,8 +423,11 @@ fn build_input_stream(
                         }
                     }
                     Err(error) => {
-                        let _ = sender.try_send(CaptureMessage::Error(error.to_string()));
-                        data_cancel.cancel();
+                        report_capture_error(
+                            &data_error_sender,
+                            &data_cancel,
+                            error.to_string(),
+                        );
                     }
                 }
             },
@@ -416,8 +435,7 @@ fn build_input_stream(
                 if !stops_stream(error.kind()) {
                     return;
                 }
-                let _ = error_sender.try_send(CaptureMessage::Error(error.to_string()));
-                error_cancel.cancel();
+                report_capture_error(&error_sender, &error_cancel, error.to_string());
             },
             Some(Duration::from_secs(5)),
         )
@@ -676,8 +694,41 @@ mod tests {
     }
 
     #[test]
+    fn a_device_error_is_kept_when_the_audio_queue_is_full() {
+        let (sender, receiver) = mpsc::sync_channel::<CaptureMessage>(1);
+        sender
+            .try_send(CaptureMessage::Audio(AudioData::mono(
+                vec![0.0; 16],
+                16_000,
+            )))
+            .unwrap();
+        let (error_sender, error_receiver) = mpsc::channel::<String>();
+        let stream_cancel = CancellationToken::new();
+        // The device error callback sends on its own channel, so a full audio
+        // queue cannot drop the real error.
+        report_capture_error(&error_sender, &stream_cancel, "device not available".into());
+        let dropped = AtomicUsize::new(0);
+        let cancel = CancellationToken::new();
+        let mut on_audio = |_audio: AudioData| Ok(());
+        let result = capture_loop(
+            &receiver,
+            &error_receiver,
+            &dropped,
+            16_000,
+            &cancel,
+            &stream_cancel,
+            &mut on_audio,
+        );
+        match result {
+            Err(VoiceError::AudioInput(message)) => assert_eq!(message, "device not available"),
+            other => panic!("expected the device error, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_lost_device_error_is_reported_after_queued_audio() {
         let (sender, receiver) = mpsc::sync_channel::<CaptureMessage>(4);
+        let (error_sender, error_receiver) = mpsc::channel::<String>();
         let dropped = AtomicUsize::new(0);
         let cancel = CancellationToken::new();
         let stream_cancel = CancellationToken::new();
@@ -687,14 +738,12 @@ mod tests {
                 16_000,
             )))
             .unwrap();
-        sender
-            .try_send(CaptureMessage::Error("device not available".into()))
-            .unwrap();
         // The device went away after audio was queued but before the loop read it.
-        stream_cancel.cancel();
+        report_capture_error(&error_sender, &stream_cancel, "device not available".into());
         let mut on_audio = |_audio: AudioData| Ok(());
         let result = capture_loop(
             &receiver,
+            &error_receiver,
             &dropped,
             16_000,
             &cancel,
@@ -710,6 +759,7 @@ mod tests {
     #[test]
     fn capture_keeps_running_after_the_queue_drops_audio() {
         let (sender, receiver) = mpsc::sync_channel::<CaptureMessage>(2);
+        let (_error_sender, error_receiver) = mpsc::channel::<String>();
         let dropped = AtomicUsize::new(0);
         let cancel = CancellationToken::new();
         let stream_cancel = CancellationToken::new();
@@ -732,6 +782,7 @@ mod tests {
         };
         let result = capture_loop(
             &receiver,
+            &error_receiver,
             &dropped,
             16_000,
             &cancel,
