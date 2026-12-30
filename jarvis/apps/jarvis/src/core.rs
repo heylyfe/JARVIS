@@ -858,7 +858,7 @@ impl JarvisCore {
                 processed.language,
                 RouteSource::Deterministic,
                 TurnStatus::NoAction,
-                "No safe deterministic route matched and no model provider is configured; no action was taken.".to_string(),
+                "I need a language model to answer that. Pick one in the JARVIS window.".to_string(),
             ));
         };
         let request = self.model_request(processed.text.clone(), processed.language, history);

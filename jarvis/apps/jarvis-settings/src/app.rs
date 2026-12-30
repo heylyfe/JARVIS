@@ -28,6 +28,10 @@ pub struct Args {
     pub models_dir: Option<PathBuf>,
     /// Open the settings page in the default browser. Useful for debugging.
     pub open_browser: bool,
+    /// Serve without a window or a browser tab, for a desktop that keeps Jarvis
+    /// running. The next normal launch shows a window on this server, and
+    /// closing that window leaves the engine running.
+    pub background: bool,
 }
 
 impl Default for Args {
@@ -38,12 +42,13 @@ impl Default for Args {
             config: None,
             models_dir: None,
             open_browser: false,
+            background: false,
         }
     }
 }
 
 pub fn usage() -> &'static str {
-    "Usage: jarvis-settings [--port N] [--host ADDR] [--config FILE] [--models-dir DIR] [--open]"
+    "Usage: jarvis-settings [--port N] [--host ADDR] [--config FILE] [--models-dir DIR] [--open | --background]"
 }
 
 pub fn parse_args<I>(items: I) -> Result<Args, String>
@@ -69,6 +74,7 @@ where
             "--config" => args.config = Some(PathBuf::from(value("--config")?)),
             "--models-dir" => args.models_dir = Some(PathBuf::from(value("--models-dir")?)),
             "--open" => args.open_browser = true,
+            "--background" => args.background = true,
             "-h" | "--help" => {
                 println!("{}", usage());
                 std::process::exit(0);
@@ -257,12 +263,18 @@ fn install_browser_shutdown_handler() {
     }
 }
 
-/// Runs the loopback server and opens the page in the browser. Used by
-/// `--open` and by the fallback when no native webview can start. The listener
+/// Runs the loopback server and, with `open_page`, opens the page in the
+/// browser. Used by `--open`, by `--background` (which opens nothing) and by the
+/// fallback when no native webview can start. The listener
 /// is bound first, so a busy port never opens a browser at another service.
 /// On Unix, SIGTERM and SIGINT stop the Echo task and every engine this server
 /// started before the process exits.
-pub fn serve_in_browser(state: std::sync::Arc<AppState>, host: &str, port: u16) -> Result<(), String> {
+pub fn serve_in_browser(
+    state: std::sync::Arc<AppState>,
+    host: &str,
+    port: u16,
+    open_page: bool,
+) -> Result<(), String> {
     let listener = match crate::server::bind_listener(host, port) {
         Ok(listener) => listener,
         Err(error) => {
@@ -277,7 +289,9 @@ pub fn serve_in_browser(state: std::sync::Arc<AppState>, host: &str, port: u16) 
     };
     let local = listener.local_addr().map_err(|error| error.to_string())?;
     let url = format!("http://{}:{}/", client_host(host), local.port());
-    open_browser_when_ready(host.to_string(), local.port(), url);
+    if open_page {
+        open_browser_when_ready(host.to_string(), local.port(), url);
+    }
     #[cfg(unix)]
     {
         BROWSER_SHUTDOWN.store(false, Ordering::SeqCst);
@@ -433,7 +447,7 @@ mod tests {
         ))
         .unwrap();
         let started = std::time::Instant::now();
-        serve_in_browser(second, "127.0.0.1", port)
+        serve_in_browser(second, "127.0.0.1", port, false)
             .expect("the second instance must exit cleanly");
         assert!(started.elapsed() < Duration::from_secs(5));
         let existing = find_existing("127.0.0.1", port).expect("winner stays reachable");
@@ -463,7 +477,8 @@ mod tests {
         assert_eq!(args.port, 6010);
         assert_eq!(args.config, Some(PathBuf::from("/tmp/My Config/settings.json")));
         assert_eq!(args.models_dir, Some(PathBuf::from("/tmp/My Models")));
-        assert!(args.open_browser);
+        assert!(args.open_browser && !args.background);
+        assert!(parse_args(["jarvis-settings", "--background"].iter().map(|s| s.to_string())).unwrap().background);
         assert!(parse_args(["jarvis-settings", "--port", "nope"].iter().map(|s| s.to_string())).is_err());
         assert!(parse_args(["jarvis-settings", "--wat"].iter().map(|s| s.to_string())).is_err());
     }

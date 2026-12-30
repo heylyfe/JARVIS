@@ -329,6 +329,11 @@ impl Default for StartupConfig {
     }
 }
 
+/// A file from before the wizard has no `setup` block. Its owner is set up.
+fn setup_before_the_wizard() -> SetupConfig {
+    SetupConfig { completed: true }
+}
+
 fn default_version() -> u32 {
     SETTINGS_VERSION
 }
@@ -379,7 +384,7 @@ pub struct JarvisSettings {
     pub watchdog: WatchdogConfig,
     #[serde(default)]
     pub quiet_hours: QuietHoursConfig,
-    #[serde(default)]
+    #[serde(default = "setup_before_the_wizard")]
     pub setup: SetupConfig,
     #[serde(default)]
     pub startup: StartupConfig,
@@ -1238,5 +1243,17 @@ mod tests {
             Paths::for_config(PathBuf::from("/tmp/j/config/settings.json"), None).api_key_file,
             PathBuf::from("/tmp/j/config/llama-api-key.txt")
         );
+    }
+
+    #[test]
+    fn setup_is_offered_until_someone_finishes_it_but_not_for_files_from_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::custom(dir.path().join("settings.json"), dir.path().join("models"), None);
+        JarvisSettings::load(&paths).unwrap();
+        // The second start, such as after the host or a server in the background made the file.
+        assert!(!JarvisSettings::load(&paths).unwrap().0.setup.completed);
+
+        fs::write(&paths.config_file, r#"{"version": 1}"#).unwrap();
+        assert!(JarvisSettings::load(&paths).unwrap().0.setup.completed);
     }
 }

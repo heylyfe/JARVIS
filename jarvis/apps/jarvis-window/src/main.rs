@@ -102,12 +102,17 @@ fn run(args: Args) -> Result<(), String> {
     if args.open_browser {
         let paths = app::paths_for(&args)?;
         let state = AppState::new(paths)?;
-        return app::serve_in_browser(state, &args.host, args.port);
+        return app::serve_in_browser(state, &args.host, args.port, true);
     }
     if let Some(existing) = app::find_existing(&args.host, args.port) {
         if !existing.window_focused {
-            app::open_browser(&existing.base_url);
-            std::thread::sleep(Duration::from_millis(150));
+            #[cfg(target_os = "linux")]
+            return attach_window(&existing.base_url);
+            #[cfg(not(target_os = "linux"))]
+            {
+                app::open_browser(&existing.base_url);
+                std::thread::sleep(Duration::from_millis(150));
+            }
         }
         return Ok(());
     }
@@ -151,16 +156,7 @@ fn run(args: Args) -> Result<(), String> {
         app::stop_on_signal(move || state.stop_for_quit());
     }
 
-    let window = match WindowBuilder::new()
-        .with_title("Jarvis Settings")
-        .with_inner_size(LogicalSize::new(1180.0, 820.0))
-        .with_min_inner_size(LogicalSize::new(880.0, 560.0))
-        .with_window_icon(logo_icon())
-        // Stay hidden until the webview exists, so a WebView2 failure never
-        // leaves a blank window over the browser fallback.
-        .with_visible(false)
-        .build(&event_loop)
-    {
+    let window = match window_builder().build(&event_loop) {
         Ok(window) => window,
         Err(error) => {
             log_problem(
@@ -361,6 +357,49 @@ fn run(args: Args) -> Result<(), String> {
                     let _ = webview.evaluate_script(&script);
                 }
             },
+            _ => {}
+        }
+    });
+}
+
+fn window_builder() -> WindowBuilder {
+    WindowBuilder::new()
+        .with_title("Jarvis Settings")
+        .with_inner_size(LogicalSize::new(1180.0, 820.0))
+        .with_min_inner_size(LogicalSize::new(880.0, 560.0))
+        .with_window_icon(logo_icon())
+        // Stay hidden until the webview exists, so a WebView2 failure never
+        // leaves a blank window over the browser fallback.
+        .with_visible(false)
+}
+
+/// A window on a server that runs without one (`--background` or `--open`).
+/// That server owns the engine, so closing this window stops nothing.
+#[cfg(target_os = "linux")]
+fn attach_window(url: &str) -> Result<(), String> {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let shown = window_builder()
+        .build(&event_loop)
+        .map_err(|error| error.to_string())
+        .and_then(|window| build_webview(url, &window).map(|webview| (window, webview)));
+    let (window, webview) = match shown {
+        Ok(shown) => shown,
+        Err(error) => {
+            eprintln!("jarvis-settings-window: {error}; opening the settings page in your browser instead.");
+            app::open_browser(url);
+            std::thread::sleep(Duration::from_millis(150));
+            return Ok(());
+        }
+    };
+    event_loop.run(move |event, _, control_flow| {
+        let _ = &webview;
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::NewEvents(StartCause::Init) => focus_window(&window),
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => *control_flow = ControlFlow::Exit,
             _ => {}
         }
     });

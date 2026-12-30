@@ -1742,7 +1742,9 @@ fn snapshot(state: &AppState) -> Value {
         "load_status": state.load_status,
         "setup": {
             "completed": settings.setup.completed,
-            "needed": state.load_status.created && !settings.setup.completed,
+            // Not only on the first run: a server in the background, or the
+            // host, can make the file before anyone sees a window.
+            "needed": !settings.setup.completed,
         },
         "echo": {
             "enabled": settings.echo.enabled,
