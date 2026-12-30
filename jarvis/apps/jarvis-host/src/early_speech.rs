@@ -1,7 +1,22 @@
+use std::time::{Duration, Instant};
+
 use jarvis_core::answer_text::{clean_answer_text, StreamingAnswerCleaner};
 
 /// Shorter parts are held back: "Yes." alone would leave a gap after it.
 const MIN_PART: usize = 12;
+
+/// A held first sentence starts speaking after this much stream silence.
+const HOLD_SILENCE: Duration = Duration::from_millis(1200);
+
+const REASONING_STARTS: [&str; 7] = [
+    "no need to repeat",
+    "already answered",
+    "the user asks",
+    "the conversation history",
+    "let me think",
+    "thinking process",
+    "same as previous",
+];
 
 /// Cuts a reply that is still being written into sentences to say at once.
 #[derive(Default)]
@@ -11,16 +26,35 @@ pub(crate) struct EarlySpeech {
     cleaner: StreamingAnswerCleaner,
     closed_think_at: Option<usize>,
     holding_reasoning: bool,
+    hold_released: bool,
+    last_chunk_at: Option<Instant>,
 }
 
 impl EarlySpeech {
     /// Adds new words. `say` gets each finished sentence, and returns false
     /// when it has no room; that sentence then waits for the next one.
     pub(crate) fn push(&mut self, words: &str, mut say: impl FnMut(&str) -> bool) {
+        self.push_at(words, Instant::now(), &mut say);
+    }
+
+    fn push_at(&mut self, words: &str, now: Instant, say: &mut dyn FnMut(&str) -> bool) {
+        let silent = self
+            .last_chunk_at
+            .is_some_and(|last| now.saturating_duration_since(last) >= HOLD_SILENCE);
+        if !words.is_empty() {
+            self.last_chunk_at = Some(now);
+        }
         let words = self.cleaner.push(words);
         self.text.push_str(&words);
-        if self.inside_think() || self.holding_reasoning {
+        if self.inside_think() {
             return;
+        }
+        if self.holding_reasoning {
+            if !silent && !self.two_plain_sentences() {
+                return;
+            }
+            self.holding_reasoning = false;
+            self.hold_released = true;
         }
         let cleaned = clean_answer_text(&self.text);
         let rest = &cleaned[self.said.min(cleaned.len())..];
@@ -35,6 +69,7 @@ impl EarlySpeech {
         if let Some(end) = end {
             let part = rest[..end].trim();
             if self.closed_think_at.is_none()
+                && !self.hold_released
                 && self.said == 0
                 && maybe_hidden_reasoning(part, &rest[end..])
             {
@@ -45,6 +80,25 @@ impl EarlySpeech {
                 self.said += end;
             }
         }
+    }
+
+    /// True when the held text has two complete opening sentences and neither
+    /// looks like thinking. Then it is a normal answer and need not wait.
+    fn two_plain_sentences(&self) -> bool {
+        let cleaned = clean_answer_text(&self.text);
+        let mut ends = cleaned
+            .char_indices()
+            .zip(cleaned.chars().skip(1))
+            .filter(|((_, mark), next)| {
+                *mark == '\n' || (matches!(mark, '.' | '!' | '?' | '…') && next.is_whitespace())
+            })
+            .map(|((at, mark), _)| at + mark.len_utf8())
+            .filter(|end| cleaned[..*end].trim().chars().count() >= MIN_PART);
+        let (Some(first_end), Some(second_end)) = (ends.next(), ends.next()) else {
+            return false;
+        };
+        !looks_like_reasoning(&cleaned[..first_end])
+            && !looks_like_reasoning(&cleaned[first_end..second_end])
     }
 
     /// True while the text is inside an unclosed `<think>` block. A closing
@@ -88,18 +142,17 @@ fn maybe_hidden_reasoning(first: &str, after: &str) -> bool {
     if after.trim_start().starts_with('(') {
         return true;
     }
-    let first = first.trim_start().to_lowercase();
-    [
-        "no need to repeat",
-        "already answered",
-        "the user asks",
-        "the conversation history",
-        "let me think",
-        "thinking process",
-        "same as previous",
-    ]
-    .iter()
-    .any(|start| first.starts_with(start))
+    looks_like_reasoning(first)
+}
+
+fn looks_like_reasoning(sentence: &str) -> bool {
+    let sentence = sentence
+        .trim_start()
+        .trim_start_matches(['(', '[', '"', '\'', ' ', '\t', '\n'])
+        .to_lowercase();
+    REASONING_STARTS
+        .iter()
+        .any(|start| sentence.starts_with(start))
 }
 
 #[cfg(test)]
@@ -168,6 +221,54 @@ mod tests {
             all, "Paris is the capital of France.",
             "reasoning before the closing think tag was spoken: {all:?}"
         );
+    }
+
+    #[test]
+    fn a_reasoning_hold_ends_after_stream_silence() {
+        let reply = "No need to repeat; this was already answered. The user asks the same question again and I should not restate it.";
+        let now = Instant::now();
+        let (mut early, mut said) = (EarlySpeech::default(), Vec::new());
+        {
+            let mut say = |part: &str| {
+                said.push(part.to_string());
+                true
+            };
+            for word in reply.split_inclusive(' ') {
+                early.push_at(word, now, &mut say);
+            }
+        }
+        assert!(said.is_empty(), "held too short: {said:?}");
+        {
+            let mut say = |part: &str| {
+                said.push(part.to_string());
+                true
+            };
+            early.push_at("", now + HOLD_SILENCE, &mut say);
+        }
+        assert_eq!(said, ["No need to repeat; this was already answered."]);
+        let rest = early.rest(reply);
+        assert_eq!(
+            format!("{} {rest}", said.join(" ")).trim(),
+            reply,
+            "the held reply was lost"
+        );
+    }
+
+    #[test]
+    fn a_normal_opener_is_not_delayed() {
+        let reply = "Paris is the capital of France. It has many museums.";
+        let now = Instant::now();
+        let (mut early, mut said) = (EarlySpeech::default(), Vec::new());
+        let mut say = |part: &str| {
+            said.push(part.to_string());
+            true
+        };
+        for word in reply.split_inclusive(' ') {
+            early.push_at(word, now, &mut say);
+        }
+        assert_eq!(said, ["Paris is the capital of France."]);
+        let rest = early.rest(reply);
+        assert_eq!(rest, "It has many museums.");
     }
 
     #[test]
