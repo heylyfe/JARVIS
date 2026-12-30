@@ -33,6 +33,8 @@ pub enum HostControl {
 pub trait HostRenderer {
     fn show(&mut self, frame: &PillFrame) -> Result<(), String>;
     fn hide(&mut self) -> Result<(), String>;
+    /// What the microphone heard, for a renderer with room for text.
+    fn heard(&mut self, _text: &str) {}
     fn pump(&mut self) {}
 }
 
@@ -509,6 +511,7 @@ where
             }
         }
         for event in events.try_iter() {
+            show_heard(renderer, &event);
             let playback_finished = forward_host_event(
                 core,
                 model,
@@ -554,6 +557,7 @@ where
             .clamp(Duration::from_millis(16), Duration::from_millis(100));
         match events.recv_timeout(wait) {
             Ok(event) => {
+                show_heard(renderer, &event);
                 let now = Instant::now();
                 let playback_finished = forward_host_event(
                     core,
@@ -592,6 +596,15 @@ where
             None => renderer.hide()?,
         }
         renderer.pump();
+    }
+}
+
+fn show_heard<R: HostRenderer>(renderer: &mut R, event: &VoiceEvent) {
+    if let VoiceEvent::Input(VoiceInputEvent::TranscriptionFinal { transcription, .. }) = event {
+        // Typed text is on the screen already.
+        if transcription.provider != "text-input" && !transcription.text.trim().is_empty() {
+            renderer.heard(&transcription.text);
+        }
     }
 }
 

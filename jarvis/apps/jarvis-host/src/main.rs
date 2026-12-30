@@ -12,8 +12,10 @@ use jarvis_host::{
 
 #[cfg(feature = "native-audio")]
 use jarvis_host::RestartingTtsProvider;
+#[cfg(any(not(windows), not(feature = "native-audio")))]
+use jarvis_host::ConsoleTts;
 #[cfg(not(feature = "native-audio"))]
-use jarvis_host::{ConsoleTts, SilentAudioInput};
+use jarvis_host::SilentAudioInput;
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::MockAsrProvider;
 #[cfg(feature = "native-audio")]
@@ -328,11 +330,14 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     let asr: Arc<dyn lyfe_voice::asr::AsrProvider> =
         Arc::new(MockAsrProvider::new("console-only", Language::English));
     #[cfg(not(feature = "native-audio"))]
-    let tts: Arc<dyn TtsProvider> = Arc::new(ConsoleTts::default());
+    let tts: Arc<dyn TtsProvider> = Arc::new(MockTtsProvider::default());
     // Quiet hours mute speech inside the host's TTS wrapper, so Jarvis and
     // Echo stay quiet without changing Echo or the voice pipeline.
     let quiet_speech = Arc::new(AtomicBool::new(false));
     let tts: Arc<dyn TtsProvider> = Arc::new(QuietTts::new(tts, Arc::clone(&quiet_speech)));
+    // Outside the quiet-hours wrapper: a muted answer can still be read.
+    #[cfg(any(not(windows), not(feature = "native-audio")))]
+    let tts: Arc<dyn TtsProvider> = Arc::new(ConsoleTts::new(tts));
     let watch = HostWatch::new(settings.jarvis_paths.clone())
         .with_quiet_flag(Arc::clone(&quiet_speech));
     let wake_word = make_wake_word(&options.wake_refs)?;
@@ -345,6 +350,8 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     core.use_settings(options.settings.path.clone());
     core.use_jarvis_paths(&settings.jarvis_paths);
+    #[cfg(not(windows))]
+    core.ring_clock(daily_core::app::Config::for_user().clock_path());
     match model {
         Some((spec, provider)) => core
             .attach_model(spec, Box::new(provider), options.language)
@@ -945,13 +952,12 @@ struct ConsoleRenderer {
 #[cfg(not(windows))]
 impl HostRenderer for ConsoleRenderer {
     fn show(&mut self, frame: &PillFrame) -> Result<(), String> {
+        // One line per state: the microphone level and progress change many
+        // times a second and would push the answer off the screen.
         let line = format!(
-            "pill: {:?} with={} level={}/20 dots={} progress={:?} error={:?} notice={:?} dimmed={}",
+            "pill: {:?} with={} error={:?} notice={:?} dimmed={}",
             frame.state,
             frame.guest.unwrap_or("JARVIS"),
-            (frame.level * 20.0).round() as u8,
-            frame.dots,
-            frame.progress.map(|value| (value * 20.0).round() as u8),
             frame.error,
             frame.notice,
             frame.dimmed
@@ -961,6 +967,10 @@ impl HostRenderer for ConsoleRenderer {
             self.last = Some(line);
         }
         Ok(())
+    }
+
+    fn heard(&mut self, text: &str) {
+        println!("You: {text}");
     }
 
     fn hide(&mut self) -> Result<(), String> {

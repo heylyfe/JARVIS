@@ -359,6 +359,61 @@ fn a_timer_fires_once_across_a_restart() {
     );
 }
 
+/// Scenario: Linux has no Clock app, so an alarm in Clock's file must ring
+/// from the host, once. Before, JARVIS said "Alarm set" and nothing rang.
+#[test]
+fn the_host_rings_what_is_due_in_clocks_file_once() {
+    use daily_core::clock::{Clock, ClockNow};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("clock.json");
+    let start = ClockNow {
+        unix_ms: 1_800_000_000_000,
+        local_minute: 0,
+    };
+    let mut clock = Clock::default();
+    clock.start_timer("tea".into(), 30_000, start).unwrap();
+    clock.save(&file).unwrap();
+    let adapter = HostCoreAdapter::new().unwrap();
+    let start = start.unix_ms as i64;
+    assert!(adapter.poll_voice_timers(start + 40_000).is_empty(), "off");
+    adapter.ring_clock(file.clone());
+    assert!(adapter.poll_voice_timers(start + 20_000).is_empty());
+    let alerts = adapter.poll_voice_timers(start + 31_000);
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].speech, "Timer finished: tea.");
+    assert!(adapter.poll_voice_timers(start + 40_000).is_empty());
+    let restarted = HostCoreAdapter::new().unwrap();
+    restarted.ring_clock(file);
+    assert!(restarted.poll_voice_timers(start + 50_000).is_empty());
+}
+
+/// Scenario: phrases only Clock's parser knows must reach it, and not be
+/// refused by the strict one.
+#[test]
+fn the_strict_timer_parser_leaves_clocks_phrases_to_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::custom(
+        dir.path().join("Jarvis/settings.json"),
+        dir.path().join("Jarvis/models"),
+        None,
+    );
+    let mut adapter = HostCoreAdapter::new().unwrap();
+    adapter.use_jarvis_paths(&paths);
+    let answer = |text: &str| adapter.timer_answer(text, chrono::Local::now());
+    for text in [
+        "set a timer for 30 seconds",
+        "set a timer for 5 minutes for the pasta",
+        "remind me in 20 minutes to call Sam",
+        "cancel the timer",
+        "cancel all timers",
+    ] {
+        assert_eq!(answer(text), None, "{text}");
+    }
+    assert!(answer("set a timer").is_some());
+    assert!(answer("set a timer for 5 minutes").is_some());
+    assert_eq!(answer("cancel the timer").as_deref(), Some("Timer cancelled."));
+}
+
 struct NoMonitor;
 impl MonitorSource for NoMonitor {
     fn monitor(&self) -> Option<serde_json::Value> {
