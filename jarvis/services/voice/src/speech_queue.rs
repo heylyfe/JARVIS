@@ -118,24 +118,56 @@ impl SpeechQueue {
         wait: bool,
     ) -> VoiceResult<bool> {
         request.validate().map_err(VoiceError::InvalidConfig)?;
-        if !std::mem::replace(&mut answer.started, true)
-            && self
+        if !std::mem::replace(&mut answer.started, true) {
+            let next_generation = answer.generation + 1;
+            if self
                 .generation
                 .compare_exchange(
                     answer.generation,
-                    answer.generation + 1,
+                    next_generation,
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 )
-                .is_ok()
-        {
-            answer.generation += 1;
-            self.cancel_active(answer.generation);
+                .is_err()
+                || self.generation.load(Ordering::Acquire) != next_generation
+            {
+                return Ok(true);
+            }
+            let result = self.send(request, next_generation, wait);
+            match result {
+                Ok(true) => {
+                    answer.generation = next_generation;
+                    // Only stop older speech after the new part is queued.
+                    self.cancel_active(next_generation);
+                    Ok(true)
+                }
+                Ok(false) => {
+                    answer.started = false;
+                    let _ = self.generation.compare_exchange(
+                        next_generation,
+                        answer.generation,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                    Ok(false)
+                }
+                Err(error) => {
+                    answer.started = false;
+                    let _ = self.generation.compare_exchange(
+                        next_generation,
+                        answer.generation,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                    Err(error)
+                }
+            }
+        } else {
+            if self.generation.load(Ordering::Acquire) != answer.generation {
+                return Ok(true);
+            }
+            self.send(request, answer.generation, wait)
         }
-        if self.generation.load(Ordering::Acquire) != answer.generation {
-            return Ok(true);
-        }
-        self.send(request, answer.generation, wait)
     }
 
     fn send(&self, request: TtsRequest, generation: u64, wait: bool) -> VoiceResult<bool> {
@@ -609,6 +641,80 @@ mod tests {
         assert!(late.started());
         queue.shutdown();
         assert_eq!(output.played().len(), 2);
+    }
+
+    #[test]
+    fn a_full_queue_does_not_cancel_speech_that_is_already_playing() {
+        let (events, seen) = mpsc::channel();
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let queue = SpeechQueue::start(
+            Arc::new(MockTtsProvider::default()),
+            Arc::new(GatedOutput {
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+            }),
+            None,
+            1,
+            events,
+            PipelineMetrics::default(),
+        )
+        .unwrap();
+        let part = |id| {
+            let mut request = TtsRequest::new(id, "part".to_string(), Language::English);
+            request.interrupt_previous = false;
+            request
+        };
+        queue.speak(part(1)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !started.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "the first part did not start playing");
+            thread::yield_now();
+        }
+        queue.speak(part(2)).unwrap();
+        // Wait until the worker has picked up part 2. Playback is still held
+        // by part 1, so part 2 blocks handing its audio over and part 3 fills
+        // the one-slot speech queue.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match seen.recv_timeout(Duration::from_millis(50)) {
+                Ok(VoiceEvent::Output(AudioOutputEvent::SynthesisStarted {
+                    request_id: 2,
+                    ..
+                })) => break,
+                Ok(_) => {}
+                Err(_) => assert!(
+                    Instant::now() < deadline,
+                    "the second part was not synthesized"
+                ),
+            }
+        }
+        queue.speak(part(3)).unwrap();
+        let mut answer = queue.answer();
+        assert!(
+            !queue.say_part(part(4), &mut answer, false).unwrap(),
+            "a full queue must refuse the new part"
+        );
+        let (lock, condition) = &*release;
+        *lock.lock().expect("test gate lock") = true;
+        condition.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut finished_first = false;
+        while Instant::now() < deadline && !finished_first {
+            if let Ok(VoiceEvent::Output(event)) = seen.recv_timeout(Duration::from_millis(50)) {
+                match event {
+                    AudioOutputEvent::PlaybackFinished { request_id: 1, .. } => {
+                        finished_first = true
+                    }
+                    AudioOutputEvent::Cancelled { request_id: 1, .. } => {
+                        panic!("a refused new part cancelled the speech that was already playing")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(finished_first, "the speech that was playing did not finish");
+        queue.shutdown();
     }
 
     #[test]
