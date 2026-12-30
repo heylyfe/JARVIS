@@ -222,6 +222,22 @@ pub fn wait_for_existing(host: &str, port: u16, attempts: u32) -> Option<Existin
     None
 }
 
+/// Runs `stop` and ends the program when it gets SIGTERM or SIGINT, such as at
+/// sign-out or on Ctrl+C. Without it a native window dies at once and leaves
+/// its engine running on the port and in graphics memory.
+#[cfg(unix)]
+pub fn stop_on_signal(stop: impl FnOnce() + Send + 'static) {
+    BROWSER_SHUTDOWN.store(false, Ordering::SeqCst);
+    install_browser_shutdown_handler();
+    std::thread::spawn(move || {
+        while !BROWSER_SHUTDOWN.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        stop();
+        std::process::exit(0);
+    });
+}
+
 #[cfg(unix)]
 static BROWSER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 

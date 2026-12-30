@@ -56,6 +56,9 @@ pub struct HostCoreAdapter {
     desktop: Option<DesktopContext>,
     /// Voice timers saved beside Jarvis's settings file, when configured.
     timers: Mutex<Option<VoiceTimers>>,
+    /// Clock's own file and when it was last looked at, when this program has
+    /// to ring what is in it. Held while a voice command changes that file.
+    clock: Mutex<Option<(PathBuf, i64)>>,
     /// Long Echo job cards saved beside Jarvis's settings file, when configured.
     echo_jobs_path: Mutex<Option<PathBuf>>,
     /// Reads the Monitor snapshot and controls the managed engine through the
@@ -176,6 +179,7 @@ impl HostCoreAdapter {
             notes,
             desktop: None,
             timers: Mutex::new(None),
+            clock: Mutex::new(None),
             echo_jobs_path: Mutex::new(None),
             monitor: Arc::new(SettingsMonitor),
             game_mode: AtomicBool::new(false),
@@ -405,6 +409,12 @@ impl HostCoreAdapter {
     /// Answers a timer command. None when the words are not one.
     pub fn timer_answer(&self, text: &str, now: DateTime<Local>) -> Option<String> {
         let intent = voice_timers::parse(text, now)?;
+        // Clock's parser knows more phrases, such as "for 30 seconds" or "to
+        // call Sam at 5", and has timers of its own that can be cancelled.
+        // "Remind me at" stays strict: a bad time such as 24:00 is asked again.
+        let for_clock = !crate::quick_answers::asked(text).starts_with("remind me at ")
+            && timers::parse(text, now.with_timezone(&chrono_tz::UTC))
+                .is_some_and(|(ask, _)| !matches!(ask, timers::Ask::Unclear { .. }));
         let mut guard = self.timers.lock().ok()?;
         let store = guard.as_mut()?;
         let now_ms = now.timestamp_millis();
@@ -432,14 +442,17 @@ impl HostCoreAdapter {
                     voice_timers::TimerKind::Timer => "Timer cancelled.".to_string(),
                     voice_timers::TimerKind::Reminder => "Reminder cancelled.".to_string(),
                 },
+                Ok(None) if for_clock => return None,
                 Ok(None) => "There is no timer running.".to_string(),
                 Err(error) => format!("I could not cancel that timer: {error}."),
             },
             TimerIntent::CancelAll => match store.cancel_all() {
+                Ok(0) if for_clock => return None,
                 Ok(0) => "There are no timers running.".to_string(),
                 Ok(_) => "All timers cancelled.".to_string(),
                 Err(error) => format!("I could not cancel the timers: {error}."),
             },
+            TimerIntent::Invalid { .. } if for_clock => return None,
             TimerIntent::Invalid { message } => message,
         };
         Some(answer)
@@ -448,19 +461,43 @@ impl HostCoreAdapter {
     /// Removes and returns timers that are due. Saved before speaking so a
     /// crash cannot fire the same timer twice.
     pub fn poll_voice_timers(&self, now_ms: i64) -> Vec<TimerAlert> {
+        let mut alerts = self.clock_alerts(now_ms);
         let Ok(mut guard) = self.timers.lock() else {
-            return Vec::new();
+            return alerts;
         };
         let Some(store) = guard.as_mut() else {
-            return Vec::new();
+            return alerts;
         };
         match store.take_due(now_ms) {
-            Ok(due) => due.iter().map(voice_timers::alert_for).collect(),
-            Err(error) => {
-                eprintln!("jarvis-host: could not fire voice timers: {error}");
-                Vec::new()
-            }
+            Ok(due) => alerts.extend(due.iter().map(voice_timers::alert_for)),
+            Err(error) => eprintln!("jarvis-host: could not fire voice timers: {error}"),
         }
+        alerts
+    }
+
+    /// Rings the timers and alarms in Clock's file from here. Windows does
+    /// that itself; on Linux nothing else would.
+    pub fn ring_clock(&self, clock_file: PathBuf) {
+        if let Ok(mut clock) = self.clock.lock() {
+            *clock = Some((clock_file, 0));
+        }
+    }
+
+    fn clock_alerts(&self, now_ms: i64) -> Vec<TimerAlert> {
+        let Ok(mut guard) = self.clock.lock() else {
+            return Vec::new();
+        };
+        let Some((path, looked)) = guard.as_mut() else {
+            return Vec::new();
+        };
+        if now_ms.saturating_sub(*looked).abs() < 1_000 {
+            return Vec::new();
+        }
+        *looked = now_ms;
+        timers::take_due(path, now_ms).unwrap_or_else(|error| {
+            eprintln!("jarvis-host: could not ring Clock's timers: {error}");
+            Vec::new()
+        })
     }
 
     /// Text for the soonest running timer, for the pill.
@@ -659,6 +696,7 @@ impl HostCoreAdapter {
                 return Some((answer, Language::English));
             }
             if let Some((ask, language)) = timers::parse(text, now.with_timezone(&here)) {
+                let _clock = self.clock.lock();
                 let said = daily_core::runtime::system_app()
                     .map_err(|error| error.to_string())
                     .and_then(|mut daily| {

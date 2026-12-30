@@ -145,6 +145,11 @@ fn run(args: Args) -> Result<(), String> {
         }
     };
     let url = format!("http://{}:{}/", app::client_host(&args.host), addr.port());
+    #[cfg(unix)]
+    {
+        let state = Arc::clone(&state);
+        app::stop_on_signal(move || state.stop_for_quit());
+    }
 
     let window = match WindowBuilder::new()
         .with_title("Jarvis Settings")
@@ -423,9 +428,12 @@ fn build_webview(url: &str, window: &Window) -> Result<WebView, String> {
     {
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
-        builder
-            .build_gtk(window.gtk_window())
-            .map_err(|error| error.to_string())
+        // tao fills the GTK window with its own box and a GTK window holds only
+        // one child, so the page goes in that box; anywhere else it stays blank.
+        let vbox = window
+            .default_vbox()
+            .ok_or_else(|| "the window has no place for the page".to_string())?;
+        builder.build_gtk(vbox).map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "linux"))]
     {

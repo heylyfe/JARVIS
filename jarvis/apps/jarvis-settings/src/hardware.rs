@@ -270,16 +270,13 @@ struct SysfsGpu {
     note: Option<String>,
 }
 
-/// AMD `amdgpu` (and any driver that exposes the same files, such as Intel
-/// `i915` when it reports them): `mem_info_vram_used` and `mem_info_vram_total`
-/// under `/sys/class/drm/card*/device/`. A card without both readable values
-/// is skipped, so nothing is invented.
+/// The `card*` folders, the card with the most memory first. A Ryzen with
+/// built-in graphics lists that small GPU beside the real card, in any order.
 #[cfg(target_os = "linux")]
-fn sysfs_gpu(drm_root: &Path) -> SysfsGpu {
-    let Ok(entries) = std::fs::read_dir(drm_root) else {
-        return SysfsGpu::default();
-    };
-    let mut cards: Vec<PathBuf> = entries
+fn drm_cards(drm_root: &Path) -> Vec<PathBuf> {
+    let mut cards: Vec<PathBuf> = std::fs::read_dir(drm_root)
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
@@ -292,6 +289,19 @@ fn sysfs_gpu(drm_root: &Path) -> SysfsGpu {
         })
         .collect();
     cards.sort();
+    cards.sort_by_key(|card| {
+        std::cmp::Reverse(read_u64_file(&card.join("device/mem_info_vram_total")).unwrap_or(0))
+    });
+    cards
+}
+
+/// AMD `amdgpu` (and any driver that exposes the same files, such as Intel
+/// `i915` when it reports them): `mem_info_vram_used` and `mem_info_vram_total`
+/// under `/sys/class/drm/card*/device/`. A card without both readable values
+/// is skipped, so nothing is invented.
+#[cfg(target_os = "linux")]
+fn sysfs_gpu(drm_root: &Path) -> SysfsGpu {
+    let cards = drm_cards(drm_root);
     for card in cards {
         let device = card.join("device");
         let vendor = read_trimmed(&device.join("vendor"));
@@ -466,22 +476,7 @@ pub fn hwmon_microwatts_to_watts(microwatts: u64) -> Option<f64> {
 /// `/sys/class/hwmon/hwmon*`.
 #[cfg(target_os = "linux")]
 fn hwmon_watts(drm_root: &Path, sys_hwmon_root: Option<&Path>) -> Option<f64> {
-    let mut cards: Vec<_> = std::fs::read_dir(drm_root)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_prefix("card"))
-                .is_some_and(|rest| {
-                    !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit())
-                })
-        })
-        .collect();
-    cards.sort();
+    let cards = drm_cards(drm_root);
     for card in cards {
         let hwmon_root = card.join("device/hwmon");
         if let Some(watts) = sensor_power(&hwmon_root, "hwmon") {
@@ -635,6 +630,21 @@ mod tests {
             assert_eq!(gpu.power_watts, Some(42.5));
             assert!(gpu.note.as_deref().unwrap().contains("amdgpu"));
             assert!(gpu.power_note.as_deref().unwrap().contains("hwmon"));
+        }
+
+        #[test]
+        fn the_graphics_card_wins_over_a_ryzens_built_in_gpu() {
+            let dir = tempfile::tempdir().unwrap();
+            let (drm, hwmon) = amd_tree(dir.path());
+            let built_in = drm.join("card0/device");
+            write(&built_in.join("vendor"), "0x1002\n");
+            write(&built_in.join("mem_info_vram_used"), "40000000\n");
+            write(&built_in.join("mem_info_vram_total"), "536870912\n");
+            write(&built_in.join("hwmon/hwmon1/power1_average"), "9000000\n");
+            let gpu = sysfs_gpu_reading(&drm, &hwmon);
+            assert_eq!(gpu.total_bytes, Some(8_573_157_376));
+            assert_eq!(gpu.used_bytes, Some(1_500_000_000));
+            assert_eq!(gpu.power_watts, Some(42.5));
         }
 
         #[test]

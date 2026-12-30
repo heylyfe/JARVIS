@@ -1,21 +1,26 @@
 use lyfe_voice::contract::Language;
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::resources::ResourceUsage;
-use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider, TtsCapabilities, TtsProvider};
+use lyfe_voice::tts::{ProcessTtsProvider, TtsCapabilities, TtsProvider};
 use lyfe_voice::{AudioData, CancellationToken, TtsRequest};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// Prints each answer in the terminal instead of speaking it. Used by the
-/// console-only host build, which has no microphone or speaker.
-#[derive(Default)]
+/// Prints each answer in the terminal, then passes it on to be spoken. Linux
+/// has no pill window, so the terminal is where answers can be read.
 pub struct ConsoleTts {
-    inner: MockTtsProvider,
+    inner: Arc<dyn TtsProvider>,
+}
+
+impl ConsoleTts {
+    pub fn new(inner: Arc<dyn TtsProvider>) -> Self {
+        Self { inner }
+    }
 }
 
 impl TtsProvider for ConsoleTts {
     fn name(&self) -> &str {
-        "console-answers"
+        self.inner.name()
     }
 
     fn capabilities(&self) -> TtsCapabilities {
@@ -26,6 +31,10 @@ impl TtsProvider for ConsoleTts {
         self.inner.supported_languages()
     }
 
+    fn last_resource_usage(&self) -> Option<ResourceUsage> {
+        self.inner.last_resource_usage()
+    }
+
     fn synthesize(
         &self,
         request: &TtsRequest,
@@ -33,6 +42,16 @@ impl TtsProvider for ConsoleTts {
     ) -> VoiceResult<AudioData> {
         println!("Jarvis: {}", request.text);
         self.inner.synthesize(request, cancel)
+    }
+
+    fn synthesize_streaming(
+        &self,
+        request: &TtsRequest,
+        cancel: &CancellationToken,
+        on_chunk: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+    ) -> VoiceResult<()> {
+        println!("Jarvis: {}", request.text);
+        self.inner.synthesize_streaming(request, cancel, on_chunk)
     }
 }
 

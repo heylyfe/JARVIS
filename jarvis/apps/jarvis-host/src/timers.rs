@@ -7,9 +7,15 @@ use chrono::{DateTime, Days, TimeZone, Utc};
 use chrono_tz::Tz;
 use daily_core::app::{Command, Daily};
 use daily_core::calendar::resolve_local;
-use daily_core::clock::{ClockNow, TimerStatus};
+use daily_core::clock::{Clock, ClockNow, FiredKind, TimerStatus};
 use lyfe_voice::contract::Language::{self, English, French};
-use notifications_core::DeliveryBackend;
+use notifications_core::{
+    DeliveryBackend, FakeBackend, FixedActivity, FixedPresence, Notifier, PolicyState,
+    SystemPresence,
+};
+use std::path::Path;
+
+use crate::voice_timers::TimerAlert;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Ask {
@@ -587,6 +593,43 @@ fn execute<B: DeliveryBackend>(
 }
 
 /// Does what was asked and says how it went.
+/// What is due in Clock's file, marked as rung there before it is said, so
+/// that a crash cannot ring it twice.
+pub(crate) fn take_due(clock_file: &Path, now_ms: i64) -> Result<Vec<TimerAlert>, String> {
+    let mut clock = Clock::load(clock_file).map_err(|error| error.to_string())?;
+    let now = ClockNow {
+        unix_ms: now_ms.max(0) as u64,
+        ..daily_core::time::system_now()
+    };
+    // The host shows and says it, so the pop-up goes nowhere.
+    let mut nowhere = Notifier::new(
+        notifications_core::settings::default_config(),
+        FakeBackend::default(),
+        Box::new(FixedActivity(PolicyState::Normal)),
+        Box::new(FixedPresence(SystemPresence::Available)),
+    );
+    let fired = clock
+        .tick(now, &mut nowhere)
+        .map_err(|error| error.to_string())?
+        .fired;
+    if !fired.is_empty() {
+        clock.save(clock_file).map_err(|error| error.to_string())?;
+    }
+    Ok(fired
+        .into_iter()
+        .map(|fired| {
+            let what = match fired.kind {
+                FiredKind::Timer => "Timer finished",
+                FiredKind::Alarm => "Alarm",
+            };
+            TimerAlert {
+                pill: format!("{what}: {}", fired.label),
+                speech: format!("{what}: {}.", fired.label.trim_end_matches('.')),
+            }
+        })
+        .collect())
+}
+
 pub(crate) fn run<B: DeliveryBackend>(
     daily: &mut Daily<B>,
     ask: Ask,
