@@ -27,6 +27,87 @@ fn answer_response(text: &str) -> String {
     format!(r#"{{"type":"response","text":"{text}"}}"#)
 }
 
+fn relative_path_tool_response() -> String {
+    r#"{"type":"tool_call","tool":"file_metadata","arguments":{"path":"notepad"}}"#.to_string()
+}
+
+fn spoken(text: &str) -> jarvis_core::voice::TranscriptionResult {
+    jarvis_core::voice::TranscriptionResult {
+        session_id: 1,
+        segment_id: 1,
+        text: text.to_string(),
+        language: jarvis_core::Language::English,
+        language_confidence: Some(0.9),
+        is_final: true,
+        start_ms: 0,
+        end_ms: 100,
+    }
+}
+
+fn assert_action_asks_for_confirmation(
+    core: &mut JarvisCore,
+    preparation: &str,
+) {
+    let turn = core
+        .handle_text("jarvis, can you open notepad?", &CancelToken::new())
+        .unwrap_or_else(|error| panic!("{preparation}: action failed: {error}"));
+    assert_eq!(turn.status, TurnStatus::ConfirmationRequired, "{preparation}");
+    assert_eq!(turn.route, RouteSource::Confirmation, "{preparation}");
+    let pending = turn.pending.as_ref().expect("confirmation pending");
+    let call = pending.call().expect("tool call pending");
+    assert_eq!(call.tool, "screen_task", "{preparation}");
+    assert!(pending.summary().contains("open notepad"), "{preparation}: {}", pending.summary());
+    assert!(
+        !turn.response.to_lowercase().contains("absolute path"),
+        "{preparation}: {}",
+        turn.response
+    );
+}
+
+#[test]
+fn addressed_action_after_a_plain_or_refused_turn_asks_for_confirmation() {
+    for preparation in ["plain typed", "plain spoken", "refusal"] {
+        let responses = match preparation {
+            "refusal" => vec![relative_path_tool_response(), relative_path_tool_response()],
+            _ => vec![answer_response("Paris."), relative_path_tool_response()],
+        };
+        let (mut core, _) = core_with_responses(responses);
+        match preparation {
+            "plain spoken" => {
+                let plain = core
+                    .handle_transcription(&spoken("What is the capital of France?"), &CancelToken::new())
+                    .unwrap_or_else(|error| panic!("{preparation}: plain turn failed: {error}"));
+                assert_eq!(plain.status, TurnStatus::Completed, "{preparation}");
+            }
+            "refusal" => {
+                let refused = core
+                    .handle_text("run rm -rf /", &CancelToken::new())
+                    .unwrap_or_else(|error| panic!("{preparation}: refusal failed: {error}"));
+                assert_eq!(refused.status, TurnStatus::Refused, "{preparation}");
+            }
+            _ => {
+                let plain = core
+                    .handle_text("What is the capital of France?", &CancelToken::new())
+                    .unwrap_or_else(|error| panic!("{preparation}: plain turn failed: {error}"));
+                assert_eq!(plain.status, TurnStatus::Completed, "{preparation}");
+            }
+        }
+        assert_action_asks_for_confirmation(&mut core, preparation);
+    }
+}
+
+#[test]
+fn plain_answer_never_shows_model_tags() {
+    let (mut core, _) = core_with_responses(vec![answer_response(
+        "<|im_end|>The sky is blue.<|im_end|>",
+    )]);
+    let turn = core
+        .handle_text("What is the colour of the sky?", &CancelToken::new())
+        .unwrap();
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(turn.response, "The sky is blue.");
+}
+
 #[test]
 fn reproduced_plain_questions_never_create_a_pending_confirmation() {
     for (case, input) in [
@@ -99,12 +180,11 @@ fn explicit_action_question_can_still_ask_for_confirmation() {
 
 #[test]
 fn stale_pending_confirmation_does_not_survive_a_plain_question() {
-    let (mut core, handle) = core_with_responses(vec![
-        screen_task_response("How far away in the moon?"),
-        answer_response("The moon is about 384,400 km away."),
-    ]);
+    let (mut core, handle) = core_with_responses(vec![answer_response(
+        "The moon is about 384,400 km away.",
+    )]);
     let pending = core
-        .handle_text("please help with this", &CancelToken::new())
+        .handle_text("click the Help button", &CancelToken::new())
         .unwrap();
     assert_eq!(pending.status, TurnStatus::ConfirmationRequired);
     assert!(core.status().pending_confirmation.is_some());
@@ -119,15 +199,15 @@ fn stale_pending_confirmation_does_not_survive_a_plain_question() {
         "stale pending survived the plain question"
     );
     assert!(answered.pending.is_none());
-    assert_eq!(handle.complete_count(), 2);
+    assert_eq!(handle.complete_count(), 1);
 }
 
 #[test]
 fn cancel_stop_and_no_clear_a_pending_confirmation() {
     for answer in ["cancel", "stop", "no"] {
-        let (mut core, handle) = core_with_responses(vec![screen_task_response("fill this form")]);
+        let (mut core, handle) = core_with_responses(Vec::new());
         let pending = core
-            .handle_text("please help with this", &CancelToken::new())
+            .handle_text("click the Help button", &CancelToken::new())
             .unwrap();
         assert_eq!(pending.status, TurnStatus::ConfirmationRequired, "{answer}");
         let cleared = core
@@ -139,8 +219,28 @@ fn cancel_stop_and_no_clear_a_pending_confirmation() {
             core.status().pending_confirmation.is_none(),
             "{answer}: pending confirmation stayed"
         );
-        assert_eq!(handle.complete_count(), 1, "{answer}: no second model call expected");
+        assert_eq!(handle.complete_count(), 0, "{answer}: no model call expected");
     }
+}
+
+#[test]
+fn model_echo_task_never_starts_a_desktop_confirmation() {
+    let (mut core, handle) = core_with_responses(vec![
+        screen_task_response("Read the input text. The user said 'Language: en\\nInput:\\nIn six times.'"),
+        answer_response("I did not catch the full question."),
+    ]);
+    let turn = core
+        .handle_text("In six times.", &CancelToken::new())
+        .unwrap();
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(turn.route, RouteSource::Model);
+    assert_eq!(turn.response, "I did not catch the full question.");
+    assert!(turn.pending.is_none());
+    assert!(core.status().pending_confirmation.is_none());
+    assert_eq!(handle.complete_count(), 2);
+    let retry = handle.last_request().unwrap();
+    assert!(retry.tools.is_empty(), "plain-answer retry offered tools");
+    assert!(!turn.response.contains("Language: en"));
 }
 
 #[test]
@@ -162,4 +262,18 @@ fn model_intent_enum_still_has_screen_task() {
     let parsed = jarvis_core::model::parse_model_intent(&screen_task_response("fill this form"))
         .expect("screen task intent");
     assert!(matches!(parsed, ModelIntent::ScreenTask(task) if task == "fill this form"));
+}
+
+#[test]
+fn addressed_action_question_can_still_ask_for_confirmation() {
+    let (mut core, handle) = core_with_responses(vec![screen_task_response(
+        "open notepad",
+    )]);
+    let turn = core
+        .handle_text("Jarvis, can you open notepad?", &CancelToken::new())
+        .unwrap();
+    assert_eq!(turn.status, TurnStatus::ConfirmationRequired);
+    let pending = turn.pending.as_ref().expect("pending confirmation");
+    assert_eq!(pending.call().expect("tool call").tool, "screen_task");
+    assert_eq!(handle.complete_count(), 0, "deterministic route called the model");
 }

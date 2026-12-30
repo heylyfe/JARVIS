@@ -21,7 +21,7 @@ use jarvis_core::{
     model::{mock::ScriptedProvider, parse_model_intent},
     tools::ToolAdapters,
     ActionJournal, CancelToken, CoreError, EchoControl, FullAccessSettings, JarvisCore, ModelRole,
-    TurnResult, TurnStatus, VerificationStatus,
+    RouteSource, TurnResult, TurnStatus, VerificationStatus,
 };
 use serde_json::{json, Value};
 
@@ -307,7 +307,7 @@ fn cancel_before_approval_never_reaches_echo() {
 }
 
 #[test]
-fn literal_screen_task_intent_uses_confirmation_and_other_turns_stay_with_jarvis() {
+fn model_screen_task_intent_never_starts_a_confirmation() {
     assert!(
         parse_model_intent(r#"{"type":"screen_task","task":"fill this form","mode":"drive"}"#)
             .is_err()
@@ -329,28 +329,15 @@ fn literal_screen_task_intent_uses_confirmation_and_other_turns_stay_with_jarvis
     builder.set_core_model("scripted").unwrap();
     let mut core = builder.build().unwrap();
 
-    let pending = core
+    let turn = core
         .handle_text("please help with this", &CancelToken::new())
         .unwrap();
-    assert_eq!(pending.status, TurnStatus::ConfirmationRequired);
-    // The model wrote this task, so the owner must see it before saying yes.
-    assert!(
-        pending.response.contains("fill this form"),
-        "{}",
-        pending.response
-    );
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(turn.route, RouteSource::Model);
+    assert!(turn.pending.is_none());
+    assert!(core.status().pending_confirmation.is_none());
+    assert_eq!(turn.response, "JARVIS answer");
     assert!(tasks.lock().unwrap().is_empty());
-    let handed = confirm(&mut core, &pending);
-    assert!(handed.response.contains("handed to Echo"));
-    assert_eq!(tasks.lock().unwrap().as_slice(), ["fill this form"]);
-
-    let ordinary = core
-        .handle_text("tell me a joke", &CancelToken::new())
-        .unwrap();
-    assert_eq!(ordinary.status, TurnStatus::Completed);
-    assert!(ordinary.execution.is_none());
-    assert!(ordinary.response.contains("JARVIS answer"));
-    assert_eq!(tasks.lock().unwrap().len(), 1);
 }
 
 #[test]

@@ -598,6 +598,116 @@ fn history_user_turns_use_the_same_labelled_shape_as_the_current_turn() {
         .starts_with("Language: en\nInput:\n"));
 }
 
+fn plain_request() -> ModelRequest {
+    let mut request = request();
+    request.system_prompt = "Long router instructions that plain answers do not need.".to_string();
+    request.input = "What is the capital of France?".to_string();
+    request.context.clear();
+    request.tools.clear();
+    request.allow_escalation = false;
+    request
+}
+
+#[test]
+fn plain_question_request_uses_text_answer_prompt_and_no_json_constraints() {
+    let config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
+    let mut request = plain_request();
+    request.system_prompt = format!(
+        "{}{}{{\"fact\":\"blue\"}}",
+        request.system_prompt, MEMORY_PROMPT_MARKER
+    );
+    request.context.push(ContextMessage {
+        role: MessageRole::Assistant,
+        text: "Earlier answer".to_string(),
+        language: Language::English,
+    });
+    let body = completion_request(&request, &config, None).expect("plain request");
+    assert!(body.get("grammar").is_none());
+    assert!(body.get("response_format").is_none());
+    let messages = body["messages"].as_array().expect("messages");
+    let system = messages[0]["content"].as_str().expect("system");
+    assert!(system.contains("one or two short sentences"), "{system}");
+    assert!(system.contains("Return only the answer text"), "{system}");
+    assert!(system.contains("\"fact\":\"blue\""), "{system}");
+    assert!(!system.contains("intent router"), "{system}");
+    assert!(!system.contains("Available structured tools"), "{system}");
+    assert!(
+        messages.iter().any(|message| message["role"] == "assistant"
+            && message["content"] == "Paris is the capital of France."),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|message| message["role"] == "assistant"
+            && message["content"] == "Earlier answer"),
+        "{messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|message| message["role"] == "assistant"
+            && message["content"].as_str().is_some_and(|content| content.contains("\"type\""))),
+        "plain history must not wrap assistant text in JSON: {messages:?}"
+    );
+}
+
+#[test]
+fn plain_text_answer_streams_without_json_wrapper_and_returns_intent() {
+    let mut fixture = make_ready_fixture(vec![streamed_completion("Paris."), metrics()]);
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let mut pieces = Vec::new();
+    let raw = fixture
+        .provider
+        .complete_streaming(&plain_request(), &cancel, &mut |new| {
+            pieces.push(new.to_string())
+        })
+        .expect("plain reply");
+    let intent: Value = serde_json::from_str(&raw).expect("canonical intent");
+    assert_eq!(intent["type"], "response");
+    assert_eq!(intent["text"], "Paris.");
+    assert_eq!(pieces.concat(), "Paris.");
+    let http = fixture.http.lock().expect("http state");
+    let body = http
+        .requests
+        .iter()
+        .rev()
+        .find(|request| request.path == "/v1/chat/completions")
+        .and_then(|request| request.body.as_ref())
+        .expect("completion body");
+    assert!(body.get("grammar").is_none(), "{body}");
+    assert!(body.get("response_format").is_none(), "{body}");
+}
+
+#[test]
+fn plain_text_action_intent_does_not_become_speech() {
+    let mut fixture = make_ready_fixture(vec![completion(
+        "{\"type\":\"tool_call\",\"tool\":\"search\",\"arguments\":{\"query\":\"x\"}}",
+    )]);
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let error = fixture
+        .provider
+        .complete(&plain_request(), &cancel)
+        .expect_err("action intent must not become a response");
+    assert!(matches!(error, CoreError::InvalidModelOutput(_)), "{error:?}");
+}
+
+#[test]
+fn plain_text_json_wrapped_answer_is_unwrapped() {
+    let mut fixture = make_ready_fixture(vec![
+        completion("{ \"type\": \"response\", \"text\": \"Paris.\" }"),
+        metrics(),
+    ]);
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let raw = fixture
+        .provider
+        .complete(&plain_request(), &cancel)
+        .expect("plain reply");
+    let intent: Value = serde_json::from_str(&raw).expect("canonical intent");
+    assert_eq!(intent["type"], "response");
+    assert_eq!(intent["text"], "Paris.");
+    assert_eq!(intent.as_object().expect("object").len(), 2);
+}
+
 #[test]
 fn context_window_error_has_its_own_plain_error_kind() {
     let body = br#"{"error":{"code":400,"message":"the request (9321 tokens) exceeds the available context size (8192 tokens)","type":"exceed_context_size_error"}}"#.to_vec();
