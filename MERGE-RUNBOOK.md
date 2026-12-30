@@ -16,12 +16,13 @@ Wait for the GitHub checks on `main` to pass after each merge before you merge t
 8. PR #15 - Fix four small audit defects: speech cancel, capture errors, Echo timeouts, settings watchdog
 9. PR #16 - Drop paraphrased repeated sentences in spoken answers
 10. PR #18 - Drop repeats separated by another sentence and keep reasoning out of the spoken answer
+11. PR #19 - Bound the reasoning hold by stream silence and plain sentences
 
-Merge #8, #9, #10, #11 and #13 with no conflicts. PR #14 and PR #15 have conflicts. PR #12 merges cleanly. PR #16 can conflict in docs only. PR #18 is based on PR #16's branch. It merges with no conflict in the ten-way replay.
+Merge #8, #9, #10, #11 and #13 with no conflicts. PR #14 and PR #15 have conflicts. PR #12 merges cleanly. PR #16 can conflict in docs only. PR #18 is based on PR #16's branch. It merges with no conflict in the eleven-way replay. PR #19 merges last and has no conflict in the eleven-way replay.
 
 ## 2. The conflicts
 
-Only merges #14, #15 and #16 can conflict. Do not make other source edits. Conflict 4 is here for PR #18, but it did not conflict in the ten-way replay.
+Only merges #14, #15 and #16 can conflict. Do not make other source edits. Conflict 4 is here for PR #18, but it did not conflict in the eleven-way replay. PR #19 has no conflict entry; it changes `jarvis/apps/jarvis-host/src/early_speech.rs` and `jarvis/apps/jarvis/src/answer_text.rs`, and Git adds it cleanly on top of PR #18.
 
 ### Conflict 1: `jarvis/apps/jarvis/src/core.rs`
 
@@ -223,10 +224,10 @@ Replace the shared `#[test]` line, the whole conflict block, and the closing `}`
 
 - **File:** `jarvis/apps/jarvis/src/answer_text.rs`
 - **PRs that meet here:** PR #16 and PR #18.
-- **Lines:** No conflict appears in the ten-way replay. PR #18 is based on PR #16's branch, so Git adds PR #18's changes on top of PR #16 without conflict markers. In the ten-way tree, `clean_answer_text` starts at line 61 and `is_repeated_sentence` starts at line 85.
+- **Lines:** No conflict appears in the eleven-way replay. PR #18 is based on PR #16's branch, so Git adds PR #18's changes on top of PR #16 without conflict markers. In the eleven-way tree, `clean_answer_text` starts at line 61 and `is_repeated_sentence` starts at line 85.
 - **What PR #16 does:** It keeps the exact-repeat and short-tail checks in `is_repeated_sentence`, then drops a paraphrased sentence that repeats the previous kept sentence.
 - **What PR #18 does:** It drops a repeated sentence even when another sentence sits between them, and in `clean_answer_text` it keeps only the words after the last closing `</think>` tag.
-- **Resolution:** No hand resolution is needed. Keep the file as Git produces it. If a conflict does appear here, keep both changes: PR #16's paraphrase guard in `is_repeated_sentence` and PR #18's `</think>` drop in `clean_answer_text`. The exact lines from the ten-way tree are:
+- **Resolution:** No hand resolution is needed. Keep the file as Git produces it. If a conflict does appear here, keep both changes: PR #16's paraphrase guard in `is_repeated_sentence` and PR #18's `</think>` drop in `clean_answer_text`. PR #19 adds its streaming `<think>` tag change later in the same file, without a conflict. The exact lines from the eleven-way tree are:
 
 ```rust
 /// Removes markup tags from a finished answer and keeps its words. When the
@@ -278,10 +279,10 @@ No PR may change a test file during the merge. Do not edit any test by hand.
 
 - PR #8 already has its test fix in its own branch, commit `e52abde`. `clear_screen_requests_go_to_core_instead_of_name_hint` accepts the stripped task text `open notepad` after PR #13. Do not edit this test again.
 - PR #11 already has its `plain_history` test fix in its own branch, commit `986ba95`. Do not edit this test again.
-- PR #9, #10, #13, #14, #12, #15, #16 and #18 need no test file change.
+- PR #9, #10, #13, #14, #12, #15, #16, #18 and #19 need no test file change.
 - The only test file in a conflict is `echo/apps/desktop-agent/src/session.rs` at PR #15. Resolve it by keeping the two tests from PR #12 and the three tests from PR #15, exactly as shown in Section 2. Do not change any test body or expected value.
 
-Nothing needs a hand edit because the ten-way merged tree was checked as one tree: 1,733 tests passed, 0 failed, 10 ignored, and all 30 Windows cross-checks passed. The test changes needed for the combined behavior are already in the PR branches.
+Nothing needs a hand edit because the eleven-way merged tree was checked as one tree: 1,736 tests passed, 0 failed, 10 ignored, and all 30 Windows cross-checks passed. The test changes needed for the combined behavior are already in the PR branches.
 
 ## 4. Order of work and checks
 
@@ -290,11 +291,12 @@ Nothing needs a hand edit because the ten-way merged tree was checked as one tre
 3. Merge PR #12. It has no conflict. Wait for the GitHub checks.
 4. Merge PR #15. Resolve Conflict 2 in `echo/apps/desktop-agent/src/session.rs`. Complete the merge commit. Wait for the GitHub checks.
 5. Merge PR #16. A docs conflict can appear in `docs/TESTING-WINDOWS.md`. If it does, resolve Conflict 3 by keeping PR #16's version of the file whole. Complete the merge commit. Wait for the GitHub checks.
-6. Merge PR #18. It is based on PR #16's branch. In the ten-way replay it has no conflict in `jarvis/apps/jarvis/src/answer_text.rs`. If a conflict does appear there, resolve Conflict 4 with the exact text in Section 2. Complete the merge commit. Wait for the GitHub checks.
-7. Pull `main` at the commit from step 6. This is the final ten-way tree. Run the checks below after step 6, not before, because PR #16 and PR #18 change speech code.
-8. Only after all checks below and GitHub CI on final `main` pass, create the tag `v0.3.13` on that final `main` commit and push the tag. Do not push to `main` directly.
+6. Merge PR #18. It is based on PR #16's branch. In the eleven-way replay it has no conflict in `jarvis/apps/jarvis/src/answer_text.rs`. If a conflict does appear there, resolve Conflict 4 with the exact text in Section 2. Complete the merge commit. Wait for the GitHub checks.
+7. Merge PR #19. In the eleven-way replay it has no conflict. Complete the merge commit. Wait for the GitHub checks.
+8. Pull `main` at the commit from step 7. This is the final eleven-way tree. Run the checks below after step 7, not before, because PR #16, PR #18 and PR #19 change speech code.
+9. Only after all checks below and GitHub CI on final `main` pass, create the tag `v0.3.13` on that final `main` commit and push the tag. Do not push to `main` directly.
 
-### Full workspace tests (after step 6)
+### Full workspace tests (after step 7)
 
 There is no root `Cargo.toml` workspace. The full workspace test set is the 30 crates in the Linux job of `.github/workflows/ci.yml`. From the repo root, run this loop:
 
@@ -341,9 +343,9 @@ done
 echo "ALL LINUX CHECKS PASSED"
 ```
 
-Expected result on this tree: 30 of 30 crates pass check and test; 1,733 passed, 0 failed, 10 ignored; both `native-audio` checks pass.
+Expected result on this tree: 30 of 30 crates pass check and test; 1,736 passed, 0 failed, 10 ignored; both `native-audio` checks pass.
 
-### Windows cross-checks (after step 6)
+### Windows cross-checks (after step 7)
 
 Use the same 30 crates. Run this on Linux or WSL with the `x86_64-pc-windows-gnu` Rust target and a MinGW linker installed:
 
