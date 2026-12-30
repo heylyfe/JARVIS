@@ -55,10 +55,15 @@ fn possible_tag_prefix(text: &str) -> bool {
     tag_start(first) && chars.all(tag_char)
 }
 
-/// Removes markup tags from a finished answer and keeps its words.
+/// Removes markup tags from a finished answer and keeps its words. When the
+/// model leaves hidden reasoning in front of a closing think tag, only the
+/// words after the last tag are spoken.
 pub fn clean_answer_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = match text.rfind("</think>") {
+        Some(at) => &text[at + "</think>".len()..],
+        None => text,
+    };
     while let Some(at) = rest.find('<') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
@@ -723,6 +728,33 @@ mod tests {
         for answer in [
             "William Shakespeare wrote Romeo and Juliet. William Shakespeare also wrote Hamlet.",
             "Water boils at 100 degrees Celsius. Water boils at 100 degrees Celsius, but freezes at 0 degrees Celsius.",
+        ] {
+            assert_eq!(clean_answer_text(answer), answer, "{answer}");
+        }
+    }
+
+    #[test]
+    fn reasoning_before_a_closing_think_tag_is_not_spoken() {
+        for (raw, clean) in [
+            (
+                "No need to repeat; it's already established that William Shakespeare authored \"Romeo and Juliet.\" I'll just restate concisely. No further elaboration needed; the answer is clear and consistent with prior responses.</think>\nWilliam Shakespeare wrote *Romeo and Juliet*.",
+                "William Shakespeare wrote *Romeo and Juliet*.",
+            ),
+            (
+                "<think>\nNo need to repeat; it's already established that William Shakespeare authored \"Romeo and Juliet.\" I'll just restate concisely. No further elaboration needed; the answer is clear and consistent with prior responses.\n</think>\n\nWilliam Shakespeare wrote *Romeo and Juliet*.",
+                "William Shakespeare wrote *Romeo and Juliet*.",
+            ),
+            (
+                "<think>\nThe user asks for the capital of France. I know it is Paris.\n</think>\nThe capital of France is Paris.",
+                "The capital of France is Paris.",
+            ),
+        ] {
+            assert_eq!(clean_answer_text(raw), clean, "{raw}");
+        }
+        for answer in [
+            "William Shakespeare wrote *Romeo and Juliet*.",
+            "The capital of France is Paris.",
+            "The answer is 2 < 3 and 5 > 4.",
         ] {
             assert_eq!(clean_answer_text(answer), answer, "{answer}");
         }
