@@ -296,14 +296,21 @@ fn is_paraphrased_sentence(previous: &str, next: &str) -> bool {
         .filter(|number| !previous_numbers.iter().any(|old| &old == number))
         .collect();
     let number_changed = !lost_numbers.is_empty() && !gained_numbers.is_empty();
+    let gained_word_number = next_unique <= 8
+        && gained_numbers
+            .iter()
+            .any(|number| is_number_word(number.as_str()));
     let word_number_changed = lost_numbers
         .iter()
         .chain(gained_numbers.iter())
         .any(|number| is_number_word(number));
     let short_number_change = previous_unique <= 6 || next_unique <= 6;
-    if number_changed
-        && (word_number_changed || short_number_change)
-        && (previous_unique <= 6 || next_unique <= 6)
+    // A new number word (for example "A fifth sentence...") adds a fact even
+    // when the previous sentence already had the other numbers.
+    if gained_word_number
+        || (number_changed
+            && (word_number_changed || short_number_change)
+            && (previous_unique <= 6 || next_unique <= 6))
     {
         return false;
     }
