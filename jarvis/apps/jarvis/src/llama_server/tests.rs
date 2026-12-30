@@ -677,6 +677,38 @@ fn plain_text_answer_streams_without_json_wrapper_and_returns_intent() {
 }
 
 #[test]
+fn plain_text_action_intent_does_not_become_speech() {
+    let mut fixture = make_ready_fixture(vec![completion(
+        "{\"type\":\"tool_call\",\"tool\":\"search\",\"arguments\":{\"query\":\"x\"}}",
+    )]);
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let error = fixture
+        .provider
+        .complete(&plain_request(), &cancel)
+        .expect_err("action intent must not become a response");
+    assert!(matches!(error, CoreError::InvalidModelOutput(_)), "{error:?}");
+}
+
+#[test]
+fn plain_text_json_wrapped_answer_is_unwrapped() {
+    let mut fixture = make_ready_fixture(vec![
+        completion("{ \"type\": \"response\", \"text\": \"Paris.\" }"),
+        metrics(),
+    ]);
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let raw = fixture
+        .provider
+        .complete(&plain_request(), &cancel)
+        .expect("plain reply");
+    let intent: Value = serde_json::from_str(&raw).expect("canonical intent");
+    assert_eq!(intent["type"], "response");
+    assert_eq!(intent["text"], "Paris.");
+    assert_eq!(intent.as_object().expect("object").len(), 2);
+}
+
+#[test]
 fn context_window_error_has_its_own_plain_error_kind() {
     let body = br#"{"error":{"code":400,"message":"the request (9321 tokens) exceeds the available context size (8192 tokens)","type":"exceed_context_size_error"}}"#.to_vec();
     let error = expect_status(
