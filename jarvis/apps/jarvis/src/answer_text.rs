@@ -83,9 +83,13 @@ fn is_repeated_sentence(previous: &str, next: &str) -> bool {
     }
     let prev: Vec<String> = words(previous).iter().map(|word| canonical_word(word)).collect();
     let tail: Vec<String> = words(next).iter().map(|word| canonical_word(word)).collect();
-    !tail.is_empty()
+    if !tail.is_empty()
         && tail.len() <= 3
         && tail.iter().all(|word| prev.iter().any(|earlier| earlier == word))
+    {
+        return true;
+    }
+    is_paraphrased_sentence(previous, next)
 }
 
 fn same_sentence(a: &str, b: &str) -> bool {
@@ -135,6 +139,278 @@ fn canonical_word(word: &str) -> String {
         _ => word,
     }
     .to_string()
+}
+
+/// A second sentence is a paraphrase when most of its content words repeat
+/// the sentence before it, and it adds no number, name, or instruction.
+fn is_paraphrased_sentence(previous: &str, next: &str) -> bool {
+    let previous_content = paraphrase_content(previous);
+    let next_content = paraphrase_content(next);
+    if previous_content.is_empty() || next_content.is_empty() {
+        return false;
+    }
+    if next_content
+        .first()
+        .is_some_and(|first| !previous_content.iter().any(|earlier| earlier == first))
+    {
+        return false;
+    }
+    let shared = shared_content_count(&previous_content, &next_content);
+    if shared < 2 || shared * 5 < next_content.len() * 3 {
+        return false;
+    }
+    if has_new_number(previous, next)
+        || has_new_name(previous, next)
+        || starts_with_instruction(next)
+    {
+        return false;
+    }
+    true
+}
+
+fn paraphrase_content(text: &str) -> Vec<String> {
+    words(text)
+        .iter()
+        .map(|word| canonical_word(word))
+        .filter(|word| !is_paraphrase_stop_word(word))
+        .map(|word| stem_word(&word))
+        .collect()
+}
+
+fn is_paraphrase_stop_word(word: &str) -> bool {
+    is_stop_word(word)
+        || matches!(
+            word,
+            "because"
+                | "than"
+                | "our"
+                | "ones"
+                | "where"
+                | "during"
+                | "while"
+                | "when"
+                | "which"
+                | "who"
+                | "whom"
+                | "whose"
+                | "how"
+                | "why"
+        )
+}
+
+/// Light stemming so "scatter", "scattered", and "scattering" compare equal.
+fn stem_word(word: &str) -> String {
+    let mut stem = word.to_string();
+    if stem.ends_with("'s") || stem.ends_with("’s") {
+        let drop = if stem.ends_with("'s") { 2 } else { 4 };
+        stem.truncate(stem.len() - drop);
+    }
+    let len = stem.chars().count();
+    if len > 4 && stem.ends_with("ies") {
+        stem.truncate(stem.len() - 3);
+        stem.push('y');
+    } else if len > 4 && stem.ends_with("ing") {
+        stem.truncate(stem.len() - 3);
+    } else if len > 4 && stem.ends_with("ed") {
+        stem.truncate(stem.len() - 2);
+    } else if len >= 4
+        && stem.ends_with('s')
+        && !stem.ends_with("ss")
+        && !stem.ends_with("us")
+        && !stem.ends_with("is")
+    {
+        stem.truncate(stem.len() - 1);
+    }
+    stem
+}
+
+fn shared_content_count(previous: &[String], next: &[String]) -> usize {
+    let mut a = previous.to_vec();
+    let mut b = next.to_vec();
+    a.sort();
+    b.sort();
+    let (mut i, mut j, mut shared) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    shared
+}
+
+fn raw_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() || ch == '\'' || ch == '’' {
+            word.push(ch);
+        } else if !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+fn has_new_number(previous: &str, next: &str) -> bool {
+    let number_words = |text: &str| -> Vec<String> {
+        raw_words(text)
+            .into_iter()
+            .filter_map(|word| {
+                let lower = word.to_lowercase();
+                if lower.chars().any(|ch| ch.is_ascii_digit())
+                    || is_number_word(&lower)
+                {
+                    Some(lower)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    let previous_numbers = number_words(previous);
+    number_words(next)
+        .iter()
+        .any(|number| !previous_numbers.iter().any(|earlier| earlier == number))
+}
+
+fn is_number_word(word: &str) -> bool {
+    matches!(
+        word,
+        "zero"
+            | "one"
+            | "two"
+            | "three"
+            | "four"
+            | "five"
+            | "six"
+            | "seven"
+            | "eight"
+            | "nine"
+            | "ten"
+            | "eleven"
+            | "twelve"
+            | "thirteen"
+            | "fourteen"
+            | "fifteen"
+            | "sixteen"
+            | "seventeen"
+            | "eighteen"
+            | "nineteen"
+            | "twenty"
+            | "thirty"
+            | "forty"
+            | "fifty"
+            | "sixty"
+            | "seventy"
+            | "eighty"
+            | "ninety"
+            | "hundred"
+            | "thousand"
+            | "million"
+            | "billion"
+            | "first"
+            | "second"
+            | "third"
+            | "fourth"
+            | "fifth"
+            | "sixth"
+            | "seventh"
+            | "eighth"
+            | "ninth"
+            | "tenth"
+            | "eleventh"
+            | "twelfth"
+            | "thirteenth"
+            | "fourteenth"
+            | "fifteenth"
+            | "sixteenth"
+            | "seventeenth"
+            | "eighteenth"
+            | "nineteenth"
+            | "twentieth"
+    )
+}
+
+fn has_new_name(previous: &str, next: &str) -> bool {
+    let previous_names = proper_names(previous);
+    proper_names(next)
+        .iter()
+        .any(|name| !previous_names.iter().any(|earlier| earlier == name))
+}
+
+fn proper_names(text: &str) -> Vec<String> {
+    raw_words(text)
+        .into_iter()
+        .enumerate()
+        .filter(|(index, word)| {
+            *index > 0
+                && !word.ends_with("'s")
+                && !word.ends_with("’s")
+                && word.chars().next().is_some_and(|ch| ch.is_uppercase())
+        })
+        .map(|(_, word)| word.to_lowercase())
+        .collect()
+}
+
+fn starts_with_instruction(text: &str) -> bool {
+    let Some(first) = raw_words(text).into_iter().next() else {
+        return false;
+    };
+    matches!(
+        first.to_lowercase().as_str(),
+        "open"
+            | "close"
+            | "press"
+            | "click"
+            | "type"
+            | "call"
+            | "text"
+            | "email"
+            | "visit"
+            | "go"
+            | "use"
+            | "try"
+            | "see"
+            | "set"
+            | "add"
+            | "remove"
+            | "put"
+            | "turn"
+            | "check"
+            | "choose"
+            | "select"
+            | "enter"
+            | "say"
+            | "tell"
+            | "ask"
+            | "run"
+            | "start"
+            | "stop"
+            | "save"
+            | "download"
+            | "install"
+            | "uninstall"
+            | "copy"
+            | "move"
+            | "delete"
+            | "send"
+            | "buy"
+            | "order"
+            | "book"
+            | "play"
+            | "pause"
+            | "resume"
+            | "cancel"
+    )
 }
 
 fn is_stop_word(word: &str) -> bool {
@@ -409,6 +685,44 @@ mod tests {
             ),
         ] {
             assert_eq!(clean_answer_text(raw), clean, "{raw}");
+        }
+    }
+
+    #[test]
+    fn paraphrased_real_answers_are_said_once() {
+        for (raw, clean) in [
+            (
+                "William Shakespeare wrote *Romeo and Juliet*.William Shakespeare authored the play *Romeo and Juliet*.",
+                "William Shakespeare wrote *Romeo and Juliet*.",
+            ),
+            (
+                "The sky appears blue due to Rayleigh scattering, where shorter wavelengths of sunlight are scattered more by the atmosphere, making the sky look blue during the day.The sky is blue because molecules in Earth's atmosphere scatter shorter (blue) wavelengths of sunlight more than longer ones, creating our perception of a blue sky.",
+                "The sky appears blue due to Rayleigh scattering, where shorter wavelengths of sunlight are scattered more by the atmosphere, making the sky look blue during the day.",
+            ),
+        ] {
+            assert_eq!(clean_answer_text(raw), clean, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_paraphrase_that_adds_a_fact_is_kept() {
+        for answer in [
+            "William Shakespeare wrote Romeo and Juliet. William Shakespeare also wrote Hamlet.",
+            "Water boils at 100 degrees Celsius. Water boils at 100 degrees Celsius, but freezes at 0 degrees Celsius.",
+        ] {
+            assert_eq!(clean_answer_text(answer), answer, "{answer}");
+        }
+    }
+
+    #[test]
+    fn genuinely_different_sentences_both_stay() {
+        for answer in [
+            "The sky is blue. A week has seven days.",
+            "Water boils at 100 degrees Celsius. The moon orbits Earth.",
+            "This is the second sentence for turn 0. This is the third sentence for turn 0.",
+            "Loaded model: not reported. Engine: not reported.",
+        ] {
+            assert_eq!(clean_answer_text(answer), answer, "{answer}");
         }
     }
 
