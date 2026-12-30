@@ -16,11 +16,11 @@ Wait for the GitHub checks on `main` to pass after each merge before you merge t
 8. PR #15 - Fix four small audit defects: speech cancel, capture errors, Echo timeouts, settings watchdog
 9. PR #16 - Drop paraphrased repeated sentences in spoken answers
 
-Merge #8, #9, #10, #11 and #13 with no conflicts. PR #14 and PR #15 have conflicts. PR #12 and PR #16 merge cleanly.
+Merge #8, #9, #10, #11 and #13 with no conflicts. PR #14 and PR #15 have conflicts. PR #12 merges cleanly. PR #16 can conflict in docs only.
 
-## 2. The two conflicts
+## 2. The three conflicts
 
-Only these two merges conflict. Do not make other source edits.
+Only these three merges conflict. Do not make other source edits.
 
 ### Conflict 1: `jarvis/apps/jarvis/src/core.rs`
 
@@ -209,6 +209,15 @@ Replace the shared `#[test]` line and the whole conflict block with this exact t
     }
 ```
 
+### Conflict 3: `docs/TESTING-WINDOWS.md`
+
+- **File:** `docs/TESTING-WINDOWS.md`
+- **PRs that meet here:** PR #8 and PR #16.
+- **Lines:** Git may show a conflict block in group 4, where the v0.3.13 speed line and the plain-answer checks meet. Find the block by the conflict markers and the heading `Speed (Linux measured)`.
+- **What PR #8 does:** It adds the v0.3.13 checklist text and group 4 items, including the `Speed (Linux measured)` line.
+- **What PR #16 does:** It changes the two plain-answer speed lines to measured real-engine numbers and adds the repeat check for "Who wrote Romeo and Juliet?". Commit `d920a31` is based on the nine-way merged doc, so its version also has PR #8's checklist lines.
+- **Resolution:** Keep PR #16's version of `docs/TESTING-WINDOWS.md` whole. It has PR #8's lines plus the corrected speed lines and the new repeat check. Do not combine the two versions by hand.
+
 ## 3. No test file edits during the merge
 
 No PR may change a test file during the merge. Do not edit any test by hand.
@@ -226,7 +235,7 @@ Nothing needs a hand edit because the nine-way merged tree was checked as one tr
 2. Merge PR #14. Resolve Conflict 1 in `jarvis/apps/jarvis/src/core.rs`. Complete the merge commit. Wait for the GitHub checks.
 3. Merge PR #12. It has no conflict. Wait for the GitHub checks.
 4. Merge PR #15. Resolve Conflict 2 in `echo/apps/desktop-agent/src/session.rs`. Complete the merge commit. Wait for the GitHub checks.
-5. Merge PR #16. It has no conflict. Wait for the GitHub checks.
+5. Merge PR #16. A docs conflict can appear in `docs/TESTING-WINDOWS.md`. If it does, resolve Conflict 3 by keeping PR #16's version of the file whole. Complete the merge commit. Wait for the GitHub checks.
 6. Pull `main` at the commit from step 5. This is the final nine-way tree. Run the checks below after step 5, not before, because PR #16 changes speech code.
 7. Only after all checks below and GitHub CI on final `main` pass, create the tag `v0.3.13` on that final `main` commit and push the tag. Do not push to `main` directly.
 
