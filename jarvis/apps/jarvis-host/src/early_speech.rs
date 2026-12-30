@@ -124,7 +124,13 @@ fn sentence_end(rest: &str, spoken_any: bool) -> Option<usize> {
         let next = chars.peek().map(|(_, next)| *next);
         let boundary = mark == '\n'
             || (matches!(mark, '.' | '!' | '?' | '…')
-                && next.map_or(true, |next| next.is_whitespace() || next.is_uppercase()));
+                && match next {
+                    // Release the first sentence even when its full stop ends
+                    // the chunk. Later short parts wait for a later chunk or
+                    // the final reply, so "Gemma knows." stays in the rest.
+                    None => !spoken_any,
+                    Some(next) => next.is_whitespace() || next.is_uppercase(),
+                });
         if boundary {
             let end = at + mark.len_utf8();
             let long_enough = !spoken_any || rest[..end].trim().chars().count() >= MIN_PART;
@@ -260,11 +266,8 @@ mod tests {
         for word in reply.split_inclusive(' ') {
             early.push(word, &mut say);
         }
-        assert_eq!(
-            said,
-            ["Paris is the capital of France.", "It has many museums."]
-        );
-        assert_eq!(early.rest(reply), "");
+        assert_eq!(said, ["Paris is the capital of France."]);
+        assert_eq!(early.rest(reply), "It has many museums.");
     }
 
     #[test]
