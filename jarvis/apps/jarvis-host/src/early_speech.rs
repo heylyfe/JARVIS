@@ -1,3 +1,5 @@
+use jarvis_core::answer_text::{clean_answer_text, StreamingAnswerCleaner};
+
 /// Shorter parts are held back: "Yes." alone would leave a gap after it.
 const MIN_PART: usize = 12;
 
@@ -6,14 +8,17 @@ const MIN_PART: usize = 12;
 pub(crate) struct EarlySpeech {
     text: String,
     said: usize,
+    cleaner: StreamingAnswerCleaner,
 }
 
 impl EarlySpeech {
     /// Adds new words. `say` gets each finished sentence, and returns false
     /// when it has no room; that sentence then waits for the next one.
     pub(crate) fn push(&mut self, words: &str, mut say: impl FnMut(&str) -> bool) {
-        self.text.push_str(words);
-        let rest = &self.text[self.said..];
+        let words = self.cleaner.push(words);
+        self.text.push_str(&words);
+        let cleaned = clean_answer_text(&self.text);
+        let rest = &cleaned[self.said.min(cleaned.len())..];
         let end = rest
             .char_indices()
             .zip(rest.chars().skip(1))
@@ -30,12 +35,18 @@ impl EarlySpeech {
     }
 
     /// What is left to say of the whole reply.
-    pub(crate) fn rest<'a>(&self, reply: &'a str) -> &'a str {
-        reply
+    pub(crate) fn rest(&mut self, reply: &str) -> String {
+        let tail = self.cleaner.finish();
+        self.text.push_str(&tail);
+        let cleaned = clean_answer_text(reply);
+        let used = clean_answer_text(&self.text);
+        let spoken = used[..self.said.min(used.len())].trim();
+        cleaned
             .trim()
-            .strip_prefix(self.text[..self.said].trim())
-            .unwrap_or(reply)
+            .strip_prefix(spoken)
+            .unwrap_or(cleaned.trim())
             .trim()
+            .to_string()
     }
 }
 
@@ -55,7 +66,7 @@ mod tests {
                 fits
             });
         }
-        let rest = early.rest(reply).to_string();
+        let rest = early.rest(reply);
         (said, rest)
     }
 
@@ -73,6 +84,18 @@ mod tests {
         assert_eq!(
             speak("Bien sûr, monsieur.", |_| true).1,
             "Bien sûr, monsieur."
+        );
+    }
+
+    #[test]
+    fn tags_split_across_words_are_never_said_and_do_not_repeat_the_reply() {
+        let reply = "The sky is blue.<|im_end|>The sky is blue.";
+        let (said, rest) = speak(reply, |_| true);
+        assert!(said.iter().all(|part| !part.contains('<')), "{said:?}");
+        assert!(!rest.contains('<'), "{rest}");
+        assert_eq!(
+            format!("{} {rest}", said.join(" ")).trim(),
+            "The sky is blue."
         );
     }
 

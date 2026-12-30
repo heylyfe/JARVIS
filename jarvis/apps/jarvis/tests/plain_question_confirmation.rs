@@ -27,6 +27,87 @@ fn answer_response(text: &str) -> String {
     format!(r#"{{"type":"response","text":"{text}"}}"#)
 }
 
+fn relative_path_tool_response() -> String {
+    r#"{"type":"tool_call","tool":"file_metadata","arguments":{"path":"notepad"}}"#.to_string()
+}
+
+fn spoken(text: &str) -> jarvis_core::voice::TranscriptionResult {
+    jarvis_core::voice::TranscriptionResult {
+        session_id: 1,
+        segment_id: 1,
+        text: text.to_string(),
+        language: jarvis_core::Language::English,
+        language_confidence: Some(0.9),
+        is_final: true,
+        start_ms: 0,
+        end_ms: 100,
+    }
+}
+
+fn assert_action_asks_for_confirmation(
+    core: &mut JarvisCore,
+    preparation: &str,
+) {
+    let turn = core
+        .handle_text("jarvis, can you open notepad?", &CancelToken::new())
+        .unwrap_or_else(|error| panic!("{preparation}: action failed: {error}"));
+    assert_eq!(turn.status, TurnStatus::ConfirmationRequired, "{preparation}");
+    assert_eq!(turn.route, RouteSource::Confirmation, "{preparation}");
+    let pending = turn.pending.as_ref().expect("confirmation pending");
+    let call = pending.call().expect("tool call pending");
+    assert_eq!(call.tool, "screen_task", "{preparation}");
+    assert!(pending.summary().contains("open notepad"), "{preparation}: {}", pending.summary());
+    assert!(
+        !turn.response.to_lowercase().contains("absolute path"),
+        "{preparation}: {}",
+        turn.response
+    );
+}
+
+#[test]
+fn addressed_action_after_a_plain_or_refused_turn_asks_for_confirmation() {
+    for preparation in ["plain typed", "plain spoken", "refusal"] {
+        let responses = match preparation {
+            "refusal" => vec![relative_path_tool_response(), relative_path_tool_response()],
+            _ => vec![answer_response("Paris."), relative_path_tool_response()],
+        };
+        let (mut core, _) = core_with_responses(responses);
+        match preparation {
+            "plain spoken" => {
+                let plain = core
+                    .handle_transcription(&spoken("What is the capital of France?"), &CancelToken::new())
+                    .unwrap_or_else(|error| panic!("{preparation}: plain turn failed: {error}"));
+                assert_eq!(plain.status, TurnStatus::Completed, "{preparation}");
+            }
+            "refusal" => {
+                let refused = core
+                    .handle_text("run rm -rf /", &CancelToken::new())
+                    .unwrap_or_else(|error| panic!("{preparation}: refusal failed: {error}"));
+                assert_eq!(refused.status, TurnStatus::Refused, "{preparation}");
+            }
+            _ => {
+                let plain = core
+                    .handle_text("What is the capital of France?", &CancelToken::new())
+                    .unwrap_or_else(|error| panic!("{preparation}: plain turn failed: {error}"));
+                assert_eq!(plain.status, TurnStatus::Completed, "{preparation}");
+            }
+        }
+        assert_action_asks_for_confirmation(&mut core, preparation);
+    }
+}
+
+#[test]
+fn plain_answer_never_shows_model_tags() {
+    let (mut core, _) = core_with_responses(vec![answer_response(
+        "<|im_end|>The sky is blue.<|im_end|>",
+    )]);
+    let turn = core
+        .handle_text("What is the colour of the sky?", &CancelToken::new())
+        .unwrap();
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(turn.response, "The sky is blue.");
+}
+
 #[test]
 fn reproduced_plain_questions_never_create_a_pending_confirmation() {
     for (case, input) in [
@@ -173,11 +254,7 @@ fn addressed_action_question_can_still_ask_for_confirmation() {
         .handle_text("Jarvis, can you open notepad?", &CancelToken::new())
         .unwrap();
     assert_eq!(turn.status, TurnStatus::ConfirmationRequired);
-    assert!(turn.pending.is_some());
-    assert_eq!(handle.complete_count(), 1, "plain retry ran for an action request");
-    let request = handle.last_request().expect("last request");
-    assert!(
-        request.tools.iter().any(|tool| tool.name == "screen_task"),
-        "addressed action request lost its tools"
-    );
+    let pending = turn.pending.as_ref().expect("pending confirmation");
+    assert_eq!(pending.call().expect("tool call").tool, "screen_task");
+    assert_eq!(handle.complete_count(), 0, "deterministic route called the model");
 }
