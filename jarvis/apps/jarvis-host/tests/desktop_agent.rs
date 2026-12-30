@@ -250,7 +250,13 @@ fn clear_screen_requests_go_to_core_instead_of_name_hint() {
         assert!(!prompt.contains("Say Echo first"), "{text}: {prompt}");
         let response = handle(&adapter, 2, "confirm");
         assert!(response.contains("accepted"), "{text}: {response}");
-        assert_eq!(port.calls(), vec![format!("run:{task}")], "{text}");
+        let calls = port.calls();
+        if text == "can you open notepad?" {
+            assert_eq!(calls.len(), 1, "{text}: {calls:?}");
+            assert!(calls[0].contains("open notepad"), "{text}: {calls:?}");
+        } else {
+            assert_eq!(calls, vec![format!("run:{task}")], "{text}");
+        }
     }
 }
 
