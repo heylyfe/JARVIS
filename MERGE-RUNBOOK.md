@@ -15,12 +15,13 @@ Wait for the GitHub checks on `main` to pass after each merge before you merge t
 7. PR #12 - Audit main: fix running engine state, Echo task growth, and stale control commands
 8. PR #15 - Fix four small audit defects: speech cancel, capture errors, Echo timeouts, settings watchdog
 9. PR #16 - Drop paraphrased repeated sentences in spoken answers
+10. PR #18 - Drop repeats separated by another sentence and keep reasoning out of the spoken answer
 
-Merge #8, #9, #10, #11 and #13 with no conflicts. PR #14 and PR #15 have conflicts. PR #12 merges cleanly. PR #16 can conflict in docs only.
+Merge #8, #9, #10, #11 and #13 with no conflicts. PR #14 and PR #15 have conflicts. PR #12 merges cleanly. PR #16 can conflict in docs only. PR #18 is based on PR #16's branch. It merges with no conflict in the ten-way replay.
 
-## 2. The three conflicts
+## 2. The conflicts
 
-Only these three merges conflict. Do not make other source edits.
+Only merges #14, #15 and #16 can conflict. Do not make other source edits. Conflict 4 is here for PR #18, but it did not conflict in the ten-way replay.
 
 ### Conflict 1: `jarvis/apps/jarvis/src/core.rs`
 
@@ -57,7 +58,7 @@ Replace the conflict markers and everything between them with this exact text:
 - **What PR #15 does:** It adds three tests. One checks that accepted Echo sockets have 60-second read and write timeouts. One checks that a silent handshake times out with a plain reason. One checks that a silent Echo client is closed with a plain reason.
 - **Resolution:** Keep all five tests. Each test needs its own `#[test]` line. The shared `#[test]` above the block belongs to the first test. Add a `#[test]` line before each of the other four tests. Do not change any test body or expected value. Put the PR #12 tests first, then the PR #15 tests.
 
-Replace the shared `#[test]` line and the whole conflict block with this exact text:
+Replace the shared `#[test]` line, the whole conflict block, and the closing `}` line that follows the block with this exact text:
 
 ```rust
     #[test]
@@ -218,16 +219,69 @@ Replace the shared `#[test]` line and the whole conflict block with this exact t
 - **What PR #16 does:** It changes the two plain-answer speed lines to measured real-engine numbers and adds the repeat check for "Who wrote Romeo and Juliet?". Commit `d920a31` is based on the nine-way merged doc, so its version also has PR #8's checklist lines.
 - **Resolution:** Keep PR #16's version of `docs/TESTING-WINDOWS.md` whole. It has PR #8's lines plus the corrected speed lines and the new repeat check. Do not combine the two versions by hand.
 
+### Conflict 4: `jarvis/apps/jarvis/src/answer_text.rs`
+
+- **File:** `jarvis/apps/jarvis/src/answer_text.rs`
+- **PRs that meet here:** PR #16 and PR #18.
+- **Lines:** No conflict appears in the ten-way replay. PR #18 is based on PR #16's branch, so Git adds PR #18's changes on top of PR #16 without conflict markers. In the ten-way tree, `clean_answer_text` starts at line 61 and `is_repeated_sentence` starts at line 85.
+- **What PR #16 does:** It keeps the exact-repeat and short-tail checks in `is_repeated_sentence`, then drops a paraphrased sentence that repeats the previous kept sentence.
+- **What PR #18 does:** It drops a repeated sentence even when another sentence sits between them, and in `clean_answer_text` it keeps only the words after the last closing `</think>` tag.
+- **Resolution:** No hand resolution is needed. Keep the file as Git produces it. If a conflict does appear here, keep both changes: PR #16's paraphrase guard in `is_repeated_sentence` and PR #18's `</think>` drop in `clean_answer_text`. The exact lines from the ten-way tree are:
+
+```rust
+/// Removes markup tags from a finished answer and keeps its words. When the
+/// model leaves hidden reasoning in front of a closing think tag, only the
+/// words after the last tag are spoken.
+pub fn clean_answer_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = match text.rfind("</think>") {
+        Some(at) => &text[at + "</think>".len()..],
+        None => text,
+    };
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(len) = tag_len(rest) {
+            rest = &rest[len..];
+        } else {
+            let ch = rest.chars().next().expect("starts with <");
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    out.push_str(rest);
+    let cleaned = collapse_spaces(&out).trim().to_string();
+    drop_repeated_sentences(&cleaned)
+}
+
+/// True when `next` repeats the previous sentence or its short ending, with
+/// no new information. Small models often say the answer, then say it again.
+fn is_repeated_sentence(previous: &str, next: &str) -> bool {
+    if same_sentence(previous, next) {
+        return true;
+    }
+    let prev: Vec<String> = words(previous).iter().map(|word| canonical_word(word)).collect();
+    let tail: Vec<String> = words(next).iter().map(|word| canonical_word(word)).collect();
+    if !tail.is_empty()
+        && tail.len() <= 3
+        && tail.iter().all(|word| prev.iter().any(|earlier| earlier == word))
+    {
+        return true;
+    }
+    is_paraphrased_sentence(previous, next)
+}
+```
+
 ## 3. No test file edits during the merge
 
 No PR may change a test file during the merge. Do not edit any test by hand.
 
 - PR #8 already has its test fix in its own branch, commit `e52abde`. `clear_screen_requests_go_to_core_instead_of_name_hint` accepts the stripped task text `open notepad` after PR #13. Do not edit this test again.
 - PR #11 already has its `plain_history` test fix in its own branch, commit `986ba95`. Do not edit this test again.
-- PR #9, #10, #13, #14, #12, #15 and #16 need no test file change.
+- PR #9, #10, #13, #14, #12, #15, #16 and #18 need no test file change.
 - The only test file in a conflict is `echo/apps/desktop-agent/src/session.rs` at PR #15. Resolve it by keeping the two tests from PR #12 and the three tests from PR #15, exactly as shown in Section 2. Do not change any test body or expected value.
 
-Nothing needs a hand edit because the nine-way merged tree was checked as one tree: 1,731 tests passed, 0 failed, 10 ignored, and all 30 Windows cross-checks passed. The test changes needed for the combined behavior are already in the PR branches.
+Nothing needs a hand edit because the ten-way merged tree was checked as one tree: 1,733 tests passed, 0 failed, 10 ignored, and all 30 Windows cross-checks passed. The test changes needed for the combined behavior are already in the PR branches.
 
 ## 4. Order of work and checks
 
@@ -236,10 +290,11 @@ Nothing needs a hand edit because the nine-way merged tree was checked as one tr
 3. Merge PR #12. It has no conflict. Wait for the GitHub checks.
 4. Merge PR #15. Resolve Conflict 2 in `echo/apps/desktop-agent/src/session.rs`. Complete the merge commit. Wait for the GitHub checks.
 5. Merge PR #16. A docs conflict can appear in `docs/TESTING-WINDOWS.md`. If it does, resolve Conflict 3 by keeping PR #16's version of the file whole. Complete the merge commit. Wait for the GitHub checks.
-6. Pull `main` at the commit from step 5. This is the final nine-way tree. Run the checks below after step 5, not before, because PR #16 changes speech code.
-7. Only after all checks below and GitHub CI on final `main` pass, create the tag `v0.3.13` on that final `main` commit and push the tag. Do not push to `main` directly.
+6. Merge PR #18. It is based on PR #16's branch. In the ten-way replay it has no conflict in `jarvis/apps/jarvis/src/answer_text.rs`. If a conflict does appear there, resolve Conflict 4 with the exact text in Section 2. Complete the merge commit. Wait for the GitHub checks.
+7. Pull `main` at the commit from step 6. This is the final ten-way tree. Run the checks below after step 6, not before, because PR #16 and PR #18 change speech code.
+8. Only after all checks below and GitHub CI on final `main` pass, create the tag `v0.3.13` on that final `main` commit and push the tag. Do not push to `main` directly.
 
-### Full workspace tests (after step 5)
+### Full workspace tests (after step 6)
 
 There is no root `Cargo.toml` workspace. The full workspace test set is the 30 crates in the Linux job of `.github/workflows/ci.yml`. From the repo root, run this loop:
 
@@ -286,9 +341,9 @@ done
 echo "ALL LINUX CHECKS PASSED"
 ```
 
-Expected result on this tree: 30 of 30 crates pass check and test; 1,731 passed, 0 failed, 10 ignored; both `native-audio` checks pass.
+Expected result on this tree: 30 of 30 crates pass check and test; 1,733 passed, 0 failed, 10 ignored; both `native-audio` checks pass.
 
-### Windows cross-checks (after step 5)
+### Windows cross-checks (after step 6)
 
 Use the same 30 crates. Run this on Linux or WSL with the `x86_64-pc-windows-gnu` Rust target and a MinGW linker installed:
 
