@@ -180,12 +180,11 @@ fn explicit_action_question_can_still_ask_for_confirmation() {
 
 #[test]
 fn stale_pending_confirmation_does_not_survive_a_plain_question() {
-    let (mut core, handle) = core_with_responses(vec![
-        screen_task_response("How far away in the moon?"),
-        answer_response("The moon is about 384,400 km away."),
-    ]);
+    let (mut core, handle) = core_with_responses(vec![answer_response(
+        "The moon is about 384,400 km away.",
+    )]);
     let pending = core
-        .handle_text("please help with this", &CancelToken::new())
+        .handle_text("click the Help button", &CancelToken::new())
         .unwrap();
     assert_eq!(pending.status, TurnStatus::ConfirmationRequired);
     assert!(core.status().pending_confirmation.is_some());
@@ -200,15 +199,15 @@ fn stale_pending_confirmation_does_not_survive_a_plain_question() {
         "stale pending survived the plain question"
     );
     assert!(answered.pending.is_none());
-    assert_eq!(handle.complete_count(), 2);
+    assert_eq!(handle.complete_count(), 1);
 }
 
 #[test]
 fn cancel_stop_and_no_clear_a_pending_confirmation() {
     for answer in ["cancel", "stop", "no"] {
-        let (mut core, handle) = core_with_responses(vec![screen_task_response("fill this form")]);
+        let (mut core, handle) = core_with_responses(Vec::new());
         let pending = core
-            .handle_text("please help with this", &CancelToken::new())
+            .handle_text("click the Help button", &CancelToken::new())
             .unwrap();
         assert_eq!(pending.status, TurnStatus::ConfirmationRequired, "{answer}");
         let cleared = core
@@ -220,8 +219,28 @@ fn cancel_stop_and_no_clear_a_pending_confirmation() {
             core.status().pending_confirmation.is_none(),
             "{answer}: pending confirmation stayed"
         );
-        assert_eq!(handle.complete_count(), 1, "{answer}: no second model call expected");
+        assert_eq!(handle.complete_count(), 0, "{answer}: no model call expected");
     }
+}
+
+#[test]
+fn model_echo_task_never_starts_a_desktop_confirmation() {
+    let (mut core, handle) = core_with_responses(vec![
+        screen_task_response("Read the input text. The user said 'Language: en\\nInput:\\nIn six times.'"),
+        answer_response("I did not catch the full question."),
+    ]);
+    let turn = core
+        .handle_text("In six times.", &CancelToken::new())
+        .unwrap();
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(turn.route, RouteSource::Model);
+    assert_eq!(turn.response, "I did not catch the full question.");
+    assert!(turn.pending.is_none());
+    assert!(core.status().pending_confirmation.is_none());
+    assert_eq!(handle.complete_count(), 2);
+    let retry = handle.last_request().unwrap();
+    assert!(retry.tools.is_empty(), "plain-answer retry offered tools");
+    assert!(!turn.response.contains("Language: en"));
 }
 
 #[test]
