@@ -312,6 +312,9 @@ impl SessionHandle {
         if let Ok(mut hub) = self.inner.lock() {
             if let Some(id) = value.get("task_id").and_then(Value::as_u64) {
                 hub.tasks.insert(id, value);
+                while hub.tasks.len() > 20 {
+                    hub.tasks.pop_first();
+                }
             }
         }
     }
@@ -4130,6 +4133,17 @@ impl Drop for ServerTransport {
 mod tests {
     use super::*;
     use freefall_client_core::transport::mem_pair;
+
+    #[test]
+    fn the_task_map_keeps_only_recent_tasks() {
+        let handle = SessionHandle::new();
+        for id in 1..=100 {
+            handle.update(json!({"task_id": id, "state": "done"}));
+        }
+        assert_eq!(handle.tasks().len(), 20);
+        assert!(handle.task_status(100).is_some());
+        assert!(handle.task_status(1).is_none());
+    }
 
     /// A planner reply can land after a new screenshot but before its size.
     #[test]
