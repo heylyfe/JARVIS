@@ -455,9 +455,9 @@ pub fn start_server(
     host: &str,
     port: u16,
 ) -> Result<(String, SocketAddr), String> {
-    state.start_watchdog();
     let listener = bind_listener(host, port)?;
-    let local = spawn_listener(listener, state)?;
+    let local = spawn_listener(listener, Arc::clone(&state))?;
+    state.start_watchdog();
     Ok((format!("http://{local}"), local))
 }
 
@@ -4676,6 +4676,33 @@ os._exit(0)
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["quiet_hours"]["enabled"], false);
         assert_eq!(value["message"], "Quiet hours are off. Jarvis speaks at all times.");
+    }
+
+    #[test]
+    fn watchdog_waits_for_the_settings_listener_to_bind() {
+        let server = start_test_server(None);
+        let blocker = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = blocker.local_addr().unwrap().port();
+        let error = start_server(Arc::clone(&server.state), "127.0.0.1", port).unwrap_err();
+        assert!(error.contains("Cannot listen"), "{error}");
+        assert!(
+            !server
+                .state
+                .watchdog_started
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the watchdog started although the settings port was already in use"
+        );
+        drop(blocker);
+        let (base, _) = start_server(Arc::clone(&server.state), "127.0.0.1", port).unwrap();
+        assert!(
+            server
+                .state
+                .watchdog_started
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the watchdog did not start after the bind succeeded"
+        );
+        let (status, value) = call(&base, "GET", "/api/state", None);
+        assert_eq!(status, 200, "{value}");
     }
 
     #[test]
