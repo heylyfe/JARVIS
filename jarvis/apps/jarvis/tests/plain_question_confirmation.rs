@@ -163,3 +163,21 @@ fn model_intent_enum_still_has_screen_task() {
         .expect("screen task intent");
     assert!(matches!(parsed, ModelIntent::ScreenTask(task) if task == "fill this form"));
 }
+
+#[test]
+fn addressed_action_question_can_still_ask_for_confirmation() {
+    let (mut core, handle) = core_with_responses(vec![screen_task_response(
+        "open notepad",
+    )]);
+    let turn = core
+        .handle_text("Jarvis, can you open notepad?", &CancelToken::new())
+        .unwrap();
+    assert_eq!(turn.status, TurnStatus::ConfirmationRequired);
+    assert!(turn.pending.is_some());
+    assert_eq!(handle.complete_count(), 1, "plain retry ran for an action request");
+    let request = handle.last_request().expect("last request");
+    assert!(
+        request.tools.iter().any(|tool| tool.name == "screen_task"),
+        "addressed action request lost its tools"
+    );
+}

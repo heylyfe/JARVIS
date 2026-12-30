@@ -1987,6 +1987,22 @@ fn plain_answer_request(text: &str) -> bool {
         .trim()
         .to_lowercase();
     loop {
+        // Drop a leading name or greeting so "Jarvis, can you open notepad?"
+        // still matches the action verb after the polite prefix.
+        let next = ["hey jarvis", "ok jarvis", "okay jarvis", "hi jarvis", "jarvis"]
+            .iter()
+            .find_map(|prefix| said.strip_prefix(prefix))
+            .map(|rest| {
+                rest.trim_start_matches([',', ':', '-', ' '])
+                    .trim_start()
+                    .to_string()
+            });
+        match next {
+            Some(rest) if rest != said && !rest.is_empty() => said = rest,
+            _ => break,
+        }
+    }
+    loop {
         let next = [
             "please ",
             "can you ",
