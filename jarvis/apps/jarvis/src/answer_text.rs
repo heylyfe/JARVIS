@@ -551,6 +551,12 @@ impl StreamingAnswerCleaner {
                 continue;
             }
             if let Some(len) = tag_len(&self.pending) {
+                let tag = &self.pending[..len];
+                // Keep think tags so the spoken path can drop reasoning in
+                // front of a closing tag, the same way the final cleaner does.
+                if tag == "<think>" || tag == "</think>" {
+                    out.push_str(tag);
+                }
                 self.pending.drain(..len);
                 continue;
             }

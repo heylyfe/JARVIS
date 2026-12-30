@@ -9,6 +9,8 @@ pub(crate) struct EarlySpeech {
     text: String,
     said: usize,
     cleaner: StreamingAnswerCleaner,
+    closed_think_at: Option<usize>,
+    holding_reasoning: bool,
 }
 
 impl EarlySpeech {
@@ -17,6 +19,9 @@ impl EarlySpeech {
     pub(crate) fn push(&mut self, words: &str, mut say: impl FnMut(&str) -> bool) {
         let words = self.cleaner.push(words);
         self.text.push_str(&words);
+        if self.inside_think() || self.holding_reasoning {
+            return;
+        }
         let cleaned = clean_answer_text(&self.text);
         let rest = &cleaned[self.said.min(cleaned.len())..];
         let end = rest
@@ -28,16 +33,41 @@ impl EarlySpeech {
             .map(|((at, mark), _)| at + mark.len_utf8())
             .find(|end| rest[..*end].trim().chars().count() >= MIN_PART);
         if let Some(end) = end {
-            if say(rest[..end].trim()) {
+            let part = rest[..end].trim();
+            if self.closed_think_at.is_none()
+                && self.said == 0
+                && maybe_hidden_reasoning(part, &rest[end..])
+            {
+                self.holding_reasoning = true;
+                return;
+            }
+            if say(part) {
                 self.said += end;
             }
         }
+    }
+
+    /// True while the text is inside an unclosed `<think>` block. A closing
+    /// tag resets the spoken offset because `clean_answer_text` drops the
+    /// words in front of that tag.
+    fn inside_think(&mut self) -> bool {
+        let open = self.text.rfind("<think>");
+        let close = self.text.rfind("</think>");
+        if let Some(at) = close {
+            if self.closed_think_at != Some(at) {
+                self.closed_think_at = Some(at);
+                self.said = 0;
+                self.holding_reasoning = false;
+            }
+        }
+        open.is_some_and(|open| close.map_or(true, |close| open > close))
     }
 
     /// What is left to say of the whole reply.
     pub(crate) fn rest(&mut self, reply: &str) -> String {
         let tail = self.cleaner.finish();
         self.text.push_str(&tail);
+        let _ = self.inside_think();
         let cleaned = clean_answer_text(reply);
         let used = clean_answer_text(&self.text);
         let spoken = used[..self.said.min(used.len())].trim();
@@ -48,6 +78,28 @@ impl EarlySpeech {
             .trim()
             .to_string()
     }
+}
+
+/// The model can write its thinking in front of a closing think tag without
+/// an opening tag. A short aside in parentheses after the first sentence, or a
+/// sentence that starts like thinking, means the words before the closing tag
+/// must wait.
+fn maybe_hidden_reasoning(first: &str, after: &str) -> bool {
+    if after.trim_start().starts_with('(') {
+        return true;
+    }
+    let first = first.trim_start().to_lowercase();
+    [
+        "no need to repeat",
+        "already answered",
+        "the user asks",
+        "the conversation history",
+        "let me think",
+        "thinking process",
+        "same as previous",
+    ]
+    .iter()
+    .any(|start| first.starts_with(start))
 }
 
 #[cfg(test)]
@@ -96,6 +148,25 @@ mod tests {
         assert_eq!(
             format!("{} {rest}", said.join(" ")).trim(),
             "The sky is blue."
+        );
+    }
+
+    #[test]
+    fn spoken_text_uses_the_same_guards_as_the_final_cleaner() {
+        let repeat = "William Shakespeare is the author of *Romeo and Juliet*. (Note: This was already answered in the previous turn, but I'll repeat it as per the new input.)</think>William Shakespeare authored *Romeo and Juliet*.";
+        let (said, rest) = speak(repeat, |_| true);
+        let all = format!("{} {rest}", said.join(" ")).trim().to_string();
+        assert_eq!(
+            all, "William Shakespeare authored *Romeo and Juliet*.",
+            "the repeated sentence was spoken: {all:?}"
+        );
+
+        let reasoning = "Paris is the capital of France. (Already answered earlier, but repeating as per input pattern.) Actually, I should just answer directly. The user asks again \"What is the capital of France?\" - same as before. I'll give the same short answer. But wait, let me check: The conversation history shows many repeated questions about \"Who wrote Romeo and Juliet?\" and each time I responded with William Shakespeare. Now it's a new question about Paris. So I just need to answer that.</think>Paris is the capital of France.";
+        let (said, rest) = speak(reasoning, |_| true);
+        let all = format!("{} {rest}", said.join(" ")).trim().to_string();
+        assert_eq!(
+            all, "Paris is the capital of France.",
+            "reasoning before the closing think tag was spoken: {all:?}"
         );
     }
 
