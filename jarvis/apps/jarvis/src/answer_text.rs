@@ -55,10 +55,15 @@ fn possible_tag_prefix(text: &str) -> bool {
     tag_start(first) && chars.all(tag_char)
 }
 
-/// Removes markup tags from a finished answer and keeps its words.
+/// Removes markup tags from a finished answer and keeps its words. When the
+/// model leaves hidden reasoning in front of a closing think tag, only the
+/// words after the last tag are spoken.
 pub fn clean_answer_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = match text.rfind("</think>") {
+        Some(at) => &text[at + "</think>".len()..],
+        None => text,
+    };
     while let Some(at) = rest.find('<') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
@@ -434,19 +439,17 @@ fn drop_repeated_sentences(text: &str) -> String {
     }
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
-    let mut last_kept: Option<&str> = None;
+    let mut kept: Vec<&str> = Vec::new();
     for (start, end) in spans {
         let sentence = &text[start..end];
-        if let Some(last) = last_kept {
-            if is_repeated_sentence(last, sentence) {
-                cursor = end;
-                continue;
-            }
+        if kept.iter().any(|previous| is_repeated_sentence(previous, sentence)) {
+            cursor = end;
+            continue;
         }
         out.push_str(&text[cursor..start]);
         out.push_str(sentence);
         cursor = end;
-        last_kept = Some(sentence);
+        kept.push(sentence);
     }
     out.push_str(&text[cursor..]);
     out.trim().to_string()
@@ -689,6 +692,22 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_after_another_sentence_is_dropped() {
+        for (raw, clean) in [
+            (
+                "A spider has eight legs. This is a standard biological trait for spiders. Spiders have eight legs.",
+                "A spider has eight legs. This is a standard biological trait for spiders.",
+            ),
+            (
+                "The same answer applies: \"Romeo and Juliet\" was written by William Shakespeare. He is the author of this classic tragedy. William Shakespeare wrote *Romeo and Juliet*.",
+                "The same answer applies: \"Romeo and Juliet\" was written by William Shakespeare. He is the author of this classic tragedy.",
+            ),
+        ] {
+            assert_eq!(clean_answer_text(raw), clean, "{raw}");
+        }
+    }
+
+    #[test]
     fn paraphrased_real_answers_are_said_once() {
         for (raw, clean) in [
             (
@@ -709,6 +728,33 @@ mod tests {
         for answer in [
             "William Shakespeare wrote Romeo and Juliet. William Shakespeare also wrote Hamlet.",
             "Water boils at 100 degrees Celsius. Water boils at 100 degrees Celsius, but freezes at 0 degrees Celsius.",
+        ] {
+            assert_eq!(clean_answer_text(answer), answer, "{answer}");
+        }
+    }
+
+    #[test]
+    fn reasoning_before_a_closing_think_tag_is_not_spoken() {
+        for (raw, clean) in [
+            (
+                "No need to repeat; it's already established that William Shakespeare authored \"Romeo and Juliet.\" I'll just restate concisely. No further elaboration needed; the answer is clear and consistent with prior responses.</think>\nWilliam Shakespeare wrote *Romeo and Juliet*.",
+                "William Shakespeare wrote *Romeo and Juliet*.",
+            ),
+            (
+                "<think>\nNo need to repeat; it's already established that William Shakespeare authored \"Romeo and Juliet.\" I'll just restate concisely. No further elaboration needed; the answer is clear and consistent with prior responses.\n</think>\n\nWilliam Shakespeare wrote *Romeo and Juliet*.",
+                "William Shakespeare wrote *Romeo and Juliet*.",
+            ),
+            (
+                "<think>\nThe user asks for the capital of France. I know it is Paris.\n</think>\nThe capital of France is Paris.",
+                "The capital of France is Paris.",
+            ),
+        ] {
+            assert_eq!(clean_answer_text(raw), clean, "{raw}");
+        }
+        for answer in [
+            "William Shakespeare wrote *Romeo and Juliet*.",
+            "The capital of France is Paris.",
+            "The answer is 2 < 3 and 5 > 4.",
         ] {
             assert_eq!(clean_answer_text(answer), answer, "{answer}");
         }

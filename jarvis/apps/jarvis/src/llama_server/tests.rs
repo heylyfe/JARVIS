@@ -609,6 +609,22 @@ fn plain_request() -> ModelRequest {
 }
 
 #[test]
+fn plain_question_prompt_forbids_role_play() {
+    let config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
+    let body = completion_request(&plain_request(), &config, None).expect("plain request");
+    let messages = body["messages"].as_array().expect("messages");
+    let system = messages[0]["content"].as_str().expect("system");
+    assert!(
+        system.contains("Do not role-play or take on a fictional identity"),
+        "{system}"
+    );
+    assert!(
+        system.contains("not the Star Trek character"),
+        "{system}"
+    );
+}
+
+#[test]
 fn plain_question_request_uses_text_answer_prompt_and_no_json_constraints() {
     let config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
     let mut request = plain_request();
@@ -624,6 +640,7 @@ fn plain_question_request_uses_text_answer_prompt_and_no_json_constraints() {
     let body = completion_request(&request, &config, None).expect("plain request");
     assert!(body.get("grammar").is_none());
     assert!(body.get("response_format").is_none());
+    assert_eq!(body["n_predict"], json!(512), "{body}");
     let messages = body["messages"].as_array().expect("messages");
     let system = messages[0]["content"].as_str().expect("system");
     assert!(system.contains("one or two short sentences"), "{system}");
@@ -674,6 +691,71 @@ fn plain_text_answer_streams_without_json_wrapper_and_returns_intent() {
         .expect("completion body");
     assert!(body.get("grammar").is_none(), "{body}");
     assert!(body.get("response_format").is_none(), "{body}");
+    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], json!(true), "{body}");
+}
+
+#[test]
+fn plain_text_reasoning_preambles_from_the_soak_are_not_spoken() {
+    let config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
+    let request = completion_request(&plain_request(), &config, None).expect("plain request");
+    assert_eq!(
+        request["chat_template_kwargs"]["enable_thinking"],
+        json!(true),
+        "{request}"
+    );
+    let cases: [(&[&str], &str); 2] = [
+        (
+            &[
+                r#"No need to repeat; it's already established that William Shakespeare authored "Romeo and Juliet." I'll just restate concisely."#,
+                r#"No further elaboration needed; the answer is clear and consistent with prior responses."#,
+            ],
+            "William Shakespeare wrote *Romeo and Juliet*.",
+        ),
+        (
+            &[
+                r#"The user asks again "What is the capital of France?" — I already answered this earlier in the conversation (Paris). I can just repeat it concisely."#,
+            ],
+            "Paris is the capital of France.",
+        ),
+    ];
+    for (reasoning, answer) in cases {
+        let mut sse = String::new();
+        for thought in reasoning {
+            let event = json!({"choices": [{"delta": {"reasoning_content": thought}, "finish_reason": null}]});
+            sse.push_str(&format!("data: {}\n\n", serde_json::to_string(&event).unwrap()));
+        }
+        let event = json!({
+            "choices": [{"delta": {"content": answer}, "finish_reason": "stop"}],
+            "timings": {
+                "prompt_n": 10,
+                "cache_n": 5,
+                "prompt_ms": 12.5,
+                "prompt_per_second": 800.0,
+                "predicted_n": 7,
+                "predicted_ms": 70.0,
+                "predicted_per_second": 100.0
+            }
+        });
+        sse.push_str(&format!("data: {}\n\n", serde_json::to_string(&event).unwrap()));
+        sse.push_str("data: [DONE]\n\n");
+        let parsed = parse_chat_stream(sse.as_bytes()).expect("stream");
+        assert_eq!(parsed["choices"][0]["message"]["content"], answer);
+        let mut spoken = String::new();
+        {
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let mut collect = |delta: &str| spoken.push_str(delta);
+            let mut parser = DeltaParser::new(&mut collect);
+            parser.push(http.as_bytes()).expect("delta parser");
+        }
+        assert_eq!(spoken, answer);
+        for thought in reasoning {
+            assert!(!spoken.contains(thought), "reasoning spoken: {spoken}");
+        }
+    }
 }
 
 #[test]
