@@ -322,7 +322,7 @@ else
 fi
 echo "Echo desktop agent is included and OFF by default. Turn on Settings -> Echo,"
 echo "pick a brain and download its model, then run:"
-echo "  $BIN_DIR/desktop-agent serve"
+echo "  $BIN_DIR/desktop-agent echo"
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
   echo "Note: $BIN_DIR is not in PATH; use the full path above or add ~/.local/bin to PATH."
 fi

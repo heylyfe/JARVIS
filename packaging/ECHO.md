@@ -27,7 +27,8 @@ Files in %APPDATA%\Jarvis:
   echo\macros.json       saved Echo macros
   voice-timers.json      voice timers and reminders (host)
   echo-jobs.json         Echo long-job cards (Settings -> Echo jobs)
-On Linux the same files are in ~/.config/Jarvis (agent: ~/.local/bin/desktop-agent).
+On Linux the same files are in ~/.config/Jarvis. Start the agent with
+~/.local/bin/desktop-agent echo (KDE Plasma and X11 desktops).
 
 Environment overrides (all optional):
   DESKTOP_AGENT_CONFIG, DESKTOP_AGENT_PLANNER, DESKTOP_AGENT_LLAMA_URL,

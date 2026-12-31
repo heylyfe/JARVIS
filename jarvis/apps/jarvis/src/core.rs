@@ -858,7 +858,7 @@ impl JarvisCore {
                 processed.language,
                 RouteSource::Deterministic,
                 TurnStatus::NoAction,
-                "No safe deterministic route matched and no model provider is configured; no action was taken.".to_string(),
+                "I need a language model to answer that. Pick one in the JARVIS window.".to_string(),
             ));
         };
         let request = self.model_request(processed.text.clone(), processed.language, history);
@@ -1372,10 +1372,8 @@ impl JarvisCore {
             }
             Ok(Dispatch::ConfirmationRequired(pending)) => {
                 let response = format!(
-                    "Confirmation required: {}. Say or type 'yes' to approve or 'no' to deny. Typed commands: :confirm {} or :deny {}.",
-                    pending.summary(),
-                    pending.id(),
-                    pending.id()
+                    "Confirmation required: {}. Say yes or no.",
+                    pending.summary()
                 );
                 self.audit.record(
                     request_id,

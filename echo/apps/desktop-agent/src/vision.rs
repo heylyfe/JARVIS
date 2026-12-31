@@ -114,6 +114,9 @@ impl VisionResolver for LlamaVisionResolver {
 }
 
 /// The desktop with its icons switched off looks like this: nothing to name.
+#[cfg(target_os = "linux")]
+const NOTHING_LISTED: &str = ". No program is in front, or it does not say what is on it";
+#[cfg(not(target_os = "linux"))]
 const NOTHING_LISTED: &str = ". No item on the screen was listed. On the desktop, check that \
     its icons are shown: right-click it, then View, Show desktop icons";
 
@@ -158,7 +161,7 @@ impl<'context, 'vision, 'object> NamedClickResolver<'context, 'vision, 'object> 
         };
         let Some((x, y)) = point else {
             let mut error = format!(
-                "could not resolve {target:?} through UI Automation or the configured local vision fallback"
+                "I can't see {target:?} on the screen"
             );
             let elements = self.context.elements.as_ref();
             if elements.is_none_or(|table| table.elements.is_empty()) {
@@ -224,7 +227,8 @@ mod tests {
         let error = resolver
             .resolve_line("click @\"Recycle Bin\"")
             .expect_err("nothing is listed");
-        assert!(error.contains("Show desktop icons"), "{error}");
+        let why = if cfg!(target_os = "linux") { "No program is in front" } else { "Show desktop icons" };
+        assert!(error.contains(why), "{error}");
     }
 
     #[test]

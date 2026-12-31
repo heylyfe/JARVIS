@@ -24,7 +24,13 @@ pub struct SystemAutostart {
 
 impl SystemAutostart {
     pub fn current() -> Self {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("jarvis-settings"));
+        // A system that starts Jarvis its own way, such as Linux LyfeOS, names
+        // the program that does it.
+        let exe = std::env::var_os("JARVIS_AUTOSTART_PROGRAM")
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+            .or_else(|| std::env::current_exe().ok())
+            .unwrap_or_else(|| PathBuf::from("jarvis-settings"));
         Self { exe }
     }
 

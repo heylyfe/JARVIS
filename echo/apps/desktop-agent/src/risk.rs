@@ -269,7 +269,7 @@ pub(crate) struct LineGate {
 impl Default for LineGate {
     fn default() -> Self {
         Self {
-            rules: Rules::new(Platform::Windows),
+            rules: Rules::new(Platform::host()),
             task: String::new(),
             link: None,
             typed: String::new(),

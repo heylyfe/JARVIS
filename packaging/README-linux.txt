@@ -33,7 +33,8 @@ Files in this zip:
                               (GPL-3.0-or-later).
   voice/en-ru-uk.tzf          TinyASR English model (GPL-3.0-or-later).
   voice/silero_vad.onnx       Silero VAD model (MIT).
-  ECHO-LICENSE                Echo licence (MIT).
+  ECHO-LICENSE                Echo licence (MIT), and Apache-2.0 for parts
+                              of its Linux version.
   ECHO-GATE-LICENSE           Vendored echo-gate licence (MIT).
   TINYASR-LICENSE             TinyASR worker/model licence (GPL-3.0-or-later).
   ESPEAK-NG-LICENSE           eSpeak NG worker licence (GPL-3.0-or-later).
@@ -98,7 +99,9 @@ Echo desktop agent
 Echo is off by default. Turn it on in Settings -> Echo, pick a main brain and
 download its model, then run:
 
-  ~/.local/bin/desktop-agent serve
+  ~/.local/bin/desktop-agent echo
+
+It works on KDE Plasma and on X11 desktops such as XFCE.
 
 It starts from ~/.config/Jarvis/settings.json with no extra flags and uses
 the shared main brain, bigger brain (when picked), engine and llama.cpp port

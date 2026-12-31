@@ -14,6 +14,8 @@ mod guide;
 pub mod indicator;
 pub mod instant;
 pub mod job_card;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod mcp;
 mod outgoing;
 mod phrases;
@@ -262,7 +264,7 @@ pub fn check_lines_with_context(lines: &str, context: Option<&PlanContext>) -> V
         .map(repair_parsed)
         .collect();
     parsed.extend(parser.flush().into_iter().map(repair_parsed));
-    let rules = Rules::new(Platform::Windows);
+    let rules = Rules::new(Platform::host());
     parsed
         .into_iter()
         .filter_map(|parsed| check_parsed(parsed, &rules))

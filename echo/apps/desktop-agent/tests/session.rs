@@ -927,7 +927,7 @@ fn vision_fallback_miss_posts_no_input() {
         .client()
         .said
         .iter()
-        .any(|text| text.contains("could not resolve")));
+        .any(|text| text.contains("I can't see")));
     harness.close();
 }
 
@@ -1167,7 +1167,7 @@ fn streamed_split_line_is_parsed_as_one_command() {
 fn streamed_deny_stops_later_lines() {
     let chunks = vec![
         sse_event("press ctrl+t\n"),
-        sse_event("type \"format c:\"\n"),
+        sse_event("type \"sudo rm -rf /\"\n"),
         sse_event("press ctrl+l\n"),
         "data: [DONE]\n\n".into(),
     ];

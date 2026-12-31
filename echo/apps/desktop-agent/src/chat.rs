@@ -2,7 +2,7 @@
 //! writes here is ever read as a command.
 
 use crate::engine::Engine;
-use crate::planner::{engine_url, local_endpoint, without_thoughts, Server};
+use crate::planner::{engine_url, local_endpoint, read_local_key, without_thoughts, Server};
 use crate::{BigModel, PlannerCancellation, PlannerConfig};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -44,17 +44,21 @@ impl BigChat {
         engine: &str,
         url: &str,
         model: &str,
+        key_file: Option<&Path>,
     ) -> Result<Option<Self>, String> {
         let engine = Engine::parse(engine)?;
         if engine.is_cloud() || !has(model, name) {
             return Ok(None);
         }
-        Self::new(BigModel {
+        let mut chat = Self::new(BigModel {
             engine,
             url: url.to_string(),
             model: model.to_string(),
-        })
-        .map(Some)
+        })?;
+        if chat.api_key.is_none() && engine == Engine::LlamaCpp {
+            chat.api_key = read_local_key(key_file)?;
+        }
+        Ok(Some(chat))
     }
 
     fn new(big: BigModel) -> Result<Self, String> {

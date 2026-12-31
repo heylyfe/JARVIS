@@ -16,10 +16,10 @@ Echo is a desktop agent from [deegolol/echo](https://github.com/deegolol/echo)
 (MIT licence) that shares Jarvis's settings, brain model and engine. Echo is
 **off by default** and does nothing until you turn it on in **Settings → Echo**.
 Echo has task history, macros, long-job cards with "Undo last action", and a
-panic key that freezes its mouse and keyboard actions. Most desktop automation
-(screenshots, clicks, typing, media and lock/sleep) is Windows-only today; on
-Linux `desktop-agent serve` starts from the same settings folder but those
-actions are gated.
+panic key that freezes its mouse and keyboard actions. It opens, clicks and
+types on Windows, and on Linux with KDE Plasma or an X11 desktop such as XFCE
+(see [docs/LINUX.md](docs/LINUX.md#echo-and-the-bigger-brain)). Media control
+and lock/sleep are Windows-only.
 
 Settings → About shows the app **Version**, the **Release** it came from (for
 example `v0.3.12`, or `local build (not from a release)`), the source commit,
@@ -123,7 +123,7 @@ microphone level print in the terminal. Echo stays off until turned on in
 **Settings → Echo**; then start it with:
 
 ```bash
-"$HOME/.local/bin/desktop-agent" serve
+"$HOME/.local/bin/desktop-agent" echo
 ```
 
 Settings are in `~/.config/Jarvis` (or `$XDG_CONFIG_HOME/Jarvis`); models and
@@ -181,7 +181,8 @@ with the voice host, or type them in the host console):
   showing an HTTP 503 error.
 - **Any question** goes to the local model, for example "what is 2 plus 2".
 - **Echo:** turn Echo on in Settings → Echo, pick a main brain and download
-  its model, then start `desktop-agent serve`. Echo opens installed apps
+  its model, then start `desktop-agent serve` (`desktop-agent echo` on Linux, for KDE
+  and X11 desktops). Echo opens installed apps
   (from the Windows Start menu), known folders, websites, folder paths and
   document paths. Long Echo jobs leave a card in **Settings → Echo → Recent
   long Echo jobs**; "Undo last action" takes back only the last action.

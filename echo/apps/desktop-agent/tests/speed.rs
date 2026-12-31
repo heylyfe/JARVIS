@@ -149,7 +149,7 @@ fn instant_commands_never_call_the_model_planner() {
     assert!(planner
         .plan_directive("open inbox", &make_context("Something else", 1))
         .unwrap_err()
-        .contains("no model call"));
+        .contains("I can't see"));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 

@@ -70,6 +70,8 @@ The four explicit flags still work and can point to other files: `--tinyasr-work
 
 Press Enter in the console to toggle push-to-talk (the global hotkey is Windows-only). The terminal shows what the microphone heard (`You: ...`) and every answer (`Jarvis: ...`), also while quiet hours mute the voice. With `--wake-ref WAV` the host listens for the wake word instead. Linux has no Clock app, so timers, alarms and reminders ring from `jarvis-host` and only while it runs. Timer speech, timer commands and "what's eating my GPU?" work through the real audio path. If no microphone or no speaker is found, the host stops with a plain message and the `arecord -l` / `aplay -l` / `alsamixer` hint after logging the ALSA detail. If the engine is starting or stopping, the host waits a few seconds at most and then says the engine is starting; raw HTTP JSON is never shown. When a long conversation fills the 8192-token context, the host says so in plain words, clears the old turns, and the next question starts fresh. A message over the input limit gets a plain "too long" reply. A host built without `--features native-audio` still works in console mode: type Core commands and answers print in the terminal.
 
+Another program can keep JARVIS running with no window: `jarvis-settings --background` serves only, and ends any engine it started when it gets SIGTERM. A normal launch then opens the window on that server, and closing the window stops nothing. Set `JARVIS_AUTOSTART_PROGRAM` to the program that "Start Jarvis with the desktop" should start instead of `jarvis-settings`.
+
 ## Remove
 
 `uninstall.sh` removes the programs (including `jarvis-host.bin` and the launcher), the `voice` folder, the desktop entry, installed notices, stored runtime files (timers, Echo job cards, `pill-events.jsonl` and `.1`, `engine.log`, `engine.log.1`, `engine-<id>.log` and `.1`, `jarvis-window.log`, `control-*.json` and `echo/`) and the build cache. It keeps `settings.json` (with `settings.json.bak` and `settings.json.corrupt` when present), `llama-api-key.txt`, models, engines and any model download in progress. A `settings.json.lock` held by a running host is kept with a notice; a stale one is removed. Locked files are reported and the rest is still removed; run it again after closing JARVIS. Running it twice is safe. See [INSTALL-LINUX.md](INSTALL-LINUX.md).
@@ -111,13 +113,24 @@ With the older soak order (frame meta before AX), v0.3.6 used 5 actions for the 
 
 Still needs a real Linux PC with audio hardware: real microphone capture and speaker playback through ALSA/PipeWire/PulseAudio, the system `libasound` package and missing-library message, a human saying "what's eating my GPU?" through the microphone, wake-word false accepts and misses with a real voice, and the `install.sh` source build with real ALSA headers. Windows runtime checks are in [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
 
+## Echo and the bigger brain
+
+`desktop-agent echo` runs Echo on Linux: its brain (`serve`) and its hands on this desktop. It needs KDE Plasma, or any desktop on X11 such as XFCE. GNOME and other Wayland desktops are not supported and it says so.
+
+- It reads names from the accessibility bus and clicks and types through KWin or X11. On KDE, the program must be installed with a desktop file that asks for `X-KDE-Wayland-Interfaces` and `X-KDE-DBUS-Restricted-Interfaces`; LyfeOS ships one (`org.lyfeos.echo.desktop`).
+- It starts work only while the Echo switch is on. Events come out as JSON lines, for the pill of the desktop to show. Risky steps wait for `yes` or `no` on its input, and no answer is a no.
+- Move the mouse to stop it. On X11, pressing Esc twice does too.
+- Programs that do not say what is on their window (some Chromium and Electron ones) need a brain that sees pictures.
+
+A bigger brain on llama.cpp runs beside the main one, on the next port (9932 when the main port is 9931). It loads only when Gemma is called or Echo plans a long job, so it uses no graphics memory before. Before 2026-12-31 both used the same port, and the small model answered in Gemma's name.
+
 ## What does not work yet on Linux
 
 - The floating pill window: `jarvis-pill-demo` prints pill states in the terminal, and `--frames DIR` writes frames; the topmost overlay is Windows-only.
 - Global push-to-talk hotkey: the console Enter key toggles push-to-talk instead.
 - Game detection and Session: the Resource Engine sensors and Session are Windows-only; the host runs without them.
 - Performance-mode switching of Windows animations and power plans is Windows-only (the mode value itself is saved in the Jarvis settings file).
-- Desktop Agent voice tasks, sound control, media control, lock/sleep and app launching are Windows-only or gated. The desktop agent itself runs headless on Linux (settings, local engine, task planning and a loopback session), but the real Echo Windows client, UIA, overlay and app launching need Windows.
+- Sound control, media control and lock/sleep by voice are Windows-only. Echo works on Linux, see below; its drawing on the screen for guides is Windows-only.
 - The Linux GPU readers were tested with fake sysfs trees here; real hardware values still need a check on the target PC.
 - Strata GPU engine: on a CPU-only test machine (no `/dev/dri`, no NVIDIA devices) `strata update --check` reports that the feed has no engine for this PC and that it needs `cpu`; only CUDA/HIP/SYCL Linux engines are in the feed. `strata serve --engine mock` starts and answers, and the Monitor reads the model and 32768-token context limit from its `/v1/models`, but Strata does not report current context use and the mock engine is scripted (it does not load a GGUF). Strata also did not recognise the Qwen3 0.6B GGUF. Real Strata with a GPU engine and a real GGUF still needs the owner's PC.
 

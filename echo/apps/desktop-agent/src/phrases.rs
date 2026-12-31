@@ -771,7 +771,15 @@ fn phrase_line(said: &str, context: &PlanContext) -> Option<String> {
     PHRASES
         .iter()
         .find(|(_, phrases)| phrases.contains(&said))
-        .map(|(line, _)| line.to_string())
+        .map(|(line, _)| here(line))
+}
+
+/// The line for the desktop this runs on.
+fn here(line: &str) -> String {
+    #[cfg(target_os = "linux")]
+    return crate::linux::keys::here(line);
+    #[cfg(not(target_os = "linux"))]
+    line.into()
 }
 
 /// "press control s" as the line for that key. None when it names no key, such

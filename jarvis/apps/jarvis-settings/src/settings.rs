@@ -329,6 +329,11 @@ impl Default for StartupConfig {
     }
 }
 
+/// A file from before the wizard has no `setup` block. Its owner is set up.
+fn setup_before_the_wizard() -> SetupConfig {
+    SetupConfig { completed: true }
+}
+
 fn default_version() -> u32 {
     SETTINGS_VERSION
 }
@@ -379,7 +384,7 @@ pub struct JarvisSettings {
     pub watchdog: WatchdogConfig,
     #[serde(default)]
     pub quiet_hours: QuietHoursConfig,
-    #[serde(default)]
+    #[serde(default = "setup_before_the_wizard")]
     pub setup: SetupConfig,
     #[serde(default)]
     pub startup: StartupConfig,
@@ -492,6 +497,32 @@ impl Paths {
 }
 
 impl JarvisSettings {
+    /// Where the bigger brain listens: right beside the main one.
+    pub fn bigger_port(&self) -> u16 {
+        self.engine.port.checked_add(1).unwrap_or(self.engine.port - 1)
+    }
+
+    /// The bigger brain's name and file, when llama.cpp is to run it and the
+    /// file is here.
+    pub fn bigger_on_llama(&self) -> Option<(String, PathBuf)> {
+        let picked = |key: &str| {
+            let value = self.legacy_lyfeos.get(key).and_then(Value::as_str);
+            value.unwrap_or_default().trim().to_string()
+        };
+        if !matches!(picked("echo.big_engine").as_str(), "" | "llama.cpp")
+            || !picked("echo.big_url").is_empty()
+        {
+            return None;
+        }
+        let choice = crate::catalog::model(&self.bigger_brain)?;
+        let folder = &self.models_dir;
+        let found = crate::scanner::scan_models_folder(folder, &self.imported_models, folder)
+            .map(|report| report.findings)
+            .unwrap_or_default();
+        let (path, _, _) = crate::catalog::detect_model(self, choice, &found)?;
+        Some((choice.name.to_string(), path))
+    }
+
     pub fn defaults(models_dir: PathBuf) -> Self {
         Self {
             version: SETTINGS_VERSION,
@@ -1238,5 +1269,17 @@ mod tests {
             Paths::for_config(PathBuf::from("/tmp/j/config/settings.json"), None).api_key_file,
             PathBuf::from("/tmp/j/config/llama-api-key.txt")
         );
+    }
+
+    #[test]
+    fn setup_is_offered_until_someone_finishes_it_but_not_for_files_from_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::custom(dir.path().join("settings.json"), dir.path().join("models"), None);
+        JarvisSettings::load(&paths).unwrap();
+        // The second start, such as after the host or a server in the background made the file.
+        assert!(!JarvisSettings::load(&paths).unwrap().0.setup.completed);
+
+        fs::write(&paths.config_file, r#"{"version": 1}"#).unwrap();
+        assert!(JarvisSettings::load(&paths).unwrap().0.setup.completed);
     }
 }

@@ -112,6 +112,22 @@ Phases 4 and 5 add no new third-party runtime. `apps/desktop-agent/src/vision.rs
 
 Phase 6 adds no dependency or runtime. `apps/desktop-agent/src/instant.rs`, `speed.rs`, and `uia.rs` are small Rust implementations informed by upstream `src/freefall/instant.py`, `src/freefall/live/workflows.py`, and `src/freefall/server/routines.py` at the same pinned MIT commit; they do not copy the upstream Python implementation, parameterization, fuzzy matching, or early-start machinery. The exact instant table, five-action replay loop, three-second revalidating UIA cache, local macro/history JSON schema, and Workspaces `macro:` hook are LyfeOS changes. Echo's MIT notice above and in `apps/desktop-agent/ECHO-LICENSE` applies. Screen fingerprints and history/macro files stay in the per-user Jarvis `echo` folder (`%APPDATA%\Jarvis\echo` on Windows); no model, binary, screenshot, or credential is stored in Git.
 
+## Echo on Linux (2026-12-31)
+
+`echo/apps/desktop-agent/src/linux` gives Echo its eyes, mouse and keys on Linux. Open-source projects like OpenAI's Skydive that run on Linux were read first:
+
+| Project | Commit | Licence | Decision |
+| --- | --- | --- | --- |
+| [deegolol/echo](https://github.com/deegolol/echo) | `7b57c7d4aa9463981968cca895da0ef5b35f9e6d` | MIT | Used. Its own `freefall-linux` 0.3.0 is a pinned Git dependency: X11 pictures, mouse, keys, and "the person took the mouse". Its safety rules stay in front of every action. Notice: `echo/ECHO-LICENSE`. |
+| [omerdeb/skydive-linux](https://github.com/omerdeb/skydive-linux) | `7a87defcdddc06da2350c4d46c9427b9abeb6c39` | Apache-2.0, with a NOTICE | A small part of its way into KDE on Wayland was adapted (`kwin.js`, `kwin.rs`), because Echo has none. Marked in both files; notice and licence text in `echo/ECHO-LICENSE`. |
+| [graseeel/Versailles](https://github.com/graseeel/Versailles) | through skydive-linux | Apache-2.0, Copyright 2026 The Versailles Authors | skydive-linux's script started from it. Same notice. |
+| [agent-sh/computer-use-linux](https://github.com/agent-sh/computer-use-linux) | `d5dc7b41ab349eecef521a4f141b8217d1c73847` | MIT | Read only. A tool server for other agents, with no safety gate or voice. |
+| [lymvista/DeskDive](https://github.com/lymvista/DeskDive) | `68349a83f7df0d822dd96dd9ac20d9a7d2ed553c` | MIT OR Apache-2.0 | Read only. Would replace JARVIS instead of joining it. |
+| [colonelpanic8/freefall](https://github.com/colonelpanic8/freefall) | `59fddf69cab75d13418d34fae347e0b5cc537115` | MIT | Read only. An older branch of the project Echo is built on. |
+| [GeekLuffy/ZeroDrag](https://github.com/GeekLuffy/ZeroDrag) | `ba489ee9de1df9498fdb720752c46b572a212cec` | MIT | Read only, no code taken. |
+
+New direct packages, Linux only: `zbus` 5.13.2 (MIT, https://github.com/dbus2/zbus) for the names on the screen and for KWin, `x11rb` 0.13.2 (MIT OR Apache-2.0, https://github.com/psychon/x11rb), and `wayland-client` 0.31, `wayland-backend` 0.3 and `wayland-scanner` 0.31 (MIT, https://github.com/Smithay/wayland-rs). `echo/apps/desktop-agent/Cargo.lock` lists the rest. `fake-input.xml` holds only the names, numbers and types of KDE's `fake_input` protocol, written for this project. AT-SPI, KWin and the X server are the desktop's own, spoken to from outside. No GPL code is linked.
+
 ## apps/notifications (first-party crate, 2026-12-20; local thumbnail/options update 2026-12-21)
 First-party notification core; no upstream code copied, nothing forked. Windows APIs used are documented OS APIs (Windows.UI.Notifications toasts, `SHQueryUserNotificationState`), called through `windows` 0.101.0 (MIT OR Apache-2.0, https://github.com/microsoft/windows-rs), Windows only. Other direct dependencies: `serde` 1.0.230 and `serde_json` 1.0.157 (MIT OR Apache-2.0, https://github.com/serde-rs) for the history log; in-repo `settings`, `resource-engine`, and `screenshot-config` through Settings. Full locked list: [apps/notifications/DEPENDENCIES.md](../apps/notifications/DEPENDENCIES.md). No GPL, LGPL or AGPL. Rationale: a small shared library is lighter than adopting a notification framework, and keeps the "never approve from a notification" rule in one place.
 

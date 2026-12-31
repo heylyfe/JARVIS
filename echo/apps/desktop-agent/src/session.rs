@@ -621,7 +621,7 @@ impl PlannerStream {
                 crate::context_elements(Some(context)),
                 true,
             )?,
-            rules: Rules::new(freefall_gate::Platform::Windows),
+            rules: Rules::new(freefall_gate::Platform::host()),
             saw_line: false,
         })
     }
@@ -1671,7 +1671,7 @@ impl<T: Transport> Session<T> {
     /// Puts a line of our own in the queue.
     fn enqueue_line(&mut self, line: &str) {
         let parsed = parse_line(line, None, None, 0, None, true).map(crate::repair_parsed);
-        let rules = Rules::new(freefall_gate::Platform::Windows);
+        let rules = Rules::new(freefall_gate::Platform::host());
         self.enqueue(
             parsed.into_iter().collect(),
             &rules,
@@ -3168,7 +3168,9 @@ impl<T: Transport> Session<T> {
         Ok(protocol::WireCommand {
             cmd_id: id.to_string(),
             line: wire_line(command),
-            window: frame.window,
+            // Opening needs no window. The last picture may still show one that
+            // is closed by now, and the hands refuse what is meant for that.
+            window: frame.window.filter(|_| !cfg!(target_os = "linux") || command.verb != "open"),
             seq: frame_seq,
             frame_seq,
             mode: Some(self.mode),

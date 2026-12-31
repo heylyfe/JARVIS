@@ -35,6 +35,9 @@ pub struct StartRequest {
     pub kv_cache_type: String,
     /// `None` is Auto (all layers), `Some(0)` is CPU only, `Some(n)` is n layers.
     pub gpu_layers: Option<u32>,
+    /// The name and preset file for a model that loads only when it is asked
+    /// for, and can be unloaded again (llama.cpp's router).
+    pub on_demand: Option<(String, PathBuf)>,
 }
 
 impl StartRequest {
@@ -58,6 +61,7 @@ impl StartRequest {
             gpu_device,
             kv_cache_type: crate::settings::DEFAULT_KV_CACHE_TYPE.to_string(),
             gpu_layers: None,
+            on_demand: None,
         }
     }
 }
@@ -65,9 +69,11 @@ impl StartRequest {
 /// The same arguments as the Jarvis llama-server configuration: loopback
 /// only, no web UI, no agent, metrics on, prompt cache on, fixed device.
 pub fn llama_server_args(req: &StartRequest) -> Vec<String> {
-    let mut args = vec![
-        "--model".to_string(),
-        req.model.display().to_string(),
+    let mut args = match &req.on_demand {
+        None => vec!["--model".to_string(), req.model.display().to_string()],
+        Some((_, preset)) => vec!["--models-preset".to_string(), preset.display().to_string()],
+    };
+    args.extend([
         "--host".to_string(),
         req.host.to_string(),
         "--port".to_string(),
@@ -92,7 +98,7 @@ pub fn llama_server_args(req: &StartRequest) -> Vec<String> {
         "off".to_string(),
         "--timeout".to_string(),
         "120".to_string(),
-    ];
+    ]);
     // Auto (None) asks llama.cpp to choose the device and offload all layers.
     // 0 layers is CPU only. A chosen GPU device pins the card.
     let layers = req.gpu_layers.unwrap_or(99);
@@ -435,6 +441,15 @@ impl HeadlessEngine {
             return Err(error);
         }
 
+        if let Some((name, preset)) = &req.on_demand {
+            // Forward slashes work on Windows too, and need no escaping.
+            let model = req.model.display().to_string().replace('\\', if cfg!(windows) { "/" } else { "\\" });
+            if let Err(error) = fs::write(preset, format!("version = 1\n\n[{name}]\nmodel = {model}\n")) {
+                let message = format!("Could not write {}: {error}", preset.display());
+                self.fail(&message);
+                return Err(message);
+            }
+        }
         let args = llama_server_args(&req);
         if let Ok(mut guard) = self.shared.lock() {
             if let Some(child) = guard.child.as_mut() {
@@ -884,6 +899,7 @@ fn terminate_child(mut child: Child) -> Result<(), (Child, std::io::Error)> {
 #[derive(Clone)]
 pub struct EngineManager {
     llama: HeadlessEngine,
+    bigger: HeadlessEngine,
     strata: HeadlessEngine,
     magnitude: HeadlessEngine,
 }
@@ -892,6 +908,7 @@ impl EngineManager {
     pub fn new(paths: &crate::settings::Paths) -> Self {
         Self {
             llama: HeadlessEngine::new(paths.engine_log_for("llama.cpp")),
+            bigger: HeadlessEngine::new(paths.engine_log_for("bigger-brain")),
             strata: HeadlessEngine::new(paths.engine_log_for("strata")),
             magnitude: HeadlessEngine::new(paths.engine_log_for("magnitude")),
         }
@@ -910,6 +927,11 @@ impl EngineManager {
         &self.llama
     }
 
+    /// A second llama.cpp that loads the bigger brain only while it is needed.
+    pub fn bigger(&self) -> &HeadlessEngine {
+        &self.bigger
+    }
+
     pub fn strata(&self) -> &HeadlessEngine {
         &self.strata
     }
@@ -919,9 +941,10 @@ impl EngineManager {
     }
 
     /// All managed engines in display order with their catalog ids.
-    pub fn all(&self) -> [(&'static str, &HeadlessEngine); 3] {
+    pub fn all(&self) -> [(&'static str, &HeadlessEngine); 4] {
         [
             ("llama.cpp", &self.llama),
+            ("Bigger brain", &self.bigger),
             ("strata", &self.strata),
             ("magnitude", &self.magnitude),
         ]
@@ -1000,6 +1023,26 @@ mod tests {
         bytes.resize(512, 0);
         fs::write(&model, bytes).unwrap();
         model
+    }
+
+    #[test]
+    fn the_bigger_brain_loads_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = StartRequest::new(
+            dir.path().join("llama-server"),
+            dir.path().join("gemma.gguf"),
+            dir.path().join("key.txt"),
+            9932,
+            8192,
+            None,
+            None,
+        );
+        req.on_demand = Some(("Gemma 4 12B".into(), dir.path().join("bigger.ini")));
+        let args = llama_server_args(&req);
+        assert_eq!(args[0], "--models-preset");
+        assert!(args[1].ends_with("bigger.ini"));
+        assert!(!args.contains(&"--model".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--port", "9932"]));
     }
 
     #[test]

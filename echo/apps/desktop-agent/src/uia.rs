@@ -120,8 +120,11 @@ pub enum UiaMatch {
     Missing,
 }
 
+/// Nobody says the dots of "Create Folder...".
 pub fn normalize(text: &str) -> String {
-    text.split_whitespace()
+    let said = text.trim_end();
+    let said = said.strip_suffix("...").or(said.strip_suffix('…')).unwrap_or(said);
+    said.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
@@ -338,6 +341,12 @@ mod tests {
             .receive(value.as_object().expect("an object"))
             .expect("a table");
         store.for_frame(400, 300).expect("a table").clone()
+    }
+
+    #[test]
+    fn the_dots_of_a_menu_are_not_said() {
+        assert_eq!(normalize("Create Folder..."), normalize("create  folder"));
+        assert_eq!(normalize("Open…"), "open");
     }
 
     #[test]

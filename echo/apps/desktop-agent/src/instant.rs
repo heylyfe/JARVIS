@@ -139,7 +139,7 @@ impl SpeedPlanner {
                     return Ok(Some(opened));
                 }
                 return Err(format!(
-                    "instant command could not find {target:?} through UI Automation; no model call was made"
+                    "I can't see {target:?} on the screen"
                 ));
             }
         };

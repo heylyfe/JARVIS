@@ -11,8 +11,14 @@ use freefall_client_core::open::{
     known_subfolder, known_website, match_app,
 };
 
-/// Lists every app in the Start menu, Store apps included. Empty off Windows.
-#[cfg(not(windows))]
+/// The programs in the menu, and what people call the usual ones.
+#[cfg(target_os = "linux")]
+pub fn installed() -> Vec<String> {
+    crate::linux::apps::spoken().into_iter().map(|(name, _)| name).collect()
+}
+
+/// Lists every app in the Start menu, Store apps included. Empty off Windows and Linux.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn installed() -> Vec<String> {
     Vec::new()
 }

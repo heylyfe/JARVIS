@@ -774,13 +774,13 @@ pub(crate) fn local_endpoint(url: &str, kind: &str) -> Result<String, String> {
 fn chat_messages(said: &[Said], small: bool) -> Vec<Value> {
     let mut messages = Vec::new();
     if small {
-        messages.push(json!({"role": "system", "content": small::SYSTEM_PROMPT}));
+        messages.push(json!({"role": "system", "content": small::system_prompt()}));
         for (question, answer) in small::EXAMPLES {
             messages.push(json!({"role": "user", "content": question}));
             messages.push(json!({"role": "assistant", "content": answer}));
         }
     } else {
-        messages.push(json!({"role": "system", "content": crate::prompt::SYSTEM_PROMPT}));
+        messages.push(json!({"role": "system", "content": crate::prompt::SYSTEM_PROMPT.as_str()}));
     }
     messages.extend(said.iter().map(|said| {
         let content = match &said.jpeg {
@@ -1032,7 +1032,7 @@ impl Server<'_> {
 
 /// Reads the local llama.cpp key Jarvis created beside its settings file.
 /// The key file holds one line, written with a trailing newline.
-fn read_local_key(path: Option<&Path>) -> Result<Option<String>, String> {
+pub(crate) fn read_local_key(path: Option<&Path>) -> Result<Option<String>, String> {
     let Some(path) = path else {
         return Ok(None);
     };

@@ -503,6 +503,12 @@ impl ToolRegistry {
         self
     }
 
+    /// Puts `tool` in the place of the one with its name.
+    pub fn replace(&mut self, tool: Box<dyn Tool>) -> Result<()> {
+        self.tools.remove(&tool.definition().name);
+        self.register(tool)
+    }
+
     pub fn register(&mut self, tool: Box<dyn Tool>) -> Result<()> {
         let definition = tool.definition();
         if definition.name.is_empty()
