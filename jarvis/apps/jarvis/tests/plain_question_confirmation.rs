@@ -2,8 +2,8 @@ mod common;
 
 use common::model_spec;
 use jarvis_core::{
-    model::mock::ScriptedProvider, CancelToken, JarvisCore, ModelIntent, ModelRole, RouteSource,
-    TurnStatus,
+    model::mock::ScriptedProvider, CancelToken, JarvisCore, Language, ModelIntent, ModelRole,
+    RouteSource, TurnStatus,
 };
 
 fn core_with_responses(responses: Vec<String>) -> (JarvisCore, jarvis_core::model::mock::ScriptedProviderHandle) {
@@ -82,6 +82,30 @@ fn reproduced_plain_questions_never_create_a_pending_confirmation() {
             retry.system_prompt
         );
     }
+}
+
+#[test]
+fn a_plain_question_request_offers_no_tools() {
+    let (mut core, handle) = core_with_responses(vec![answer_response("Paris.")]);
+    let turn = core
+        .handle_text("What is the capital of France?", &CancelToken::new())
+        .unwrap();
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(turn.response, "Paris.");
+    assert_eq!(handle.complete_count(), 1);
+    let request = handle.last_request().unwrap();
+    assert!(request.tools.is_empty(), "plain question offered tools");
+}
+
+#[test]
+fn warm_up_uses_the_plain_question_prompt() {
+    let (mut core, handle) = core_with_responses(vec![answer_response("Paris.")]);
+    assert!(core
+        .warm_up_model(Language::English, &CancelToken::new())
+        .unwrap());
+    assert_eq!(handle.complete_count(), 1);
+    let request = handle.last_request().unwrap();
+    assert!(request.tools.is_empty(), "warm-up offered tools");
 }
 
 #[test]

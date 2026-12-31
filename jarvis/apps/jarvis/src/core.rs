@@ -892,14 +892,13 @@ impl JarvisCore {
         context: Vec<ContextMessage>,
     ) -> ModelRequest {
         let allow_escalation = self.specialist_model.is_some();
-        let mut tools = self.tools.definitions();
-        if plain_answer_request(&input) {
-            // A plain question gets no confirmation-requiring tools, so the
-            // model cannot turn it into a pending action.
-            tools.retain(|tool| {
-                tool.confirmation != ConfirmationRequirement::Always && tool.name != "screen_task"
-            });
-        }
+        // A plain question needs no tool list. Sending none saves the tool
+        // schema tokens and keeps the model from picking a tool for it.
+        let tools = if plain_answer_request(&input) {
+            Vec::new()
+        } else {
+            self.tools.definitions()
+        };
         ModelRequest {
             system_prompt: model_system_prompt(self.memory.as_ref(), allow_escalation),
             input,
@@ -920,7 +919,10 @@ impl JarvisCore {
         if self.models.loaded_models().contains(&model_id) {
             return Ok(false);
         }
-        let request = self.model_request("Good morning".to_string(), language, Vec::new());
+        // Warm the same prompt shape as a plain question (no tools), so the
+        // prompt cache is ready for the first spoken question and warm-up does
+        // not hold the engine with a large tool list.
+        let request = self.model_request("What is the capital of France?".to_string(), language, Vec::new());
         self.models.complete(
             &model_id,
             &request,
