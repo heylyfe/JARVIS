@@ -640,6 +640,7 @@ fn plain_question_request_uses_text_answer_prompt_and_no_json_constraints() {
     let body = completion_request(&request, &config, None).expect("plain request");
     assert!(body.get("grammar").is_none());
     assert!(body.get("response_format").is_none());
+    assert_eq!(body["n_predict"], json!(512), "{body}");
     let messages = body["messages"].as_array().expect("messages");
     let system = messages[0]["content"].as_str().expect("system");
     assert!(system.contains("one or two short sentences"), "{system}");
