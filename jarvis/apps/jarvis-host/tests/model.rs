@@ -326,10 +326,14 @@ impl DesktopAgentPort for NeverRun {
 }
 
 #[test]
-fn a_task_the_model_came_up_with_asks_first_even_hands_on() {
+fn a_task_the_model_came_up_with_never_starts_a_confirmation_even_hands_on() {
     let call =
         r#"{"type":"tool_call","tool":"desktop_agent","arguments":{"task":"delete my files"}}"#;
-    let (provider, _) = ScriptedProvider::repeating(call.into());
+    let (provider, model) = ScriptedProvider::new(vec![
+        reply("Ready."),
+        call.into(),
+        reply("I cannot start Desktop Agent from that."),
+    ]);
     let mut adapter = HostCoreAdapter::new().unwrap();
     adapter
         .attach_model(spec(), Box::new(provider), Language::English)
@@ -337,9 +341,11 @@ fn a_task_the_model_came_up_with_asks_first_even_hands_on() {
     adapter.attach_hands_on_agent(Arc::new(NeverRun)).unwrap();
     adapter.set_screen_free(true).unwrap();
     adapter.rest_model(false);
+    until("the model warm-up", || model.complete_count() >= 1);
     let (_, said) = ask(&adapter, "Tidy up a little for me");
-    assert!(said.contains("delete my files"), "{said}");
-    assert!(adapter.pending_confirmation_id().unwrap().is_some());
+    assert_eq!(said, "I cannot start Desktop Agent from that.");
+    assert!(!said.contains("delete my files"), "{said}");
+    assert!(adapter.pending_confirmation_id().unwrap().is_none());
 }
 
 /// LLAMA_SERVER and LLAMA_MODEL name a real llama-server and any GGUF model.
