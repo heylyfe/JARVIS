@@ -1295,7 +1295,11 @@ fn completion_request(
         "top_k": 20,
         "top_p": 0.8,
         "n_predict": config.max_output_tokens.min(request.max_output_bytes.max(1) / 4).max(1),
-        "chat_template_kwargs": {"enable_thinking": false}
+        // LFM3 is a reasoning model. With thinking disabled, it still writes
+        // its reasoning preamble and a closing think tag into `content`, and
+        // that text gets spoken. With thinking enabled, llama-server moves the
+        // preamble to `reasoning_content`, which this app never reads.
+        "chat_template_kwargs": {"enable_thinking": plain_text}
     });
     if plain_text {
         // Plain answers are raw text, so no JSON schema or grammar constrains
