@@ -46,10 +46,13 @@ fn plain_questions_send_at_most_four_kilobytes_of_history() {
         "plain history sent {plain_bytes} bytes"
     );
 
+    // A request that still goes to the model (not Core's deterministic Echo
+    // route) keeps the larger history window.
     let result = core
-        .handle_text("Can you click the Flush Cache button?", &CancelToken::new())
-        .expect("tool-shaped turn");
+        .handle_text("Write a long story about space.", &CancelToken::new())
+        .expect("action turn");
     assert_eq!(result.status, TurnStatus::Completed);
+    assert_eq!(result.route, RouteSource::Model);
     let other_history = handle.last_request().expect("last request").context;
     let other_bytes: usize = other_history.iter().map(|message| message.text.len()).sum();
     assert!(

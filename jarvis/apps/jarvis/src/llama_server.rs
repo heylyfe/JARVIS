@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 mod schema;
 mod streaming;
 use schema::intent_grammar;
-use streaming::{parse_chat_stream, DeltaParser, ReplyText};
+use streaming::{parse_chat_stream, DeltaParser, PlainStream, ReplyText};
 
 use crate::{
     cancellation::CancelToken,
@@ -766,12 +766,15 @@ impl LlamaServerProvider {
                 cancel.check()?;
                 let request_result = if streaming {
                     let mut reply = ReplyText::default();
+                    let mut plain_stream = PlainStream::default();
                     let mut observe = |delta: &str| {
                         first_token.get_or_insert_with(|| started.elapsed());
                         if let Some(on_words) = on_words.as_mut() {
                             if plain_text {
-                                if !delta.is_empty() {
-                                    on_words(delta);
+                                if let Some(words) = plain_stream.push(delta) {
+                                    if !words.is_empty() {
+                                        on_words(&words);
+                                    }
                                 }
                             } else if let Some(words) = reply.push(delta) {
                                 on_words(&words);
@@ -872,12 +875,7 @@ impl LlamaServerProvider {
                 )));
             }
             let plain_output = if plain_text {
-                let answer = content.trim();
-                if answer.is_empty() {
-                    return Err(CoreError::InvalidModelOutput(
-                        "Model returned no answer text".to_string(),
-                    ));
-                }
+                let answer = plain_answer_text(content)?;
                 let output = serde_json::to_string(&json!({"type": "response", "text": answer}))
                     .map_err(|error| {
                         CoreError::InvalidModelOutput(format!(
@@ -1143,6 +1141,41 @@ const MEMORY_PROMPT_MARKER: &str = "\nUser-approved persistent memories follow a
 /// answer. Skip the router prompt, tool schema and JSON wrapper for it.
 fn plain_text_request(request: &ModelRequest) -> bool {
     request.tools.is_empty() && !request.allow_escalation
+}
+
+/// Plain answers must be speech, not an action. A small model can still copy
+/// the old JSON intent shape; unwrap a response wrapper and reject an action
+/// intent so it cannot be read aloud as text.
+fn plain_answer_text(content: &str) -> Result<String> {
+    let answer = content.trim();
+    if answer.is_empty() {
+        return Err(CoreError::InvalidModelOutput(
+            "Model returned no answer text".to_string(),
+        ));
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(answer) {
+        if let Some(kind) = value.get("type").and_then(Value::as_str) {
+            match kind {
+                "response" | "noop" => {
+                    if let Some(text) = value
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        return Ok(text.to_string());
+                    }
+                }
+                "tool_call" | "screen_task" | "escalate" => {
+                    return Err(CoreError::InvalidModelOutput(
+                        "Plain answer returned an action intent instead of text".to_string(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(answer.to_string())
 }
 
 fn plain_text_system(request: &ModelRequest) -> String {
