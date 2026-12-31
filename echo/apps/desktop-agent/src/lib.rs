@@ -493,17 +493,10 @@ impl Brain {
                 };
                 if let Some(session) = self.session.clone() {
                     let value = session.run_task(text, mode)?;
-                    let id = value
+                    value
                         .get("task_id")
                         .and_then(Value::as_u64)
                         .ok_or("Echo session returned no task id")?;
-                    self.tasks.push(Task {
-                        id,
-                        title: text.lines().next().unwrap_or("").chars().take(80).collect(),
-                        state: "running",
-                        notes: Vec::new(),
-                        asked: false,
-                    });
                     return Ok(value);
                 }
                 let id = self.next_id;

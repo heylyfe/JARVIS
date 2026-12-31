@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{
     channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError,
 };
@@ -117,6 +117,7 @@ struct ControlTask {
     mode: crate::Mode,
     ask: Ask,
     reply: Sender<Result<Value, String>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl SessionHandle {
@@ -178,17 +179,23 @@ impl SessionHandle {
             .clone()
             .ok_or_else(|| "Echo is not connected to a session".to_string())?;
         let (reply, response) = channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
         sender
             .send(ControlTask {
                 text: text.to_string(),
                 mode,
                 ask,
                 reply,
+                cancelled: Arc::clone(&cancelled),
             })
             .map_err(|_| "Echo session is no longer connected".to_string())?;
-        response
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "Echo did not answer in time".to_string())?
+        match response.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(_) => {
+                cancelled.store(true, Ordering::Release);
+                Err("Echo did not answer in time".to_string())
+            }
+        }
     }
 
     /// A button on the pill or on the card with a message. Only those call
@@ -207,6 +214,7 @@ impl SessionHandle {
                 mode: crate::Mode::Drive,
                 ask,
                 reply: channel().0,
+                cancelled: Arc::new(AtomicBool::new(false)),
             });
         }
     }
@@ -312,6 +320,9 @@ impl SessionHandle {
         if let Ok(mut hub) = self.inner.lock() {
             if let Some(id) = value.get("task_id").and_then(Value::as_u64) {
                 hub.tasks.insert(id, value);
+                while hub.tasks.len() > 20 {
+                    hub.tasks.pop_first();
+                }
             }
         }
     }
@@ -1935,6 +1946,9 @@ impl<T: Transport> Session<T> {
         let Some(command) = command else {
             return Ok(());
         };
+        if command.cancelled.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let matches = match command.mode {
             crate::Mode::DryRun => self.mode == ClientMode::DryRun,
             crate::Mode::Background => self.mode == ClientMode::Background,
@@ -4132,6 +4146,38 @@ impl Drop for ServerTransport {
 mod tests {
     use super::*;
     use freefall_client_core::transport::mem_pair;
+
+    #[test]
+    fn the_task_map_keeps_only_recent_tasks() {
+        let handle = SessionHandle::new();
+        for id in 1..=100 {
+            handle.update(json!({"task_id": id, "state": "done"}));
+        }
+        assert_eq!(handle.tasks().len(), 20);
+        assert!(handle.task_status(100).is_some());
+        assert!(handle.task_status(1).is_none());
+    }
+
+    #[test]
+    fn timed_out_control_request_does_not_run_later() {
+        let (_client, brain) = mem_pair();
+        let handle = SessionHandle::new();
+        let mut session = Session::with_handle(
+            brain,
+            Box::new(crate::LinesPlanner),
+            EchoSettings::default(),
+            None,
+            handle.clone(),
+        );
+        {
+            let control = session.control.as_ref().expect("control channel");
+            control.handle.register(control.sender.clone()).unwrap();
+        }
+        let error = handle.freeze().unwrap_err();
+        assert!(error.contains("did not answer in time"), "{error}");
+        session.poll_control().unwrap();
+        assert!(!session.frozen, "timed-out freeze ran later");
+    }
 
     /// A planner reply can land after a new screenshot but before its size.
     #[test]
