@@ -7,7 +7,7 @@ host (`jarvis-host`) runs the wake pill, timers and reminders, quick spoken
 answers (GPU use, game mode, weather on Windows) and Echo control. Nothing is
 sent to a cloud service.
 
-Current release: **Jarvis v0.3.12**. See [the v0.3.12 release notes](docs/RELEASE-NOTES-v0.3.12.md)
+Current release: **Jarvis v0.3.13**. See [the v0.3.13 release notes](docs/RELEASE-NOTES-v0.3.13.md)
 for what changed. Both release zips carry the voice workers (TinyASR and eSpeak NG)
 and the English TinyASR and Silero VAD models in `voice/`, with pinned sizes and
 SHA-256 checks.
@@ -22,7 +22,7 @@ types on Windows, and on Linux with KDE Plasma or an X11 desktop such as XFCE
 and lock/sleep are Windows-only.
 
 Settings → About shows the app **Version**, the **Release** it came from (for
-example `v0.3.12`, or `local build (not from a release)`), the source commit,
+example `v0.3.13`, or `local build (not from a release)`), the source commit,
 and the exact settings file and models folder in use.
 
 ## Install

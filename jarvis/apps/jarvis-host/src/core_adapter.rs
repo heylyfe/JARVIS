@@ -715,10 +715,12 @@ impl HostCoreAdapter {
             return Some(answer);
         }
         // Echo does these, but only takes them without its name hands-on.
+        // Clear screen requests go to Core, which asks before Echo acts.
         (self.desktop.is_some()
             && !self.hands_on()
             && self.apps.resolve(text).is_none()
             && desktop_agent::instant::is_command(text)
+            && !jarvis_core::router::is_screen_request(text)
             && !text.trim_start().to_lowercase().starts_with("open "))
         .then(|| {
             let (hint, language) = match heard {
@@ -745,6 +747,7 @@ impl HostCoreAdapter {
         let tools = core.tools_mut();
         tools.policy_mut().set_launch_enabled(true);
         tools.policy_mut().allow_tool("desktop_agent");
+        tools.policy_mut().allow_tool("screen_task");
         tools
             .register(Box::new(DesktopAgentTool::new("desktop_agent", context.clone())))
             // What the language model asks for on the screen goes the same way.
@@ -805,10 +808,27 @@ impl HostCoreAdapter {
         if !current.is_open() {
             return Ok(Some(current));
         }
-        let updated = context
-            .port
-            .task_status(current.id, &CancelToken::new())
-            .map_err(map_core_error)?;
+        let updated = match context.port.task_status(current.id, &CancelToken::new()) {
+            Ok(task) => task,
+            Err(error) if lost_desktop_task(&error) => {
+                let mut state = context
+                    .state
+                    .lock()
+                    .map_err(|_| VoiceError::Core("Desktop Agent state lock is poisoned".into()))?;
+                if state.current.as_ref().map(|task| task.id) == Some(current.id) {
+                    let lost = DesktopTask {
+                        state: "stopped".into(),
+                        outcome: Some("stopped".into()),
+                        notes: vec!["Echo session ended before the outcome was known".into()],
+                        ..current.clone()
+                    };
+                    state.current = Some(lost.clone());
+                    return Ok(Some(lost));
+                }
+                return Ok(state.current.clone());
+            }
+            Err(error) => return Err(map_core_error(error)),
+        };
         let mut state = context
             .state
             .lock()
@@ -891,10 +911,11 @@ impl HostCoreAdapter {
         let Some(current) = current.filter(DesktopTask::is_open) else {
             return Ok(None);
         };
-        context
-            .port
-            .stop(&CancelToken::new())
-            .map_err(map_core_error)?;
+        match context.port.stop(&CancelToken::new()) {
+            Ok(()) => {}
+            Err(error) if lost_desktop_task(&error) => {}
+            Err(error) => return Err(map_core_error(error)),
+        }
         let stopped = DesktopTask {
             state: "stopped".into(),
             outcome: Some("stopped".into()),
@@ -1128,6 +1149,22 @@ impl CoreAdapter for HostCoreAdapter {
             ));
         }
         let confirmation = confirmation_command(&transcription.text);
+        if self.pending_confirmation_id()?.is_none()
+            && matches!(confirmation, None | Some((_, None)))
+            && is_bare_confirmation(&transcription.text)
+        {
+            let response = match fallback_language {
+                CoreLanguage::French => "Aucune confirmation n'est en attente.",
+                _ => "There is nothing waiting for confirmation.",
+            };
+            return Ok(speech_response_directive(
+                response.to_string(),
+                language,
+                fallback_language,
+                transcription.segment_id,
+                &self.next_request_id,
+            ));
+        }
         if confirmation.is_none() && self.pending_confirmation_id()?.is_none() {
             if let Some(response) = self.change_desktop_task(&transcription.text)? {
                 return Ok(speech_response_directive(
@@ -1439,6 +1476,19 @@ fn confirmation_command(text: &str) -> Option<(ConfirmationAction, Option<String
     Some((action, id))
 }
 
+/// A bare yes or no word, with no action attached.
+fn is_bare_confirmation(text: &str) -> bool {
+    let said = text
+        .trim()
+        .trim_matches(['.', '!', '?', ','])
+        .trim()
+        .to_lowercase();
+    matches!(
+        said.as_str(),
+        "yes" | "oui" | "confirm" | "no" | "non" | "deny"
+    )
+}
+
 fn speech_directive(
     turn: TurnResult,
     fallback_language: CoreLanguage,
@@ -1505,6 +1555,14 @@ fn to_voice_language(language: CoreLanguage) -> Language {
         CoreLanguage::English => Language::English,
         CoreLanguage::French => Language::French,
     }
+}
+
+/// Echo restarted, stopped, or its session ended: the task is no longer there.
+fn lost_desktop_task(error: &CoreError) -> bool {
+    let text = error.to_string().to_lowercase();
+    text.contains("unknown task")
+        || text.contains("not started in this app session")
+        || text.contains("not running")
 }
 
 fn map_core_error(error: jarvis_core::CoreError) -> VoiceError {

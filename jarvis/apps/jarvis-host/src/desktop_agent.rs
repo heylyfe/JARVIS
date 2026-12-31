@@ -277,6 +277,11 @@ impl DesktopAgentTool {
         Self { name, context }
     }
 
+    /// The built-in screen task name, served by the attached desktop agent.
+    pub(crate) fn screen_task(context: DesktopContext) -> Self {
+        Self::new("screen_task", context)
+    }
+
     fn mode(&self) -> &'static str {
         if self.context.hands_on {
             "Drive"
