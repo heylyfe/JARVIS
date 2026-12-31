@@ -36,7 +36,8 @@ use std::sync::mpsc::{
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tungstenite::protocol::Role as WsRole;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, Role as WsRole};
 use tungstenite::{Message, WebSocket};
 
 pub const DEFAULT_SESSION_PORT: u16 = 8765;
@@ -54,6 +55,10 @@ const NO_PROGRESS_LIMIT: usize = 3;
 const MAX_KEY_REPEATS: usize = 3;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
+/// How long an Echo session socket may sit idle or block a write.
+const SESSION_SOCKET_TIMEOUT: Duration = Duration::from_secs(60);
+const SESSION_TIMEOUT_REASON: &str =
+    "The Echo connection timed out because the other side stopped answering.";
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
 /// Why a task waits during the panic stop.
@@ -4012,6 +4017,25 @@ fn is_disconnect(error: &tungstenite::Error) -> bool {
     }
 }
 
+fn is_timeout(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+fn is_socket_timeout(error: &tungstenite::Error) -> bool {
+    matches!(error, tungstenite::Error::Io(error) if is_timeout(error))
+}
+
+fn session_error(error: tungstenite::Error) -> String {
+    if is_socket_timeout(&error) {
+        SESSION_TIMEOUT_REASON.to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 pub struct ServerTransport {
     writer: WebSocket<TcpStream>,
     socket: TcpStream,
@@ -4021,6 +4045,16 @@ pub struct ServerTransport {
 
 impl ServerTransport {
     fn accept(stream: TcpStream) -> Result<Self, String> {
+        Self::accept_with_timeout(stream, SESSION_SOCKET_TIMEOUT)
+    }
+
+    fn accept_with_timeout(stream: TcpStream, timeout: Duration) -> Result<Self, String> {
+        stream
+            .set_read_timeout(Some(timeout))
+            .map_err(|error| format!("Could not set the Echo read timeout: {error}"))?;
+        stream
+            .set_write_timeout(Some(timeout))
+            .map_err(|error| format!("Could not set the Echo write timeout: {error}"))?;
         let config = tungstenite::protocol::WebSocketConfig::default()
             .max_message_size(Some(MAX_FRAME_BYTES + media::HEADER_BYTES))
             .max_frame_size(Some(MAX_FRAME_BYTES + media::HEADER_BYTES));
@@ -4051,7 +4085,15 @@ impl ServerTransport {
             },
             Some(config),
         )
-        .map_err(|error| format!("WebSocket handshake failed: {error}"))?;
+        .map_err(|error| match error {
+            tungstenite::HandshakeError::Failure(tungstenite::Error::Io(ref error))
+                if is_timeout(error) =>
+            {
+                SESSION_TIMEOUT_REASON.to_string()
+            }
+            tungstenite::HandshakeError::Interrupted(_) => SESSION_TIMEOUT_REASON.to_string(),
+            other => format!("WebSocket handshake failed: {other}"),
+        })?;
         let reader_stream = writer
             .get_mut()
             .try_clone()
@@ -4093,6 +4135,15 @@ impl ServerTransport {
                         let _ = tx.send(Ok(Incoming::Closed));
                         break;
                     }
+                    Err(error) if is_socket_timeout(&error) => {
+                        let reason = SESSION_TIMEOUT_REASON.to_string();
+                        let _ = reader.close(Some(CloseFrame {
+                            code: CloseCode::Normal,
+                            reason: reason.clone().into(),
+                        }));
+                        let _ = tx.send(Err(reason));
+                        break;
+                    }
                     Err(error) => {
                         let _ = tx.send(Err(error.to_string()));
                         break;
@@ -4113,13 +4164,13 @@ impl Transport for ServerTransport {
     fn send_text(&mut self, text: String) -> Result<(), String> {
         self.writer
             .send(Message::Text(text.into()))
-            .map_err(|error| error.to_string())
+            .map_err(session_error)
     }
 
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
         self.writer
             .send(Message::Binary(bytes.into()))
-            .map_err(|error| error.to_string())
+            .map_err(session_error)
     }
 
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
@@ -4177,6 +4228,136 @@ mod tests {
         assert!(error.contains("did not answer in time"), "{error}");
         session.poll_control().unwrap();
         assert!(!session.frozen, "timed-out freeze ran later");
+    }
+
+    #[test]
+    fn accepted_echo_sockets_have_read_and_write_timeouts() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "GET /v1/session HTTP/1.1
+Host: {address}
+Connection: Upgrade
+Upgrade: websocket
+Sec-WebSocket-Version: 13
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+
+"
+            )
+            .unwrap();
+            let mut reply = [0u8; 256];
+            let n = stream.read(&mut reply).unwrap();
+            assert!(String::from_utf8_lossy(&reply[..n]).starts_with("HTTP/1.1 101"));
+            let mut rest = [0u8; 1];
+            let _ = stream.read(&mut rest);
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let transport = ServerTransport::accept(stream).unwrap();
+        assert_eq!(
+            transport.socket.read_timeout().unwrap(),
+            Some(Duration::from_secs(60)),
+            "the accepted Echo socket has no read timeout"
+        );
+        assert_eq!(
+            transport.socket.write_timeout().unwrap(),
+            Some(Duration::from_secs(60)),
+            "the accepted Echo socket has no write timeout"
+        );
+        drop(transport);
+        client.join().unwrap();
+    }
+
+    #[test]
+    fn a_silent_handshake_times_out_with_a_plain_reason() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut byte = [0u8; 1];
+            let _ = stream.read(&mut byte);
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let error = ServerTransport::accept_with_timeout(stream, Duration::from_millis(100))
+            .err()
+            .expect("a silent handshake must time out");
+        assert!(error.contains("timed out"), "{error}");
+        assert!(error.contains("stopped answering"), "{error}");
+        client.join().unwrap();
+    }
+
+    #[test]
+    fn a_silent_echo_client_is_closed_with_a_plain_reason() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "GET /v1/session HTTP/1.1
+Host: {address}
+Connection: Upgrade
+Upgrade: websocket
+Sec-WebSocket-Version: 13
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+
+"
+            )
+            .unwrap();
+            let mut reply = [0u8; 256];
+            let n = stream.read(&mut reply).unwrap();
+            assert!(String::from_utf8_lossy(&reply[..n]).starts_with("HTTP/1.1 101"));
+            let mut close = Vec::new();
+            let mut chunk = [0u8; 256];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        close.extend_from_slice(&chunk[..n]);
+                        if String::from_utf8_lossy(&close).contains("timed out") {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            String::from_utf8_lossy(&close).into_owned()
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let mut transport =
+            ServerTransport::accept_with_timeout(stream, Duration::from_millis(100)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let error = loop {
+            match transport.recv(Duration::from_millis(20)) {
+                Ok(None) => assert!(
+                    Instant::now() < deadline,
+                    "the silent Echo client did not time out"
+                ),
+                Ok(Some(_)) => {}
+                Err(error) => break error,
+            }
+        };
+        assert!(error.contains("timed out"), "{error}");
+        assert!(error.contains("stopped answering"), "{error}");
+        let close = client.join().unwrap();
+        assert!(
+            close.contains("timed out"),
+            "the close frame did not give the plain reason: {close:?}"
+        );
     }
 
     /// A planner reply can land after a new screenshot but before its size.
