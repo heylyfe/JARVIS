@@ -677,6 +677,45 @@ fn plain_text_answer_streams_without_json_wrapper_and_returns_intent() {
 }
 
 #[test]
+fn plain_text_streamed_json_wrapper_is_not_spoken_early() {
+    let mut fixture = make_ready_fixture(vec![
+        streamed_completion("{\"type\":\"response\",\"text\":\"One sentence. Two sentences.\"}"),
+        metrics(),
+    ]);
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let mut pieces = Vec::new();
+    let raw = fixture
+        .provider
+        .complete_streaming(&plain_request(), &cancel, &mut |new| {
+            pieces.push(new.to_string())
+        })
+        .expect("plain reply");
+    let intent: Value = serde_json::from_str(&raw).expect("canonical intent");
+    assert_eq!(intent["type"], "response");
+    assert_eq!(intent["text"], "One sentence. Two sentences.");
+    assert_eq!(pieces.concat(), "", "the JSON wrapper was spoken while streaming");
+}
+
+#[test]
+fn plain_text_streamed_action_intent_does_not_become_speech() {
+    let mut fixture = make_ready_fixture(vec![streamed_completion(
+        "{\"type\":\"screen_task\",\"task\":\"One sentence. Two sentences.\"}",
+    )]);
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let mut pieces = Vec::new();
+    let error = fixture
+        .provider
+        .complete_streaming(&plain_request(), &cancel, &mut |new| {
+            pieces.push(new.to_string())
+        })
+        .expect_err("action intent must not become speech");
+    assert!(matches!(error, CoreError::InvalidModelOutput(_)), "{error:?}");
+    assert_eq!(pieces.concat(), "", "the action intent was spoken while streaming");
+}
+
+#[test]
 fn plain_text_action_intent_does_not_become_speech() {
     let mut fixture = make_ready_fixture(vec![completion(
         "{\"type\":\"tool_call\",\"tool\":\"search\",\"arguments\":{\"query\":\"x\"}}",

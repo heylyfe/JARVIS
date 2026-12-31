@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 mod schema;
 mod streaming;
 use schema::intent_grammar;
-use streaming::{parse_chat_stream, DeltaParser, ReplyText};
+use streaming::{parse_chat_stream, DeltaParser, PlainStream, ReplyText};
 
 use crate::{
     cancellation::CancelToken,
@@ -766,12 +766,15 @@ impl LlamaServerProvider {
                 cancel.check()?;
                 let request_result = if streaming {
                     let mut reply = ReplyText::default();
+                    let mut plain_stream = PlainStream::default();
                     let mut observe = |delta: &str| {
                         first_token.get_or_insert_with(|| started.elapsed());
                         if let Some(on_words) = on_words.as_mut() {
                             if plain_text {
-                                if !delta.is_empty() {
-                                    on_words(delta);
+                                if let Some(words) = plain_stream.push(delta) {
+                                    if !words.is_empty() {
+                                        on_words(&words);
+                                    }
                                 }
                             } else if let Some(words) = reply.push(delta) {
                                 on_words(&words);

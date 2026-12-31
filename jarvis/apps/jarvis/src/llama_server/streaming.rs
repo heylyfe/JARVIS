@@ -228,6 +228,40 @@ impl SseDecoder {
     }
 }
 
+/// Holds back a plain answer that starts like a JSON object. Plain answers
+/// are raw text, but a model that still writes an intent wrapper must not
+/// speak its braces or an action intent while streaming. The final guard
+/// unwraps a response or rejects the action before anything is said.
+#[derive(Default)]
+pub(super) struct PlainStream {
+    decided: bool,
+    buffering: bool,
+    held: String,
+}
+
+impl PlainStream {
+    pub(super) fn push(&mut self, delta: &str) -> Option<String> {
+        if self.decided {
+            return if self.buffering {
+                None
+            } else {
+                Some(delta.to_string())
+            };
+        }
+        self.held.push_str(delta);
+        let trimmed = self.held.trim_start();
+        let first = trimmed.chars().next()?;
+        self.decided = true;
+        if first == '{' {
+            self.buffering = true;
+            self.held.clear();
+            None
+        } else {
+            Some(std::mem::take(&mut self.held))
+        }
+    }
+}
+
 /// Reads the words of a reply out of the intent JSON while it is still being
 /// written. Only `response` and `noop` have words to say; the grammar puts
 /// `type` first, so nothing of a tool call ever comes out.
@@ -428,6 +462,22 @@ mod tests {
             }
         }
         assert_eq!(deltas, "{\"type\":\"response\"}");
+    }
+
+    #[test]
+    fn plain_stream_holds_back_json_wrappers_until_the_answer_is_guarded() {
+        let mut wrapped = PlainStream::default();
+        assert_eq!(wrapped.push("{\"type\":\"response\",\"text\":\"One. "), None);
+        assert_eq!(wrapped.push("Two.\"}"), None);
+        let mut action = PlainStream::default();
+        assert_eq!(action.push("{\"type\":\"screen_task\",\"task\":\"One. Two.\"}"), None);
+        let mut plain = PlainStream::default();
+        assert_eq!(plain.push("  "), None);
+        assert_eq!(
+            plain.push("The sky is blue. It is bright.").as_deref(),
+            Some("  The sky is blue. It is bright.")
+        );
+        assert_eq!(plain.push(" More.").as_deref(), Some(" More."));
     }
 
     #[test]
