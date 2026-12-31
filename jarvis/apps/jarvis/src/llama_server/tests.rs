@@ -609,6 +609,22 @@ fn plain_request() -> ModelRequest {
 }
 
 #[test]
+fn plain_question_prompt_forbids_role_play() {
+    let config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
+    let body = completion_request(&plain_request(), &config, None).expect("plain request");
+    let messages = body["messages"].as_array().expect("messages");
+    let system = messages[0]["content"].as_str().expect("system");
+    assert!(
+        system.contains("Do not role-play or take on a fictional identity"),
+        "{system}"
+    );
+    assert!(
+        system.contains("not the Star Trek character"),
+        "{system}"
+    );
+}
+
+#[test]
 fn plain_question_request_uses_text_answer_prompt_and_no_json_constraints() {
     let config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
     let mut request = plain_request();
