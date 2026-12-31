@@ -2,7 +2,7 @@ use serde_json::json;
 
 use crate::{
     adapters::MonitorMetric,
-    input::{Language, ProcessedInput},
+    input::{strip_request_prefixes, Language, ProcessedInput},
     tool::ToolCall,
 };
 
@@ -17,6 +17,34 @@ pub enum RouteDecision {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeterministicRouter;
+
+/// A screen request that starts with a name or polite words, after
+/// `strip_request_prefixes` has removed them. Kept separate from
+/// `screen_task_text` so this fix can sit beside the Echo screen routing work.
+fn addressed_screen_task(text: &str, lower: &str) -> Option<String> {
+    let request = lower.trim().trim_matches(['.', '!', '?', ',']).trim();
+    let open_app = request.strip_prefix("open ").is_some_and(|name| {
+        let name = name.trim();
+        !name.is_empty()
+            && !name.contains(['/', '\\', ':', '.', '~'])
+            && !name
+                .split(' ')
+                .any(|word| ["setup", "project", "workspace", "projet", "espace", "macro"].contains(&word))
+    });
+    let app_search = request.starts_with("find ")
+        && [" in ", " app", " screen", " window"]
+            .iter()
+            .any(|marker| request.contains(marker));
+    let screen_request = request.starts_with("click ")
+        || request.starts_with("type ")
+        || request.starts_with("fill ")
+        || request.starts_with("open my ")
+        || open_app
+        || app_search
+        || request.contains(" on my screen")
+        || request.contains(" on the screen");
+    screen_request.then(|| text.trim().to_string())
+}
 
 impl DeterministicRouter {
     pub fn route(&self, input: &ProcessedInput) -> RouteDecision {
@@ -120,7 +148,11 @@ impl DeterministicRouter {
                 arguments: json!({}),
             });
         }
-        if let Some(task) = screen_task_text(&input.text, &lower) {
+        let screen_text = strip_request_prefixes(&input.text);
+        let screen_lower = screen_text.to_lowercase();
+        if let Some(task) = screen_task_text(&screen_text, &screen_lower)
+            .or_else(|| addressed_screen_task(&screen_text, &screen_lower))
+        {
             return RouteDecision::Tool(ToolCall {
                 tool: "screen_task".to_string(),
                 arguments: json!({ "task": task }),

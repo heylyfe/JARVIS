@@ -69,6 +69,78 @@ fn reply(text: &str) -> String {
 }
 
 #[test]
+fn an_invalid_model_tool_path_gets_a_spoken_answer_not_silence() {
+    let call = r#"{"type":"tool_call","tool":"file_metadata","arguments":{"path":"notepad"}}"#;
+    let (provider, model) = ScriptedProvider::repeating(call.into());
+    let adapter = adapter(provider);
+    adapter.rest_model(false);
+    until("the warm-up", || model.complete_count() == 1);
+
+    let (_, said) = ask(&adapter, "please help with this");
+    assert!(!said.trim().is_empty(), "the failed action was silent");
+    assert!(said.to_lowercase().contains("could not"), "{said}");
+    assert_eq!(
+        adapter.take_pill_notice().as_deref(),
+        Some("Action needs more detail")
+    );
+
+    let (_, next) = ask(&adapter, "yes");
+    assert!(!next.trim().is_empty(), "the next yes was silent");
+}
+
+struct TaggedStream {
+    loaded: bool,
+}
+
+impl ModelProvider for TaggedStream {
+    fn load(&mut self, _spec: &ModelSpec, _cancel: &CancelToken) -> Result<()> {
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn unload(&mut self, _cancel: &CancelToken) -> Result<()> {
+        self.loaded = false;
+        Ok(())
+    }
+
+    fn complete(&mut self, _request: &ModelRequest, _cancel: &CancelToken) -> Result<String> {
+        Ok(reply("The sky is blue.<|im_end|> Air scatters light."))
+    }
+
+    fn complete_streaming(
+        &mut self,
+        _request: &ModelRequest,
+        _cancel: &CancelToken,
+        on_words: &mut dyn FnMut(&str),
+    ) -> Result<String> {
+        on_words("The sky is blue.<|im_");
+        on_words("end|> Air scatters light.");
+        Ok(reply("The sky is blue.<|im_end|> Air scatters light."))
+    }
+
+    fn usage(&self) -> ResourceUsage {
+        ResourceUsage::default()
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+}
+
+#[test]
+fn spoken_answers_have_no_model_tags_and_do_not_repeat() {
+    let adapter = adapter(TaggedStream { loaded: false });
+    adapter.rest_model(false);
+    let (early, rest) = ask(&adapter, "What is the colour of the sky?");
+    let all = format!("{} {rest}", early.join(" ")).trim().to_string();
+    assert!(!all.contains('<'), "{all}");
+    assert!(!all.contains("im_end"), "{all}");
+    assert_eq!(all.matches("The sky is blue.").count(), 1, "{all:?}");
+    assert!(all.contains("Air scatters light."), "{all}");
+}
+
+
+#[test]
 fn the_model_stays_loaded_and_rests_while_the_pc_needs_its_memory() {
     let (provider, model) = ScriptedProvider::repeating(reply("Paris."));
     let adapter = adapter(provider);

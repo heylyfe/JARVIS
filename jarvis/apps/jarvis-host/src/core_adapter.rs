@@ -1536,6 +1536,7 @@ fn speech_request(
         to_voice_language(fallback_language)
     };
     let request_id = next_request_id.fetch_add(1, Ordering::Relaxed);
+    let text = jarvis_core::answer_text::clean_answer_text(&text);
     let mut request = TtsRequest::new(request_id, text, response_language);
     request.segment_id = Some(segment_id);
     request
@@ -1614,6 +1615,18 @@ fn plain_turn_error(
                 "I could not use that input. Please try again.",
                 "Input not accepted",
                 "the input was rejected by Core.",
+            ),
+        }),
+        CoreError::InvalidArguments(_) => Some(match language {
+            CoreLanguage::French => (
+                "Je n'ai pas pu faire cela avec ces informations. Veuillez reformuler votre demande.",
+                "Demande incomplète",
+                "the action could not run because its arguments were not valid.",
+            ),
+            _ => (
+                "I could not do that with the details I had. Please say it another way.",
+                "Action needs more detail",
+                "the action could not run because its arguments were not valid.",
             ),
         }),
         _ => None,

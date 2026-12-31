@@ -24,10 +24,16 @@ fn core_with_responses(responses: Vec<String>) -> (JarvisCore, jarvis_core::mode
 
 #[test]
 fn plain_questions_send_at_most_four_kilobytes_of_history() {
-    let answer = "A plain answer with enough words to make the conversation history grow steadily. "
-        .repeat(4);
-    let answer = answer.trim();
-    let responses: Vec<String> = (0..20).map(|_| answer_response(answer)).collect();
+    // Each sentence carries new words. The repeat cleaner drops repeated
+    // sentences, so filler must not repeat the same sentence four times.
+    let responses: Vec<String> = (0..20)
+        .map(|turn| {
+            let answer = format!(
+                "For turn {turn}, a plain answer with enough words to make the conversation history grow steadily. This is the second sentence for turn {turn}. This is the third sentence for turn {turn}. This is the fourth sentence for turn {turn}. A fifth sentence for turn {turn} makes the history large enough."
+            );
+            answer_response(&answer)
+        })
+        .collect();
     let mut responses = responses;
     responses.push(answer_response("A tool-shaped request can keep the larger history."));
     let (mut core, handle) = core_with_responses(responses);

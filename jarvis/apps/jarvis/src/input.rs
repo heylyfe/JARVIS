@@ -15,6 +15,73 @@ pub enum Language {
     French,
 }
 
+/// Removes a leading name or greeting ("Jarvis,", "hey Jarvis") and polite
+/// wording ("please", "can you") so routing sees the actual request.
+pub(crate) fn strip_request_prefixes(text: &str) -> String {
+    let mut said = text.trim().trim_matches(['.', '!', '?', ',']).trim();
+    loop {
+        let mut changed = false;
+        for prefix in [
+            "hey jarvis",
+            "ok jarvis",
+            "okay jarvis",
+            "hi jarvis",
+            "hello jarvis",
+            "jarvis",
+        ] {
+            if let Some(rest) = strip_prefix_ci(said, prefix) {
+                let boundary = rest
+                    .chars()
+                    .next()
+                    .is_none_or(|ch| ch.is_whitespace() || matches!(ch, ',' | ':' | '-' | '.' | '!'));
+                let rest = rest.trim_start_matches([' ', ',', ':', '-']).trim();
+                if boundary && !rest.is_empty() && rest.len() != said.len() {
+                    said = rest;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    loop {
+        let mut changed = false;
+        for prefix in [
+            "please ",
+            "can you ",
+            "could you ",
+            "would you ",
+            "will you ",
+            "i want you to ",
+            "i'd like you to ",
+            "i would like you to ",
+        ] {
+            if let Some(rest) = strip_prefix_ci(said, prefix) {
+                let rest = rest.trim_start_matches([' ', ',', ':', '-']).trim();
+                if !rest.is_empty() && rest.len() != said.len() {
+                    said = rest;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    said.to_string()
+}
+
+fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    Some(&text[prefix.len()..])
+}
+
 impl Language {
     pub fn as_str(self) -> &'static str {
         match self {

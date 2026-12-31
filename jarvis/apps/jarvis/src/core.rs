@@ -10,12 +10,13 @@ use std::{
 
 use crate::{
     action_log::{ActionJournal, ActionLogKind, ActionLogOutcome, UndoRecord},
+    answer_text::clean_answer_text,
     audit::{app_for_tool, AuditEventKind, AuditLog, AuditOutcome},
     cancellation::CancelToken,
     context::{recent_messages, ContextMessage, ConversationContext},
     error::{CoreError, Result},
     full_access::{FullAccessAcceptance, FullAccessSettings, FULL_ACCESS_ACCEPTANCE},
-    input::{InputProcessor, Language, ProcessedInput},
+    input::{strip_request_prefixes, InputProcessor, Language, ProcessedInput},
     memory::{MemoryEntry, MemoryStore},
     model::{
         parse_model_intent, EscalationRequest, Guest, ModelIntent, ModelManager, ModelProvider,
@@ -1924,6 +1925,10 @@ impl JarvisCore {
         status: TurnStatus,
         response: String,
     ) -> TurnResult {
+        let response = match route {
+            RouteSource::Model | RouteSource::Specialist => clean_answer_text(&response),
+            _ => response,
+        };
         TurnResult {
             request_id: request_id.to_string(),
             response,
@@ -1981,7 +1986,7 @@ fn confirmation_answer(text: &str) -> Option<bool> {
 /// like "Can you explain...?". An explicit action request ("Can you click...?")
 /// is not a plain question and may still ask for confirmation.
 fn plain_answer_request(text: &str) -> bool {
-    let mut said = text
+    let mut said = strip_request_prefixes(text)
         .trim()
         .trim_matches(['.', '!', '?', ','])
         .trim()
