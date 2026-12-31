@@ -46,6 +46,10 @@ jobs:
           curl -fsSL --retry 3 -o echo/third_party/echo-gate/tests/fixtures/gate_cases.json \
             "https://raw.githubusercontent.com/deegolol/echo/7b57c7d4aa9463981968cca895da0ef5b35f9e6d/clients/brain/gate/tests/fixtures/gate_cases.json"
 
+      - name: Test release strip step
+        shell: bash
+        run: python3 packaging/test-release-strip.py
+
       # The Jarvis/Echo crates (including the native window helper) plus every
       # shared crate that has tests.
       - name: Check and test crates
@@ -57,6 +61,7 @@ jobs:
             jarvis/apps/jarvis-window
             jarvis/apps/jarvis-host
             jarvis/apps/jarvis-pill
+            jarvis/apps/jarvis
             jarvis/services/voice
             echo/apps/desktop-agent
             echo/third_party/echo-gate
@@ -183,6 +188,7 @@ jobs:
             jarvis/apps/jarvis-window
             jarvis/apps/jarvis-host
             jarvis/apps/jarvis-pill
+            jarvis/apps/jarvis
             jarvis/services/voice
             echo/apps/desktop-agent
             echo/third_party/echo-gate
