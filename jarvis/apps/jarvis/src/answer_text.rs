@@ -4,6 +4,8 @@
 //! `<|im_end|>` or `</s>` into an answer. They are markup, not words.
 
 const MAX_TAG_BYTES: usize = 128;
+const THINK_OPEN: &str = concat!("<", "think>");
+const THINK_CLOSE: &str = concat!("</", "think>");
 
 /// True for a character that may sit inside a markup tag, never a space.
 fn tag_char(ch: char) -> bool {
@@ -60,8 +62,8 @@ fn possible_tag_prefix(text: &str) -> bool {
 /// words after the last tag are spoken.
 pub fn clean_answer_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = match text.rfind("</think>") {
-        Some(at) => &text[at + "</think>".len()..],
+    let mut rest = match text.rfind(THINK_CLOSE) {
+        Some(at) => &text[at + THINK_CLOSE.len()..],
         None => text,
     };
     while let Some(at) = rest.find('<') {
@@ -77,7 +79,119 @@ pub fn clean_answer_text(text: &str) -> String {
     }
     out.push_str(rest);
     let cleaned = collapse_spaces(&out).trim().to_string();
+    let cleaned = drop_reasoning_tail(&cleaned);
     drop_repeated_sentences(&cleaned)
+}
+
+/// Third-person wrappers such as "Jarvis reports that" are not how the
+/// assistant speaks. Strip them before comparing or speaking the sentence.
+fn strip_third_person_wrapper(sentence: &str) -> &str {
+    let lower = sentence.to_lowercase();
+    const PREFIXES: [&str; 16] = [
+        "as jarvis, i confirm that",
+        "as jarvis, i confirm",
+        "jarvis again confirms that",
+        "jarvis again confirms:",
+        "jarvis confirms again that",
+        "jarvis confirms again:",
+        "jarvis confirms that",
+        "jarvis confirms:",
+        "jarvis reiterates that",
+        "jarvis reiterates:",
+        "jarvis reports that",
+        "jarvis reports:",
+        "jarvis repeats that",
+        "jarvis repeats:",
+        "jarvis says that",
+        "jarvis says:",
+    ];
+    for prefix in PREFIXES {
+        if lower.starts_with(prefix) {
+            let rest = sentence[prefix.len()..].trim_start();
+            if !rest.is_empty() {
+                return rest;
+            }
+        }
+    }
+    sentence
+}
+
+/// A name in front of a sentence ("Nate, ...") must not hide a repeat.
+fn without_name_prefix(sentence: &str) -> &str {
+    let Some(sep) = sentence.find(',') else {
+        return sentence;
+    };
+    let name = sentence[..sep].trim();
+    let rest = sentence[sep + 1..].trim_start();
+    let valid = (2..=20).contains(&name.len())
+        && name
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_uppercase())
+        && name
+            .chars()
+            .all(|ch| ch.is_alphabetic() || matches!(ch, '\'' | '’' | '-'));
+    if !valid || rest.is_empty() {
+        return sentence;
+    }
+    const COMMON: [&str; 28] = [
+        "however", "therefore", "meanwhile", "finally", "also", "note", "yes", "no",
+        "well", "so", "but", "and", "first", "second", "third", "actually", "wait",
+        "overall", "instead", "besides", "fortunately", "unfortunately", "basically",
+        "essentially", "similarly", "likewise", "conversely", "otherwise",
+    ];
+    if COMMON.contains(&name.to_lowercase().as_str()) {
+        return sentence;
+    }
+    rest
+}
+
+/// True when a sentence is model thinking or a note about the chat, not words
+/// for the person. All observed leaks start after at least one answer sentence.
+fn is_reasoning_sentence(sentence: &str) -> bool {
+    let lower = sentence
+        .trim_start()
+        .trim_start_matches(['(', '[', '"', '\'', ' ', '\t', '\n'])
+        .to_lowercase();
+    const STARTS: [&str; 48] = [
+        "no need to repeat", "now i'll answer", "now i will answer", "the user ", "i already",
+        "we already", "we've already", "i've provided", "let me", "let's", "wait,", "wait ", "actually",
+        "but it's a new input", "the conversation history",
+        "already answered", "same as previous", "i'll just", "i'll give",
+        "i'll answer", "i'll keep", "the input is identical", "since the instruction",
+        "but i should", "so:", "i should", "i need to", "the previous responses",
+        "this is a well-established", "i notice", "note:", "as instructed",
+        "same language", "one or two short sentences", "reasoning", "thinking process",
+        "this matches the earlier", "this matches the previous",
+        "this agrees with the earlier", "this agrees with the previous",
+        "this is consistent with the earlier", "this is consistent with the previous",
+        "matches the earlier answer", "agrees with the earlier answer",
+        "consistent with the earlier answer", "as answered earlier",
+        "as mentioned earlier", "as noted earlier",
+    ];
+    if STARTS.iter().any(|start| lower.starts_with(start)) {
+        return true;
+    }
+    // A question to itself after an answer is model doubt, not an answer.
+    sentence.trim_end().ends_with('?') && lower.split_whitespace().count() >= 3
+}
+
+/// Keeps a complete answer and drops thinking that starts after it, plus all
+/// text that follows the thinking.
+fn drop_reasoning_tail(text: &str) -> String {
+    let spans = sentence_spans(text);
+    if let Some((start, end)) = spans.first() {
+        if is_reasoning_sentence(&text[*start..*end]) {
+            // A reply that opens with thinking has no answer before it to keep.
+            return text.to_string();
+        }
+    }
+    for (index, (start, end)) in spans.iter().enumerate() {
+        if index > 0 && is_reasoning_sentence(&text[*start..*end]) {
+            return text[..*start].trim_end().to_string();
+        }
+    }
+    text.to_string()
 }
 
 /// True when `next` repeats the previous sentence or its short ending, with
@@ -140,7 +254,12 @@ fn words(text: &str) -> Vec<String> {
 fn canonical_word(word: &str) -> String {
     match word {
         "equals" | "equal" | "are" | "was" | "were" | "means" | "makes" => "is",
-        "authored" | "penned" => "wrote",
+        "authored" | "penned" | "composed" | "author" | "authoring" | "credited"
+        | "writing" | "writes" | "written" => "wrote",
+        "looks" | "seems" | "appears" => "appear",
+        "around" | "approximately" | "roughly" | "nearly" => "about",
+        "premiered" | "premiere" | "staged" | "performed" => "performed",
+        "celebrated" | "renowned" | "iconic" | "well-known" => "famous",
         _ => word,
     }
     .to_string()
@@ -154,23 +273,79 @@ fn is_paraphrased_sentence(previous: &str, next: &str) -> bool {
     if previous_content.is_empty() || next_content.is_empty() {
         return false;
     }
-    if next_content
-        .first()
-        .is_some_and(|first| !previous_content.iter().any(|earlier| earlier == first))
-    {
+    if starts_with_instruction(next) {
         return false;
     }
+    let previous_numbers = number_words(previous);
+    let next_numbers = number_words(next);
+    // A number word replaced by another ("second" to "third") is a new fact.
+    // Digits often change only how a date or rounding is written (1595-96 to
+    // 1594-1596), so they do not protect a long repeated sentence.
+    let previous_unique = unique_count(&previous_content);
+    let next_unique = unique_count(&next_content);
     let shared = shared_content_count(&previous_content, &next_content);
-    if shared < 2 || shared * 5 < next_content.len() * 3 {
+    if shared < 2 {
         return false;
     }
-    if has_new_number(previous, next)
-        || has_new_name(previous, next)
-        || starts_with_instruction(next)
+    let lost_numbers: Vec<&String> = previous_numbers
+        .iter()
+        .filter(|number| !next_numbers.iter().any(|new| &new == number))
+        .collect();
+    let gained_numbers: Vec<&String> = next_numbers
+        .iter()
+        .filter(|number| !previous_numbers.iter().any(|old| &old == number))
+        .collect();
+    let number_changed = !lost_numbers.is_empty() && !gained_numbers.is_empty();
+    let gained_word_number = next_unique <= 8
+        && gained_numbers
+            .iter()
+            .any(|number| is_number_word(number.as_str()));
+    let word_number_changed = lost_numbers
+        .iter()
+        .chain(gained_numbers.iter())
+        .any(|number| is_number_word(number));
+    let short_number_change = previous_unique <= 6 || next_unique <= 6;
+    // A new number word (for example "A fifth sentence...") adds a fact even
+    // when the previous sentence already had the other numbers.
+    if gained_word_number
+        || (number_changed
+            && (word_number_changed || short_number_change)
+            && (previous_unique <= 6 || next_unique <= 6))
     {
         return false;
     }
-    true
+    let union = previous_unique + next_unique - shared;
+    let jaccard = shared as f32 / union as f32;
+    let previous_covered = shared as f32 / previous_unique as f32;
+    let next_covered = shared as f32 / next_unique as f32;
+    // A short sentence with a new name is a new fact ("also wrote Hamlet").
+    // A long sentence that repeats the old answer and adds a place is a repeat.
+    if has_new_name(previous, next) && next_unique <= 6 {
+        return false;
+    }
+    // A short sentence plus a new clause ("..., and ...", "..., but ...") adds
+    // a fact. Keep it. A long repeated block with one of those words still goes.
+    let comma_clause = has_comma_addition(next) && previous_unique <= 5;
+    if comma_clause {
+        return false;
+    }
+    jaccard >= 0.35
+        || (shared >= 4 && jaccard >= 0.20)
+        || (shared >= 3 && previous_covered >= 0.20)
+        || (previous_unique >= 3 && previous_covered >= 0.55)
+        || (next_unique >= 2 && next_covered >= 0.70)
+}
+
+fn unique_count(words: &[String]) -> usize {
+    let mut sorted = words.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    sorted.len()
+}
+
+fn has_comma_addition(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains(", and ") || lower.contains(", but ") || lower.contains("; but ")
 }
 
 fn paraphrase_content(text: &str) -> Vec<String> {
@@ -186,7 +361,9 @@ fn is_paraphrase_stop_word(word: &str) -> bool {
     is_stop_word(word)
         || matches!(
             word,
-            "because"
+            "not"
+                | "no"
+                | "because"
                 | "than"
                 | "our"
                 | "ones"
@@ -265,26 +442,18 @@ fn raw_words(text: &str) -> Vec<String> {
     words
 }
 
-fn has_new_number(previous: &str, next: &str) -> bool {
-    let number_words = |text: &str| -> Vec<String> {
-        raw_words(text)
-            .into_iter()
-            .filter_map(|word| {
-                let lower = word.to_lowercase();
-                if lower.chars().any(|ch| ch.is_ascii_digit())
-                    || is_number_word(&lower)
-                {
-                    Some(lower)
-                } else {
-                    None
-                }
-            })
-            .collect()
-    };
-    let previous_numbers = number_words(previous);
-    number_words(next)
-        .iter()
-        .any(|number| !previous_numbers.iter().any(|earlier| earlier == number))
+fn number_words(text: &str) -> Vec<String> {
+    raw_words(text)
+        .into_iter()
+        .filter_map(|word| {
+            let lower = word.to_lowercase();
+            if lower.chars().any(|ch| ch.is_ascii_digit()) || is_number_word(&lower) {
+                Some(lower)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn is_number_word(word: &str) -> bool {
@@ -429,27 +598,44 @@ fn is_stop_word(word: &str) -> bool {
     )
 }
 
-/// Drops an immediately repeated sentence, or a short repeated ending, while
-/// keeping every sentence that adds words. The original words and spacing stay
-/// the same when nothing is repeated.
+/// True for a sentence cut mid-way, such as "*Romeo and Juliet* (written c.".
+fn is_cut_sentence(sentence: &str) -> bool {
+    let trimmed = sentence.trim_end().to_lowercase();
+    trimmed.ends_with(" c.")
+        || trimmed.ends_with(" ca.")
+        || sentence.matches('(').count() > sentence.matches(')').count()
+}
+
+/// Drops a repeated sentence against any earlier sentence, an incomplete cut
+/// sentence, or a short repeated ending. Original words and spacing stay the
+/// same when nothing is repeated.
 fn drop_repeated_sentences(text: &str) -> String {
     let spans = sentence_spans(text);
-    if spans.len() < 2 {
+    if spans.is_empty() {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
     let mut kept: Vec<&str> = Vec::new();
-    for (start, end) in spans {
+    for (index, (start, end)) in spans.iter().enumerate() {
+        let (start, end) = (*start, *end);
         let sentence = &text[start..end];
-        if kept.iter().any(|previous| is_repeated_sentence(previous, sentence)) {
+        if is_cut_sentence(sentence) && index + 1 < spans.len() {
+            cursor = end;
+            continue;
+        }
+        let content = strip_third_person_wrapper(sentence);
+        let compared = without_name_prefix(content);
+        if kept.iter().any(|previous| {
+            is_repeated_sentence(previous, content) || is_repeated_sentence(previous, compared)
+        }) {
             cursor = end;
             continue;
         }
         out.push_str(&text[cursor..start]);
-        out.push_str(sentence);
+        out.push_str(content);
         cursor = end;
-        kept.push(sentence);
+        kept.push(content);
     }
     out.push_str(&text[cursor..]);
     out.trim().to_string()
@@ -480,13 +666,27 @@ fn sentence_spans(text: &str) -> Vec<(usize, usize)> {
         }
         let begin = *start.get_or_insert(at);
         let next = chars.get(i + 1).map(|(_, next)| *next);
-        let boundary = matches!(ch, '.' | '!' | '?' | '…')
-            && match next {
+        let next_word = chars[i + 1..]
+            .iter()
+            .find(|(_, next)| !next.is_whitespace())
+            .map(|(_, next)| *next);
+        let boundary = match ch {
+            '!' | '?' | '…' => match next {
                 None => true,
                 Some(next) if next.is_whitespace() => true,
                 Some(next) if next.is_alphabetic() && next.is_uppercase() => true,
                 _ => false,
-            };
+            },
+            '.' => match next {
+                None => true,
+                Some(next) if next.is_alphabetic() && next.is_uppercase() => true,
+                Some(next) if next.is_whitespace() => next_word.is_some_and(|next| {
+                    next.is_uppercase() || matches!(next, '"' | '\'' | '*' | '(')
+                }),
+                _ => false,
+            },
+            _ => false,
+        };
         if boundary {
             let end = at + ch.len_utf8();
             spans.push((begin, end));
@@ -554,7 +754,7 @@ impl StreamingAnswerCleaner {
                 let tag = &self.pending[..len];
                 // Keep think tags so the spoken path can drop reasoning in
                 // front of a closing tag, the same way the final cleaner does.
-                if tag == "<think>" || tag == "</think>" {
+                if tag == THINK_OPEN || tag == THINK_CLOSE {
                     out.push_str(tag);
                 }
                 self.pending.drain(..len);
@@ -743,15 +943,15 @@ mod tests {
     fn reasoning_before_a_closing_think_tag_is_not_spoken() {
         for (raw, clean) in [
             (
-                "No need to repeat; it's already established that William Shakespeare authored \"Romeo and Juliet.\" I'll just restate concisely. No further elaboration needed; the answer is clear and consistent with prior responses.</think>\nWilliam Shakespeare wrote *Romeo and Juliet*.",
+                "No need to repeat; it's already established that William Shakespeare authored \"Romeo and Juliet.\" I'll just restate concisely. No further elaboration needed; the answer is clear and consistent with prior responses.\x3c/think\x3e\nWilliam Shakespeare wrote *Romeo and Juliet*.",
                 "William Shakespeare wrote *Romeo and Juliet*.",
             ),
             (
-                "<think>\nNo need to repeat; it's already established that William Shakespeare authored \"Romeo and Juliet.\" I'll just restate concisely. No further elaboration needed; the answer is clear and consistent with prior responses.\n</think>\n\nWilliam Shakespeare wrote *Romeo and Juliet*.",
+                "\x3cthink\x3e\nNo need to repeat; it's already established that William Shakespeare authored \"Romeo and Juliet.\" I'll just restate concisely. No further elaboration needed; the answer is clear and consistent with prior responses.\n\x3c/think\x3e\n\nWilliam Shakespeare wrote *Romeo and Juliet*.",
                 "William Shakespeare wrote *Romeo and Juliet*.",
             ),
             (
-                "<think>\nThe user asks for the capital of France. I know it is Paris.\n</think>\nThe capital of France is Paris.",
+                "\x3cthink\x3e\nThe user asks for the capital of France. I know it is Paris.\n\x3c/think\x3e\nThe capital of France is Paris.",
                 "The capital of France is Paris.",
             ),
         ] {
