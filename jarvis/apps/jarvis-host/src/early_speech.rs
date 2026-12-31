@@ -313,6 +313,21 @@ But I should keep it short. Let me craft one or two sentences. Jupiter holds the
     }
 
     #[test]
+    fn a_self_introduction_after_the_answer_is_not_spoken() {
+        let reply = "The capital of France is Paris. I am JARVIS, your personal AI assistant.";
+        let (mut early, mut said) = (EarlySpeech::default(), Vec::new());
+        let mut say = |part: &str| {
+            said.push(part.to_string());
+            true
+        };
+        for word in reply.split_inclusive(' ') {
+            early.push(word, &mut say);
+        }
+        assert_eq!(said, ["The capital of France is Paris."]);
+        assert_eq!(early.rest(reply), "");
+    }
+
+    #[test]
     fn soak_third_person_wrappers_are_not_spoken() {
         for (kind, reply, clean) in [
             (

@@ -23,7 +23,7 @@ fn core_with_responses(responses: Vec<String>) -> (JarvisCore, jarvis_core::mode
 }
 
 #[test]
-fn plain_questions_send_at_most_four_kilobytes_of_history() {
+fn plain_questions_send_at_most_twelve_kilobytes_of_history() {
     // Each sentence carries new words. The repeat cleaner drops repeated
     // sentences, so filler must not repeat the same sentence four times.
     let responses: Vec<String> = (0..20)
@@ -48,7 +48,11 @@ fn plain_questions_send_at_most_four_kilobytes_of_history() {
     let plain_bytes: usize = plain_history.iter().map(|message| message.text.len()).sum();
     assert!(!plain_history.is_empty(), "plain history was empty");
     assert!(
-        plain_bytes <= 4 * 1024,
+        plain_bytes > 4 * 1024,
+        "the test needs enough history to show the larger plain window: {plain_bytes} bytes"
+    );
+    assert!(
+        plain_bytes <= 12 * 1024,
         "plain history sent {plain_bytes} bytes"
     );
 

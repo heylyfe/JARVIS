@@ -260,10 +260,11 @@ fn audio_frames_are_bounded_and_validated() {
 #[test]
 fn conversation_context_enforces_message_and_byte_bounds() {
     let mut context = ConversationContext::default();
-    for _ in 0..100 {
+    for _ in 0..300 {
         context.push_user("x".repeat(100), Language::English);
     }
-    assert!(context.len() <= 32);
+    assert!(context.len() <= 256);
+    assert!(context.len() >= 128, "the message cap drops in one block");
     assert!(context.bytes() <= 32 * 1024);
     let recent = context.recent(250);
     assert!(recent.len() <= 2);

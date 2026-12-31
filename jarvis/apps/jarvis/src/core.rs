@@ -35,9 +35,11 @@ use crate::{
 
 const ACTION_LOG_LIMIT: usize = 20;
 const MODEL_HISTORY_BYTES: usize = 12 * 1024;
-/// Plain questions only need the latest turns for follow-ups. A smaller
-/// window keeps the prompt and attention work down.
-const PLAIN_QUESTION_HISTORY_BYTES: usize = 4 * 1024;
+/// Plain questions only need the latest turns for follow-ups. Keep this
+/// large enough that the prompt prefix stays stable: dropping the oldest
+/// turn every message invalidates llama-server's prompt cache and forces a
+/// slow full prompt prefill before the first chunk.
+const PLAIN_QUESTION_HISTORY_BYTES: usize = 12 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteSource {
@@ -381,6 +383,7 @@ impl JarvisCore {
         } else {
             MODEL_HISTORY_BYTES
         };
+        self.context.trim_to(history_limit);
         let history = self.context.recent(history_limit);
         let result = self.process_turn(&request_id, &processed, history, cancel, on_words);
         match result {
