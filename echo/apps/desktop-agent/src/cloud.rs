@@ -124,7 +124,7 @@ impl CloudPlanner {
             "output_config": {"effort": "low"},
             "system": [{
                 "type": "text",
-                "text": SYSTEM_PROMPT,
+                "text": SYSTEM_PROMPT.as_str(),
                 "cache_control": {"type": "ephemeral"},
             }],
             "messages": messages,
@@ -195,7 +195,7 @@ impl CloudPlanner {
             Some(agent) if said.len() > 1 => agent,
             None if said.len() > 1 => return Err("the program ended".into()),
             _ => {
-                words = format!("{SYSTEM_PROMPT}\n\n{words}");
+                words = format!("{}\n\n{words}", SYSTEM_PROMPT.as_str());
                 Acp::start(&self.endpoint, &self.model, self.timeout, &go_on)?
             }
         };

@@ -144,7 +144,8 @@ fn jarvis_settings_are_the_echo_brain_source_with_a_switch_off_by_default() {
     assert_eq!(config.llama_url, "http://127.0.0.1:9944");
     assert_eq!(config.llama_model, "LFM 3 1.7B");
     assert!(config.big.is_none(), "the bigger brain has no file yet");
-    assert!(!EchoSettings::load(Some(&config_path)).unwrap().drive_enabled);
+    // On Linux the one switch is for the hands too.
+    assert_eq!(EchoSettings::load(Some(&config_path)).unwrap().voice_drive, cfg!(target_os = "linux"));
 
     // Adding Gemma 4 12B gives Echo the shared bigger brain on the same engine.
     write_model(&dir, "Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf");

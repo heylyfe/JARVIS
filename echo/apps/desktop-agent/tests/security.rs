@@ -459,7 +459,7 @@ fn a_shortcut_split_into_hold_and_press_still_asks() {
     for reply in [
         "hold alt\npress f4\ndone \"ok\"",
         "hold ctrl\ntype \"w\"\ndone \"ok\"",
-        "hold win\npress r\ndone \"ok\"",
+        "hold win\npress q\ndone \"ok\"",
     ] {
         let (asked, _) = run(Mode::Background, reply, vec![]);
         assert_eq!(asked.len(), 1, "{reply}");
@@ -486,7 +486,7 @@ fn return_asks_unless_a_search_box_has_focus() {
 
 #[test]
 fn a_blocked_command_typed_in_two_pieces_is_still_blocked() {
-    let reply = "type \"shutd\"\ntype \"own /s\"\npress return\ndone \"ok\"";
+    let reply = "type \"sudo r\"\ntype \"m -rf /\"\npress return\ndone \"ok\"";
     let (asked, handles) = run(Mode::Background, reply, vec![]);
     assert!(asked.is_empty(), "blocked, not asked: {asked:?}");
     assert!(!format!("{:?}", handles.posted.borrow())

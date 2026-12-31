@@ -1372,10 +1372,8 @@ impl JarvisCore {
             }
             Ok(Dispatch::ConfirmationRequired(pending)) => {
                 let response = format!(
-                    "Confirmation required: {}. Say or type 'yes' to approve or 'no' to deny. Typed commands: :confirm {} or :deny {}.",
-                    pending.summary(),
-                    pending.id(),
-                    pending.id()
+                    "Confirmation required: {}. Say yes or no.",
+                    pending.summary()
                 );
                 self.audit.record(
                     request_id,

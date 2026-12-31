@@ -12,7 +12,7 @@ use jarvis_core::{CancelToken, CoreError, Language as CoreLanguage};
 use jarvis_settings::backend::JarvisBackend;
 use lyfe_voice::contract::Language::{self, English, French};
 use settings::SettingsBackend;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -180,6 +180,9 @@ pub(crate) struct GemmaPick {
     pub engine: String,
     pub url: String,
     pub model: String,
+    key_file: PathBuf,
+    /// The settings window runs this one, but its file is not on the PC.
+    missing: bool,
 }
 
 /// Reads `echo.big_engine`, `echo.big_url` and `echo.big_model` from the
@@ -207,7 +210,14 @@ pub(crate) fn pick(settings: Option<&Path>) -> Result<Option<GemmaPick>, String>
         return Ok(None);
     }
     let url = text(&mut backend, settings::ECHO_BIG_URL)?;
-    Ok(Some(GemmaPick { engine, url, model }))
+    let own = format!("http://127.0.0.1:{}", backend.settings().bigger_port());
+    Ok(Some(GemmaPick {
+        missing: url == own && backend.settings().bigger_on_llama().is_none(),
+        key_file: backend.paths().api_key_file.clone(),
+        engine,
+        url,
+        model,
+    }))
 }
 
 pub(crate) struct Gemma(BigChat);
@@ -222,7 +232,7 @@ impl Gemma {
         let Some(picked) = picked else {
             return Err(Line::NotSetUp);
         };
-        let chat = match BigChat::from_picked(MODEL, &picked.engine, &picked.url, &picked.model) {
+        let chat = match BigChat::from_picked(MODEL, &picked.engine, &picked.url, &picked.model, Some(&picked.key_file)) {
             Ok(Some(chat)) => chat,
             Ok(None) => return Err(Line::NotSetUp),
             Err(error) => {
@@ -233,6 +243,7 @@ impl Gemma {
         match chat.find(MODEL) {
             Found::Yes => {}
             Found::Missing => return Err(Line::NotDownloaded),
+            Found::EngineOff if picked.missing => return Err(Line::NotDownloaded),
             Found::EngineOff => return Err(Line::EngineOff),
         }
         let hello = match language {

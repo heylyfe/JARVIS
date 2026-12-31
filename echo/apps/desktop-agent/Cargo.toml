@@ -37,3 +37,12 @@ windows = { version = "=0.101.0", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Echo's hands: the same commit as its client core above. X11, D-Bus and Wayland in plain Rust.
+freefall-linux = { git = "https://github.com/deegolol/echo", rev = "7b57c7d4aa9463981968cca895da0ef5b35f9e6d" }
+x11rb = { version = "=0.13.2", default-features = false }
+zbus = { version = "=5.13.2", default-features = false, features = ["blocking-api", "async-io"] }
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-scanner = "0.31"

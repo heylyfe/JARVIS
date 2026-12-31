@@ -1,4 +1,6 @@
 //! desktop-agent serve [--port 8765] [--config PATH] [--settings PATH]
+//! desktop-agent echo                                Linux: Echo itself, brain and hands, while it is on
+//! desktop-agent look [SECONDS]                      Linux: the names Echo sees in the window in front then
 //! desktop-agent check "press ctrl+t"                 show what the safety gate says
 //! desktop-agent history | forget-history
 //! desktop-agent mcp                                 for Claude Code, Codex and others
@@ -188,6 +190,20 @@ fn main() -> ExitCode {
             drop(indicator);
             exit
         }
+        #[cfg(target_os = "linux")]
+        Some("echo") => desktop_agent::linux::keep(),
+        #[cfg(target_os = "linux")]
+        Some(what @ ("hands" | "look")) => match if what == "hands" {
+            desktop_agent::linux::hands()
+        } else {
+            desktop_agent::linux::look(args.get(1).and_then(|wait| wait.parse().ok()).unwrap_or(0))
+        } {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
         Some("check") => {
             for c in check_lines(&args[1..].join("\n")) {
                 println!("{:9} {}  {}", c.verdict, c.line, c.reason);

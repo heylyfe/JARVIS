@@ -69,6 +69,11 @@ impl JarvisBackend {
         let engine_url = || format!("http://127.0.0.1:{}", self.settings.engine.port);
         match key {
             "echo.enabled" => Some(SettingValue::Bool(self.settings.echo.enabled)),
+            // There Echo's own hands do it, and the one switch is for all of
+            // it. Risky steps still ask, and the mouse stops it.
+            "echo.drive_enabled" | "echo.voice_drive" if cfg!(target_os = "linux") => {
+                Some(SettingValue::Bool(true))
+            }
             // An empty or unknown brain always reads as an empty model, never
             // as an old LyfeOS value left in legacy_lyfeos.
             "echo.model" => Some(SettingValue::String(
@@ -104,7 +109,10 @@ impl JarvisBackend {
                 .map(SettingValue::String)
                 .or_else(|| {
                     self.has_bigger_brain()
-                        .then(|| SettingValue::String(engine_url()))
+                        .then(|| {
+                            let port = self.settings.bigger_port();
+                            SettingValue::String(format!("http://127.0.0.1:{port}"))
+                        })
                 }),
             // The pet settings written by the Jarvis settings page. The pill
             // reads these two keys through this backend.

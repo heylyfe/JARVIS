@@ -497,6 +497,32 @@ impl Paths {
 }
 
 impl JarvisSettings {
+    /// Where the bigger brain listens: right beside the main one.
+    pub fn bigger_port(&self) -> u16 {
+        self.engine.port.checked_add(1).unwrap_or(self.engine.port - 1)
+    }
+
+    /// The bigger brain's name and file, when llama.cpp is to run it and the
+    /// file is here.
+    pub fn bigger_on_llama(&self) -> Option<(String, PathBuf)> {
+        let picked = |key: &str| {
+            let value = self.legacy_lyfeos.get(key).and_then(Value::as_str);
+            value.unwrap_or_default().trim().to_string()
+        };
+        if !matches!(picked("echo.big_engine").as_str(), "" | "llama.cpp")
+            || !picked("echo.big_url").is_empty()
+        {
+            return None;
+        }
+        let choice = crate::catalog::model(&self.bigger_brain)?;
+        let folder = &self.models_dir;
+        let found = crate::scanner::scan_models_folder(folder, &self.imported_models, folder)
+            .map(|report| report.findings)
+            .unwrap_or_default();
+        let (path, _, _) = crate::catalog::detect_model(self, choice, &found)?;
+        Some((choice.name.to_string(), path))
+    }
+
     pub fn defaults(models_dir: PathBuf) -> Self {
         Self {
             version: SETTINGS_VERSION,

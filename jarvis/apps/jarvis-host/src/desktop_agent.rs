@@ -115,6 +115,12 @@ impl DesktopTask {
             && self.notes.last().map(String::as_str) == Some(desktop_agent::session::WAITS_FOR_YOU)
     }
 
+    /// It ended because the person said no to a step.
+    pub fn was_refused(&self) -> bool {
+        let last = self.notes.last().map(String::as_str).unwrap_or_default();
+        last.starts_with("Not approved") || last == "The person said no."
+    }
+
     pub fn summary(&self) -> String {
         match (self.state.as_str(), self.outcome.as_deref()) {
             ("running", _) => format!("Desktop Agent task {} is acting", self.id),
@@ -262,12 +268,13 @@ pub(crate) struct DesktopContext {
 }
 
 pub(crate) struct DesktopAgentTool {
+    name: &'static str,
     context: DesktopContext,
 }
 
 impl DesktopAgentTool {
-    pub(crate) fn new(context: DesktopContext) -> Self {
-        Self { context }
+    pub(crate) fn new(name: &'static str, context: DesktopContext) -> Self {
+        Self { name, context }
     }
 
     fn mode(&self) -> &'static str {
@@ -282,7 +289,7 @@ impl DesktopAgentTool {
 impl Tool for DesktopAgentTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
-            name: "desktop_agent".into(),
+            name: self.name.into(),
             description: format!(
                 "Run one typed Desktop Agent task in {} mode after explicit confirmation.",
                 self.mode()
@@ -324,8 +331,12 @@ impl Tool for DesktopAgentTool {
 
     fn describe_call(&self, arguments: &Value) -> Result<String> {
         Ok(format!(
-            "Run Desktop Agent {} task: {}",
-            self.mode(),
+            "{} {:?}",
+            if self.context.hands_on {
+                "Echo will do this on your screen:"
+            } else {
+                "Echo will show you how to do this:"
+            },
             task_argument(arguments)?
         ))
     }
@@ -435,7 +446,7 @@ mod tests {
 
     #[test]
     fn desktop_agent_tool_uses_the_always_confirm_echo_class() {
-        let tool = DesktopAgentTool::new(DesktopContext {
+        let tool = DesktopAgentTool::new("desktop_agent", DesktopContext {
             port: Arc::new(NoPort),
             state: SharedDesktopState::default(),
             hands_on: false,

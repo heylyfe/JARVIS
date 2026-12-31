@@ -200,7 +200,10 @@ pub fn start(
     _config: EchoConfig,
     _press: impl Fn(EchoButton) + Send + 'static,
 ) -> IndicatorHandle {
-    eprintln!("Echo indicator overlay requires Windows; no overlay was started");
+    // On Linux the pill of JARVIS shows it.
+    if !cfg!(target_os = "linux") {
+        eprintln!("Echo indicator overlay requires Windows; no overlay was started");
+    }
     IndicatorHandle::default()
 }
 

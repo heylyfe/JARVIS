@@ -277,6 +277,9 @@ impl AppState {
                 seen.insert(key)
             };
             if first {
+                if self.engines.llama().status().state == "running" {
+                    start_bigger_engine(self);
+                }
                 self.publish_pill_text(&format!("{} downloaded", job.engine_name));
             }
         }
@@ -781,6 +784,12 @@ fn set_brain(state: &AppState, body: &[u8]) -> ApiResponse {
                 }
             }
         }
+    }
+    if before.bigger_brain != state.settings_snapshot().bigger_brain
+        && state.engines.llama().status().state == "running"
+    {
+        let _ = state.engines.bigger().stop();
+        start_bigger_engine(state);
     }
     let snapshot = state.settings_snapshot();
     ok(json!({
@@ -2004,26 +2013,60 @@ fn resolve_llama_model(settings: &JarvisSettings, models_dir: &Path) -> Result<P
     }
 }
 
+fn llama_binary(settings: &JarvisSettings) -> Result<PathBuf, String> {
+    let Some(llama) = catalog::engine("llama.cpp") else {
+        return Err("llama.cpp is missing from the engine catalogue.".to_string());
+    };
+    settings
+        .llama_server_path
+        .clone()
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            catalog::find_installed(llama, &settings.models_dir, None).map(|found| found.path)
+        })
+        .ok_or_else(|| {
+            "llama.cpp is not installed. Open the Engines section and download it first."
+                .to_string()
+        })
+}
+
+/// Puts the bigger brain beside the main one, on the next port. It takes no
+/// graphics memory until Gemma is called or Echo has a long job.
+fn start_bigger_engine(state: &AppState) {
+    let settings = state.settings_snapshot();
+    let Some((name, model)) = settings.bigger_on_llama() else {
+        return;
+    };
+    let Ok(binary) = llama_binary(&settings) else {
+        return;
+    };
+    let mut request = StartRequest::new(
+        binary,
+        model,
+        state.paths.api_key_file.clone(),
+        settings.bigger_port(),
+        settings.engine.context_tokens.max(8192),
+        settings.engine.threads,
+        settings.engine.gpu_device.clone(),
+    );
+    request.kv_cache_type = settings.engine.kv_cache_type.clone();
+    request.gpu_layers = settings.engine.gpu_layers;
+    request.on_demand = Some((
+        name,
+        state.paths.api_key_file.with_file_name("bigger-brain.ini"),
+    ));
+    if let Err(error) = state.engines.bigger().start(request) {
+        eprintln!("jarvis-settings: the bigger brain did not start: {error}");
+    }
+}
+
 fn start_llama_engine(state: &AppState) -> Result<EngineStatus, String> {
     // Hold the settings lock from snapshot through spawn, so a settings save
     // cannot land between reading the port/model and starting the engine.
     let settings_guard = state.settings.lock().unwrap();
     let settings = settings_guard.clone();
     let models_dir = settings.models_dir.clone();
-    let Some(llama) = catalog::engine("llama.cpp") else {
-        return Err("llama.cpp is missing from the engine catalogue.".to_string());
-    };
-    let binary = settings
-        .llama_server_path
-        .clone()
-        .filter(|path| path.is_file())
-        .or_else(|| {
-            catalog::find_installed(llama, &models_dir, None).map(|found| found.path)
-        })
-        .ok_or_else(|| {
-            "llama.cpp is not installed. Open the Engines section and download it first."
-                .to_string()
-        })?;
+    let binary = llama_binary(&settings)?;
     let model = resolve_llama_model(&settings, &models_dir)?;
     let mut request = StartRequest::new(
         binary,
@@ -2048,6 +2091,7 @@ fn start_llama_engine(state: &AppState) -> Result<EngineStatus, String> {
     let result = engine.start(request);
     drop(settings_guard);
     result?;
+    start_bigger_engine(state);
     Ok(engine.status())
 }
 
@@ -2148,6 +2192,11 @@ fn engine_stop(state: &AppState, engine_id: &str) -> ApiResponse {
     let Some(engine) = state.engines.engine(engine_id) else {
         return fail(400, format!("{} cannot be started by Jarvis.", choice.name));
     };
+    if engine_id == "llama.cpp" {
+        if let Err(error) = state.engines.bigger().stop() {
+            return fail(500, error);
+        }
+    }
     match engine.stop() {
         Ok(()) => ok(json!({
             "ok": true,
@@ -2313,7 +2362,7 @@ fn monitored_engines(state: &AppState, settings: &JarvisSettings) -> Vec<Monitor
                     .endpoint
                     .clone()
                     .or_else(|| (!default_endpoint.is_empty()).then_some(default_endpoint)),
-                api_key_file: (*id == "llama.cpp").then(|| state.paths.api_key_file.clone()),
+                api_key_file: matches!(*id, "llama.cpp" | "Bigger brain").then(|| state.paths.api_key_file.clone()),
                 log_file: (!status.log_file.is_empty()).then(|| PathBuf::from(&status.log_file)),
             }
         })

@@ -746,7 +746,11 @@ impl HostCoreAdapter {
         tools.policy_mut().set_launch_enabled(true);
         tools.policy_mut().allow_tool("desktop_agent");
         tools
-            .register(Box::new(DesktopAgentTool::new(context.clone())))
+            .register(Box::new(DesktopAgentTool::new("desktop_agent", context.clone())))
+            // What the language model asks for on the screen goes the same way.
+            .and_then(|()| {
+                tools.replace(Box::new(DesktopAgentTool::new("screen_task", context.clone())))
+            })
             .map_err(map_core_error)?;
         drop(core);
         self.desktop = Some(context);

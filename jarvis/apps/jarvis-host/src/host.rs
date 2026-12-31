@@ -629,7 +629,7 @@ fn update_desktop_pill(
     *desktop_active = task.is_open();
     let input = if task.is_running() {
         PillInput::Acting
-    } else if matches!(task.state.as_str(), "stopped" | "paused") {
+    } else if matches!(task.state.as_str(), "stopped" | "paused") || task.was_refused() {
         // While paused, Echo's own pill asks, in the same place.
         PillInput::Cancelled
     } else if task.outcome.as_deref() == Some("needs_input") {

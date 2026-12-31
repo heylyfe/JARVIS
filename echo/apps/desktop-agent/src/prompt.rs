@@ -8,7 +8,24 @@
 //! contributors; Copyright (c) 2026 deegolol and Echo contributors. The complete notice is in `ECHO-LICENSE` beside this crate's
 //! manifest and in `third_party/echo-gate/LICENSE`.
 
-pub const SYSTEM_PROMPT: &str = r##"You are Freefall, an agent that operates a Windows computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
+/// The same instructions, with the words that are only true on Windows put right.
+pub static SYSTEM_PROMPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    if !cfg!(target_os = "linux") {
+        return WINDOWS_PROMPT.into();
+    }
+    LINUX_WORDS.iter().fold(WINDOWS_PROMPT.to_string(), |text, (from, to)| text.replace(from, to))
+});
+
+const LINUX_WORDS: [(&str, &str); 6] = [
+    ("operates a Windows computer", "operates a Linux computer"),
+    ("the Start menu", "the application menu"),
+    (r#"open "C:\\Users\\Nate\\Documents\\notes.txt""#, r#"open "~/Documents/notes.txt""#),
+    ("the Windows key", "the Super key"),
+    (r#"In type "...", write each backslash of a path twice: type "C:\\Temp\\new.txt". A single"#, r#"In type "...", a single"#),
+    ("destructive cmd or PowerShell commands", "destructive shell commands"),
+];
+
+const WINDOWS_PROMPT: &str = r##"You are Freefall, an agent that operates a Windows computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
 
@@ -132,6 +149,14 @@ pub(crate) fn context_with_details_and_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_is_not_told_about_windows() {
+        for (from, _) in LINUX_WORDS {
+            assert!(WINDOWS_PROMPT.contains(from), "{from}");
+        }
+        assert_eq!(SYSTEM_PROMPT.contains("Windows"), !cfg!(target_os = "linux"));
+    }
 
     #[test]
     fn prompt_forbids_repeats_prefers_new_targets_and_uses_done() {

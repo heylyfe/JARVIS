@@ -65,7 +65,7 @@ It removes all programs (including `jarvis-host.bin` and the `jarvis-host` launc
 - Model downloads with size/SHA-256 checks, resume and cancel; the Model checker scan/import; model removal (a model in use by a running engine is refused).
 - Native voice in `jarvis-host run --enabled`: real microphone capture and speaker playback through cpal/ALSA, push-to-talk with Enter, wake word with `--wake-ref`, timer speech, and the `what's eating my GPU?` answer. A missing microphone or speaker stops with a plain message and a fix hint; if the microphone is lost or the default input changes while listening, the host prints one plain `Microphone problem:` error and keeps retrying until the device is back; a missing `libasound` is named by the launcher with the package hint. When the engine is starting or shutting down the host waits a few seconds at most and then gives a plain notice, never raw HTTP JSON.
 - `jarvis-host mic-test`, the voice bridge library and `jarvis-pill-demo` pill states in the terminal.
-- `desktop-agent serve` builds on Linux and uses the shared Jarvis settings brain and engine; turn on Settings -> Echo first (off by default).
+- `desktop-agent echo` clicks and types on KDE and X11 desktops, with the shared Jarvis brain and engine; turn on Settings -> Echo first (off by default). See [LINUX.md](LINUX.md#echo-and-the-bigger-brain).
 
 ## Tested here and still needing a real PC
 

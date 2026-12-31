@@ -153,7 +153,7 @@ fn vision_miss_is_an_error_instead_of_a_coordinate_guess() {
         Some(&mut vision),
     )
     .unwrap_err();
-    assert!(error.contains("could not resolve"), "{error}");
+    assert!(error.contains("I can't see"), "{error}");
     assert_eq!(vision.calls, 1);
 }
 
