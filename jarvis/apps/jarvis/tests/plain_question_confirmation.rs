@@ -257,6 +257,27 @@ fn plain_question_retry_only_accepts_a_plain_response() {
 }
 
 #[test]
+fn plain_question_model_tool_call_is_retried_as_text() {
+    for response in [
+        relative_path_tool_response(),
+        r#"{"type":"tool_call","tool":"search","arguments":{"query":"capital France"}}"#.to_string(),
+    ] {
+        let (mut core, handle) = core_with_responses(vec![response, answer_response("Paris.")]);
+        let turn = core
+            .handle_text("What is the capital of France?", &CancelToken::new())
+            .unwrap();
+        assert_eq!(turn.status, TurnStatus::Completed);
+        assert_eq!(turn.route, RouteSource::Model);
+        assert_eq!(turn.response, "Paris.");
+        assert!(turn.pending.is_none());
+        assert_eq!(handle.complete_count(), 2, "plain question tool call was not retried");
+        let retry = handle.last_request().unwrap();
+        assert!(retry.tools.is_empty(), "plain-answer retry offered tools");
+        assert!(retry.system_prompt.contains("Do not call any tool"));
+    }
+}
+
+#[test]
 fn model_intent_enum_still_has_screen_task() {
     // Keep the model contract explicit next to the routing guard.
     let parsed = jarvis_core::model::parse_model_intent(&screen_task_response("fill this form"))

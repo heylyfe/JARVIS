@@ -1259,12 +1259,15 @@ impl JarvisCore {
     fn needs_plain_answer(&self, text: &str, intent: &ModelIntent) -> bool {
         match intent {
             ModelIntent::ScreenTask(_) => true,
-            ModelIntent::ToolCall(call) => self.tools.definitions().iter().any(|tool| {
-                tool.name == call.tool
-                    && (tool.action == ActionClass::Echo
-                        || (plain_answer_request(text)
-                            && tool.confirmation == ConfirmationRequirement::Always))
-            }),
+            // A plain question was sent no tools at all. Any tool call in the
+            // reply is a misroute, including a read-only one with no
+            // confirmation, so retry it as plain text instead of running it.
+            ModelIntent::ToolCall(call) => {
+                plain_answer_request(text)
+                    || self.tools.definitions().iter().any(|tool| {
+                        tool.name == call.tool && tool.action == ActionClass::Echo
+                    })
+            }
             _ => false,
         }
     }
