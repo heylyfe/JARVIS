@@ -146,6 +146,29 @@ fn without_name_prefix(sentence: &str) -> &str {
     rest
 }
 
+/// True for a sentence where the model introduces itself or says what kind of
+/// assistant it is. The user asked a question, not for a self-description.
+fn is_self_introduction(sentence: &str) -> bool {
+    let lower = sentence
+        .trim_start()
+        .trim_start_matches(['(', '[', '"', '\'', ' ', '\t', '\n'])
+        .to_lowercase();
+    const STARTS: [&str; 11] = [
+        "i am jarvis",
+        "i'm jarvis",
+        "i am your personal ai",
+        "i am your ai",
+        "i'm your personal ai",
+        "i'm your ai",
+        "i am an ai",
+        "i'm an ai",
+        "as an ai",
+        "as a language model",
+        "jarvis here",
+    ];
+    STARTS.iter().any(|start| lower.starts_with(start))
+}
+
 /// True when a sentence is model thinking or a note about the chat, not words
 /// for the person. All observed leaks start after at least one answer sentence.
 fn is_reasoning_sentence(sentence: &str) -> bool {
@@ -625,6 +648,10 @@ fn drop_repeated_sentences(text: &str) -> String {
             continue;
         }
         let content = strip_third_person_wrapper(sentence);
+        if is_self_introduction(content) {
+            cursor = end;
+            continue;
+        }
         let compared = without_name_prefix(content);
         if kept.iter().any(|previous| {
             is_repeated_sentence(previous, content) || is_repeated_sentence(previous, compared)
@@ -963,6 +990,26 @@ mod tests {
             "The answer is 2 < 3 and 5 > 4.",
         ] {
             assert_eq!(clean_answer_text(answer), answer, "{answer}");
+        }
+    }
+
+    #[test]
+    fn self_introductions_are_not_spoken() {
+        for (raw, clean) in [
+            (
+                "The capital of France is Paris. I am JARVIS, your personal AI assistant.",
+                "The capital of France is Paris.",
+            ),
+            (
+                "I am JARVIS, your personal AI assistant. The capital of France is Paris.",
+                "The capital of France is Paris.",
+            ),
+            (
+                "The sky is blue.<|im_end|>The sky is blue. I'm Jarvis, your AI assistant.",
+                "The sky is blue.",
+            ),
+        ] {
+            assert_eq!(clean_answer_text(raw), clean, "{raw}");
         }
     }
 
