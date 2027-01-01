@@ -8,11 +8,10 @@ use std::ops::Range;
 
 const SAMPLE_RATE: usize = 16_000;
 const MAX_RECORDING: usize = 60 * SAMPLE_RATE;
-const MAX_CHUNK: usize = 30 * SAMPLE_RATE;
-const PADDING: usize = SAMPLE_RATE / 5;
 
 pub trait SpeechEngine: Send {
-    /// Speech ranges in time order, each at most `max_samples` long.
+    /// Speech ranges in time order, each at most `max_samples` long. Used only
+    /// as a yes/no gate: empty means silence and the speech model must not run.
     fn find_speech(&mut self, pcm: &[f32], max_samples: usize)
         -> Result<Vec<Range<usize>>, String>;
     fn transcribe(&mut self, pcm: &[f32], language: &str) -> Result<String, String>;
@@ -117,34 +116,34 @@ impl<E: SpeechEngine> SpeechToText for Worker<E> {
             .active
             .take_if(|active| active.id == session_id)
             .ok_or_else(unknown_session)?;
-        // The speech model invents sentences on silence, so it only ever gets
-        // audio in which the voice detector found speech.
+        // The speech model invents sentences on silence, so the voice detector
+        // is a yes/no gate first. When it finds speech, the model gets the
+        // whole recording once: cutting at detector pauses loses accuracy.
         let speech = self
             .engine
-            .find_speech(&active.pcm, MAX_CHUNK - 2 * PADDING)
+            .find_speech(&active.pcm, MAX_RECORDING)
             .map_err(VoiceError::Asr)?;
-        let mut events = Vec::new();
-        for range in chunks(&speech, active.pcm.len()) {
-            let text = self
-                .engine
-                .transcribe(&active.pcm[range.clone()], active.language.as_str())
-                .map_err(VoiceError::Asr)?;
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if text.is_empty() {
-                continue;
-            }
-            events.push(TranscriptionEvent::Final(TranscriptionResult {
-                session_id,
-                segment_id: events.len() as u64 + 1,
-                text,
-                language: active.language,
-                language_confidence: None,
-                is_final: true,
-                start_ms: (range.start * 1_000 / SAMPLE_RATE) as u64,
-                end_ms: (range.end * 1_000 / SAMPLE_RATE) as u64,
-            }));
+        if speech.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(events)
+        let text = self
+            .engine
+            .transcribe(&active.pcm, active.language.as_str())
+            .map_err(VoiceError::Asr)?;
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![TranscriptionEvent::Final(TranscriptionResult {
+            session_id,
+            segment_id: 1,
+            text,
+            language: active.language,
+            language_confidence: None,
+            is_final: true,
+            start_ms: 0,
+            end_ms: (active.pcm.len() * 1_000 / SAMPLE_RATE) as u64,
+        })])
     }
 
     fn cancel_session(&mut self, session_id: u64) -> VoiceResult<()> {
@@ -184,26 +183,6 @@ impl SpeechToText for Unavailable {
 
 fn unknown_session() -> VoiceError {
     VoiceError::InvalidConfig("unknown voice session".into())
-}
-
-/// Joins neighbouring speech into chunks of at most `MAX_CHUNK` samples, cut in
-/// the pauses. Padding never reaches into a neighbouring chunk's speech.
-fn chunks(speech: &[Range<usize>], len: usize) -> Vec<Range<usize>> {
-    let mut joined: Vec<Range<usize>> = Vec::new();
-    for part in speech {
-        match joined.last_mut() {
-            Some(last) if part.end - last.start + 2 * PADDING <= MAX_CHUNK => last.end = part.end,
-            _ => joined.push(part.clone()),
-        }
-    }
-    (0..joined.len())
-        .map(|index| {
-            let floor = index.checked_sub(1).map_or(0, |i| joined[i].end);
-            let ceiling = joined.get(index + 1).map_or(len, |next| next.start);
-            let range = &joined[index];
-            range.start.saturating_sub(PADDING).max(floor)..(range.end + PADDING).min(ceiling)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -291,8 +270,9 @@ mod tests {
         };
         assert_eq!(result.text, "Bonjour, ça va ?");
         assert_eq!(result.language, Language::French);
-        assert_eq!((result.start_ms, result.end_ms), (300, 2_700));
-        assert_eq!(worker.engine.calls, vec![(38_400, "fr".to_string())]);
+        // The whole recording once, not only the detector ranges.
+        assert_eq!((result.start_ms, result.end_ms), (0, 3_000));
+        assert_eq!(worker.engine.calls, vec![(48_000, "fr".to_string())]);
         // The worker is ready for the next recording.
         start(&mut worker, Some(Language::English)).unwrap();
     }
@@ -320,18 +300,16 @@ mod tests {
     }
 
     #[test]
-    fn long_recordings_are_cut_in_pauses_without_losing_speech() {
-        let second = SAMPLE_RATE;
-        let speech = [
-            0..14 * second,
-            15 * second..28 * second,
-            28 * second + 10..50 * second,
-        ];
-        let chunks = chunks(&speech, 60 * second);
-        assert_eq!(
-            chunks,
-            vec![0..28 * second + 10, 28 * second..50 * second + PADDING]
-        );
-        assert!(chunks.iter().all(|chunk| chunk.len() <= MAX_CHUNK));
+    fn quiet_noise_never_reaches_the_speech_model() {
+        let mut worker = Worker::new(FakeEngine {
+            speech: vec![],
+            text: "invented words",
+            ..Default::default()
+        });
+        start(&mut worker, Some(Language::English)).unwrap();
+        // Low-level noise: the detector finds no speech range.
+        push(&mut worker, 1, 16_000, &[3; 48_000]).unwrap();
+        assert_eq!(finish(&mut worker), vec![]);
+        assert!(worker.engine.calls.is_empty());
     }
 }
