@@ -354,6 +354,10 @@ fn default_active_engine() -> String {
     DEFAULT_ACTIVE_ENGINE.to_string()
 }
 
+fn default_speech_model() -> String {
+    crate::catalog::DEFAULT_SPEECH_MODEL.to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JarvisSettings {
     #[serde(default = "default_version")]
@@ -368,6 +372,10 @@ pub struct JarvisSettings {
     /// Engine picked in setup: `llama.cpp`, `strata` or `magnitude`.
     #[serde(default = "default_active_engine")]
     pub active_engine: String,
+    /// Speech-to-text engine picked in Settings -> Listening. Old settings
+    /// files without this key load with the default Cohere Nano.
+    #[serde(default = "default_speech_model")]
+    pub speech_model: String,
     #[serde(default)]
     pub models_dir: PathBuf,
     #[serde(default)]
@@ -530,6 +538,7 @@ impl JarvisSettings {
             bigger_brain: crate::catalog::DEFAULT_BIGGER_BRAIN.to_string(),
             main_quant: DEFAULT_MAIN_QUANT.to_string(),
             active_engine: DEFAULT_ACTIVE_ENGINE.to_string(),
+            speech_model: crate::catalog::DEFAULT_SPEECH_MODEL.to_string(),
             models_dir,
             engine: HeadlessConfig::default(),
             strata: StrataConfig::default(),
@@ -1281,5 +1290,35 @@ mod tests {
 
         fs::write(&paths.config_file, r#"{"version": 1}"#).unwrap();
         assert!(JarvisSettings::load(&paths).unwrap().0.setup.completed);
+    }
+
+    #[test]
+    fn speech_model_defaults_to_nano_and_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::custom(
+            dir.path().join("config/settings.json"),
+            dir.path().join("models"),
+            None,
+        );
+        let (fresh, _) = JarvisSettings::load(&paths).unwrap();
+        assert_eq!(fresh.speech_model, "cohere-transcribe-2-nano");
+        // An old file with no speech_model key still loads with the default.
+        let old = serde_json::json!({
+            "version": 1,
+            "main_brain": "qwen3-0.6b",
+            "models_dir": paths.models_dir,
+        });
+        std::fs::write(&paths.config_file, serde_json::to_vec(&old).unwrap()).unwrap();
+        let (loaded, _) = JarvisSettings::load(&paths).unwrap();
+        assert_eq!(loaded.speech_model, "cohere-transcribe-2-nano");
+        assert_eq!(loaded.main_brain, "qwen3-0.6b");
+        // Saving a choice and loading it again survives a restart.
+        JarvisSettings::update(&paths, |settings| {
+            settings.speech_model = "parakeet-ultra".to_string();
+            Ok(())
+        })
+        .unwrap();
+        let (restarted, _) = JarvisSettings::load(&paths).unwrap();
+        assert_eq!(restarted.speech_model, "parakeet-ultra");
     }
 }

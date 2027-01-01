@@ -387,6 +387,194 @@ pub const MODELS: &[ModelChoice] = &[
     },
 ];
 
+/// Silero VAD shipped in the `voice` folder. It gates every speech model so
+/// silence never reaches a model that invents sentences.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct SpeechVad {
+    pub file: &'static str,
+    pub url: &'static str,
+    pub size_bytes: u64,
+    pub sha256: &'static str,
+    pub revision: &'static str,
+    pub license: &'static str,
+}
+
+pub const SILERO_VAD: SpeechVad = SpeechVad {
+    file: "silero-vad-v6.2-F32.gguf",
+    url: "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf",
+    size_bytes: 1_241_056,
+    sha256: "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+    revision: "a9b2d61c20ae4ddf3644edb34969e8185a485448",
+    license: "MIT",
+};
+
+/// One speech-to-text engine people can pick in Settings → Listening. This is
+/// a separate list from the brain models so speech models never show up as a
+/// brain. Every download link points at the pinned Hugging Face revision.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct SpeechModelChoice {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// One line shown under the name.
+    pub summary: &'static str,
+    pub license: &'static str,
+    pub file: &'static str,
+    pub url: &'static str,
+    pub revision: &'static str,
+    pub size_bytes: u64,
+    pub sha256: Option<&'static str>,
+    /// Peak memory when running the model, including the mapped file.
+    pub memory_gb: f64,
+    pub memory_text: &'static str,
+    /// True for TinyASR, which comes with JARVIS and has no download.
+    pub included: bool,
+    pub default: bool,
+    /// True when the model can be told which language to expect.
+    pub supports_language: bool,
+    /// True when the model can listen in French.
+    pub supports_french: bool,
+    pub note: &'static str,
+}
+
+pub const DEFAULT_SPEECH_MODEL: &str = "cohere-transcribe-2-nano";
+/// Models at or below this memory size may read drafts at pauses. Bigger
+/// models skip it so a draft never delays the final text.
+pub const PAUSE_DRAFT_MAX_MEMORY_GB: f64 = 1.2;
+
+pub const SPEECH_MODELS: &[SpeechModelChoice] = &[
+    SpeechModelChoice {
+        id: "cohere-transcribe-2-nano",
+        name: "Cohere Transcribe 2 Nano",
+        summary: "Default. Good and quick.",
+        license: "Apache-2.0",
+        file: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf",
+        revision: "e964315c3683c5c767418452ccce0819f455ac11",
+        size_bytes: 527_797_280,
+        sha256: Some("2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89"),
+        memory_gb: 0.7,
+        memory_text: "0.7 GB",
+        included: false,
+        default: true,
+        supports_language: true,
+        supports_french: true,
+        note: "Works in English and French.",
+    },
+    SpeechModelChoice {
+        id: "cohere-transcribe-2",
+        name: "Cohere Transcribe 2",
+        summary: "Most accurate, needs more memory.",
+        license: "Apache-2.0",
+        file: "cohere-transcribe-2.0-Q8_0.gguf",
+        url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf",
+        revision: "c5ee570b152bafdede71a08da15a10526d889209",
+        size_bytes: 2_352_361_856,
+        sha256: Some("5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca"),
+        memory_gb: 2.4,
+        memory_text: "2.4 GB",
+        included: false,
+        default: false,
+        supports_language: true,
+        supports_french: true,
+        note: "Works in English and French. Slower than Nano.",
+    },
+    SpeechModelChoice {
+        id: "qwen3-asr-1.7b",
+        name: "Qwen3-ASR 1.7B",
+        summary: "About as accurate, slower.",
+        license: "Apache-2.0",
+        file: "Qwen3-ASR-1.7B-Q8_0.gguf",
+        url: "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f/Qwen3-ASR-1.7B-Q8_0.gguf",
+        revision: "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
+        size_bytes: 2_185_030_624,
+        sha256: Some("9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7"),
+        memory_gb: 2.5,
+        memory_text: "2.5 GB",
+        included: false,
+        default: false,
+        supports_language: true,
+        supports_french: true,
+        note: "Works in English and French. Takes about two seconds per command.",
+    },
+    SpeechModelChoice {
+        id: "parakeet-ultra",
+        name: "Parakeet Ultra",
+        summary: "Quick, best for English.",
+        license: "CC-BY-4.0",
+        file: "parakeet-ultra-Q8_0.gguf",
+        url: "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b370d0c4ea9/parakeet-ultra-Q8_0.gguf",
+        revision: "a1539be1b849ea7463b88343e5277b370d0c4ea9",
+        size_bytes: 740_363_168,
+        sha256: Some("007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59"),
+        memory_gb: 1.2,
+        memory_text: "1.2 GB",
+        included: false,
+        default: false,
+        supports_language: false,
+        supports_french: false,
+        note: "Cannot be told which language to expect, so it is not the French choice. French commands need another model.",
+    },
+    SpeechModelChoice {
+        id: "tinyasr",
+        name: "TinyASR",
+        summary: "Smallest, comes with JARVIS.",
+        license: "GPL-3.0 (separate worker)",
+        file: "",
+        url: "",
+        revision: "",
+        size_bytes: 0,
+        sha256: None,
+        memory_gb: 0.14,
+        memory_text: "0.14 GB",
+        included: true,
+        default: false,
+        supports_language: true,
+        supports_french: false,
+        note: "Comes with JARVIS in the voice folder as its own GPL worker. English only without the extra French pack.",
+    },
+];
+
+pub fn speech_model(id: &str) -> Option<&'static SpeechModelChoice> {
+    SPEECH_MODELS.iter().find(|choice| choice.id == id)
+}
+
+/// Where a downloaded speech model lives: `<models folder>/speech/<file>`.
+pub fn speech_model_path(models_dir: &Path, choice: &SpeechModelChoice) -> Option<PathBuf> {
+    if choice.included || choice.file.is_empty() {
+        return None;
+    }
+    Some(models_dir.join("speech").join(choice.file))
+}
+
+/// True when the exact pinned speech model file is present with the expected
+/// byte size. A missing, half-downloaded or damaged file is not ready.
+pub fn speech_model_ready(models_dir: &Path, choice: &SpeechModelChoice) -> bool {
+    if choice.included {
+        return true;
+    }
+    speech_model_path(models_dir, choice).is_some_and(|path| {
+        path.is_file()
+            && std::fs::metadata(&path)
+                .map(|meta| meta.len() == choice.size_bytes)
+                .unwrap_or(false)
+    })
+}
+
+/// Plain words when the pinned speech model file is present but wrong-sized.
+pub fn speech_model_problem(models_dir: &Path, choice: &SpeechModelChoice) -> Option<String> {
+    let path = speech_model_path(models_dir, choice)?;
+    let meta = std::fs::metadata(&path).ok().filter(|meta| meta.is_file())?;
+    if meta.len() == choice.size_bytes {
+        return None;
+    }
+    Some(format!(
+        "{} is incomplete or damaged ({} bytes, expected {} bytes). Download it again.",
+        choice.file,
+        meta.len(),
+        choice.size_bytes
+    ))
+}
+
 pub fn model(id: &str) -> Option<&'static ModelChoice> {
     MODELS.iter().find(|choice| choice.id == id)
 }
@@ -1147,5 +1335,61 @@ mod tests {
         );
         std::fs::write(&file, b"not a model").unwrap();
         assert!(find_model_file(&settings, choice).is_none());
+    }
+
+    #[test]
+    fn speech_catalog_has_five_options_with_pinned_files_and_nano_default() {
+        assert_eq!(SPEECH_MODELS.len(), 5);
+        let default = speech_model(DEFAULT_SPEECH_MODEL).unwrap();
+        assert_eq!(default.name, "Cohere Transcribe 2 Nano");
+        assert!(default.default && !default.included);
+        assert_eq!(default.size_bytes, 527_797_280);
+        assert_eq!(
+            default.sha256,
+            Some("2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89")
+        );
+        assert_eq!(SPEECH_MODELS.iter().filter(|choice| choice.default).count(), 1);
+        for choice in SPEECH_MODELS {
+            assert!(!choice.summary.is_empty());
+            assert!(!choice.note.is_empty());
+            assert!(choice.memory_gb > 0.0);
+            if choice.included {
+                assert_eq!(choice.id, "tinyasr");
+                assert_eq!(choice.size_bytes, 0);
+                assert!(choice.url.is_empty());
+            } else {
+                assert!(choice.url.starts_with("https://huggingface.co/handy-computer/"));
+                assert!(choice.url.contains(choice.revision));
+                assert!(choice.url.ends_with(choice.file));
+                let sha = choice.sha256.unwrap();
+                assert_eq!(sha.len(), 64);
+                assert!(sha.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            }
+        }
+        let parakeet = speech_model("parakeet-ultra").unwrap();
+        assert!(!parakeet.supports_language);
+        assert!(!parakeet.supports_french);
+        assert!(parakeet.note.contains("French"));
+        assert!(speech_model("no-such-speech-model").is_none());
+        assert_eq!(SILERO_VAD.size_bytes, 1_241_056);
+        assert_eq!(SILERO_VAD.file, "silero-vad-v6.2-F32.gguf");
+    }
+
+    #[test]
+    fn half_downloaded_speech_model_is_not_ready_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let choice = speech_model(DEFAULT_SPEECH_MODEL).unwrap();
+        assert!(!speech_model_ready(&models, choice));
+        assert!(speech_model_problem(&models, choice).is_none());
+        let path = speech_model_path(&models, choice).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![0u8; 100]).unwrap();
+        assert!(!speech_model_ready(&models, choice));
+        assert!(speech_model_problem(&models, choice)
+            .unwrap()
+            .contains("incomplete or damaged"));
+        let tiny = speech_model("tinyasr").unwrap();
+        assert!(speech_model_ready(&models, tiny));
     }
 }

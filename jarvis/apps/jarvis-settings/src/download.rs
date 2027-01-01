@@ -35,13 +35,14 @@ pub enum DownloadKind {
     #[default]
     Engine,
     Model,
+    Speech,
 }
 
 impl DownloadKind {
     pub fn source(self) -> &'static str {
         match self {
             DownloadKind::Engine => "GitHub release",
-            DownloadKind::Model => "Hugging Face",
+            DownloadKind::Model | DownloadKind::Speech => "Hugging Face",
         }
     }
 }
@@ -63,6 +64,24 @@ impl DownloadRequest {
     /// Builds a model download for the model's default quant.
     pub fn for_model(model_id: &str) -> Result<Self, String> {
         Self::for_model_quant(model_id, None)
+    }
+
+    /// Builds a speech model download from the pinned link in the speech list.
+    pub fn for_speech_model(model_id: &str) -> Result<Self, String> {
+        let choice = catalog::speech_model(model_id)
+            .ok_or_else(|| format!("Unknown speech model: {model_id}"))?;
+        if choice.included || choice.url.is_empty() {
+            return Err(format!("{} comes with JARVIS and has no download.", choice.name));
+        }
+        Ok(Self {
+            engine_id: choice.id.to_string(),
+            kind: DownloadKind::Speech,
+            tag: "Hugging Face".to_string(),
+            asset_name: choice.file.to_string(),
+            url: choice.url.to_string(),
+            size: choice.size_bytes,
+            digest: choice.sha256.map(|sha| format!("sha256:{sha}")),
+        })
     }
 
     /// Builds a model download from the catalog's verified link. When `quant`
@@ -156,6 +175,7 @@ fn part_path_for(downloads: &Path, request: &DownloadRequest) -> PathBuf {
     match request.kind {
         DownloadKind::Engine => downloads.join(format!("{id}-{safe_asset}.part")),
         DownloadKind::Model => downloads.join(format!("model-{id}-{safe_asset}.part")),
+        DownloadKind::Speech => downloads.join(format!("speech-{id}-{safe_asset}.part")),
     }
 }
 
@@ -416,11 +436,16 @@ impl DownloadManager {
         match kind {
             DownloadKind::Engine => id.to_string(),
             DownloadKind::Model => format!("model:{id}"),
+            DownloadKind::Speech => format!("speech:{id}"),
         }
     }
 
     pub fn model_job(&self, model_id: &str) -> Option<DownloadJob> {
         self.job(&Self::job_key(DownloadKind::Model, model_id))
+    }
+
+    pub fn speech_job(&self, model_id: &str) -> Option<DownloadJob> {
+        self.job(&Self::job_key(DownloadKind::Speech, model_id))
     }
 
     pub fn model_jobs(&self) -> Vec<DownloadJob> {
@@ -473,6 +498,10 @@ impl DownloadManager {
                 .to_string(),
             DownloadKind::Model => catalog::model(&request.engine_id)
                 .ok_or_else(|| format!("Unknown model: {}", request.engine_id))?
+                .name
+                .to_string(),
+            DownloadKind::Speech => catalog::speech_model(&request.engine_id)
+                .ok_or_else(|| format!("Unknown speech model: {}", request.engine_id))?
                 .name
                 .to_string(),
         };
@@ -616,7 +645,7 @@ impl DownloadManager {
                             "Installed {} {}. {note}",
                             display_name, request.tag
                         ),
-                        DownloadKind::Model => format!(
+                        DownloadKind::Model | DownloadKind::Speech => format!(
                             "Downloaded {} to {}. {note}",
                             display_name,
                             install_path.display()
@@ -667,7 +696,7 @@ impl DownloadManager {
                     AttemptError::new(format!("Unknown engine: {}", request.engine_id))
                 })?,
             ),
-            DownloadKind::Model => None,
+            DownloadKind::Model | DownloadKind::Speech => None,
         };
         let downloads = models_dir.join("downloads");
         fs::create_dir_all(&downloads).map_err(|error| {
@@ -683,6 +712,7 @@ impl DownloadManager {
         let staging = match request.kind {
             DownloadKind::Engine => downloads.join(format!("staging-{id}-{safe_tag}")),
             DownloadKind::Model => downloads.join(format!("staging-model-{id}-{safe_tag}")),
+            DownloadKind::Speech => downloads.join(format!("staging-speech-{id}-{safe_tag}")),
         };
         let _ = fs::remove_dir_all(&staging);
         match self.attempt_inner(
@@ -919,7 +949,7 @@ impl DownloadManager {
         self.update_phase(&key, "verifying", "Checking file size and SHA-256.");
         let origin = match request.kind {
             DownloadKind::Engine => "the GitHub release",
-            DownloadKind::Model => "Hugging Face",
+            DownloadKind::Model | DownloadKind::Speech => "Hugging Face",
         };
         let note = match &expected_digest {
             Some(expected) => {
@@ -935,17 +965,30 @@ impl DownloadManager {
         if cancel.load(Ordering::SeqCst) {
             return Err(AttemptError::cancelled());
         }
-        if request.kind == DownloadKind::Model {
-            let _model: &'static ModelChoice = catalog::model(&request.engine_id)
-                .ok_or_else(|| AttemptError::new(format!("Unknown model: {}", request.engine_id)))?;
+        if matches!(request.kind, DownloadKind::Model | DownloadKind::Speech) {
+            let speech = request.kind == DownloadKind::Speech;
+            if speech {
+                let _choice = catalog::speech_model(&request.engine_id).ok_or_else(|| {
+                    AttemptError::new(format!("Unknown speech model: {}", request.engine_id))
+                })?;
+            } else {
+                let _model: &'static ModelChoice = catalog::model(&request.engine_id).ok_or_else(
+                    || AttemptError::new(format!("Unknown model: {}", request.engine_id)),
+                )?;
+            }
+            let folder = if speech {
+                models_dir.join("speech")
+            } else {
+                models_dir.to_path_buf()
+            };
             self.update_phase(&key, "extracting", &format!("Saving {}.", request.asset_name));
-            fs::create_dir_all(models_dir).map_err(|error| {
+            fs::create_dir_all(&folder).map_err(|error| {
                 AttemptError::new(format!(
                     "Cannot create the models folder {}: {error}",
-                    models_dir.display()
+                    folder.display()
                 ))
             })?;
-            let dest = models_dir.join(safe_asset);
+            let dest = folder.join(safe_asset);
             // Never delete a working model before the verified replacement is
             // placed. On Unix rename replaces it atomically; on Windows a
             // locked file fails here and both the old model and the verified

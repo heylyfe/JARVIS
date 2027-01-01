@@ -405,7 +405,7 @@ pub fn scan_models_folder(
     imported: &[ImportedModel],
     models_dir: &Path,
 ) -> Result<ScanReport, String> {
-    scan(folder, imported, models_dir, &["engines", "downloads"])
+    scan(folder, imported, models_dir, &["engines", "downloads", "speech"])
 }
 
 fn scan(
