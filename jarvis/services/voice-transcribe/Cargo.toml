@@ -16,6 +16,7 @@ vulkan = ["transcribe-cpp/vulkan"]
 
 [dependencies]
 lyfe-voice = { path = "../voice", default-features = false }
+serde_json = "=1.0.157"
 transcribe-cpp = { version = "=0.6.0", default-features = false }
 
 [[bin]]
