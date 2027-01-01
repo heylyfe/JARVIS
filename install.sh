@@ -322,8 +322,8 @@ echo "  $BIN_DIR/jarvis-settings"
 echo "  $BIN_DIR/jarvis-settings --open   # browser debugging mode"
 echo "Or launch Jarvis Settings from the applications menu."
 if [[ "$COPY_VOICE" -eq 1 ]]; then
-  echo "Voice files (TinyASR and eSpeak workers, the English TinyASR model and Silero VAD;"
-  echo "no French model) are in $VOICE_DIR."
+  echo "Voice files (TinyASR, eSpeak and transcribe.cpp workers, the TinyASR and Silero models;"
+  echo "no French TinyASR model) are in $VOICE_DIR."
   echo "Start the voice host with:"
   echo "  $BIN_DIR/jarvis-host run --enabled"
 else

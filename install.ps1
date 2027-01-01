@@ -26,7 +26,7 @@ $VoiceFiles = @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'transcribe-worker
 $VoiceModelHashes = @{
     'en-ru-uk.tzf' = '78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69'
     'silero_vad.onnx' = 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31'
-    'silero-vad-v6.2-F32.gguf' =  + SILERO_GGUF_SHA + '
+    'silero-vad-v6.2-F32.gguf' = '0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6'
 }
 $VoiceModelSizes = @{
     'en-ru-uk.tzf' = 38257705
@@ -265,7 +265,7 @@ Write-Host 'For troubleshooting, add --open to use the default browser instead o
 Write-Host "Programs are in $InstallDir."
 Write-Host "Your settings and models stay in $env:APPDATA\Jarvis and $(Join-Path $InstallDir 'models')."
 if ($CopyVoice) {
-    Write-Host "Voice host files (TinyASR/eSpeak workers and the English TinyASR model; no French model) are in $VoiceDir."
+    Write-Host "Voice host files (TinyASR, eSpeak and transcribe.cpp workers, the TinyASR and Silero models; no French TinyASR model) are in $VoiceDir."
 } else {
     Write-Host 'Voice host files were not copied: build the workers or use a release zip, then pass their paths to jarvis-host.exe.'
 }
