@@ -31,22 +31,34 @@ Files in this zip:
                               (GPL-3.0-or-later).
   voice/espeak-ng-worker      eSpeak NG speech synthesis worker
                               (GPL-3.0-or-later).
+  voice/transcribe-worker     transcribe.cpp speech worker for Cohere, Qwen
+                              and Parakeet speech models (MIT runtime).
   voice/en-ru-uk.tzf          TinyASR English model (GPL-3.0-or-later).
-  voice/silero_vad.onnx       Silero VAD model (MIT).
+  voice/silero_vad.onnx       Silero VAD model for TinyASR (MIT).
+  voice/silero-vad-v6.2-F32.gguf  Silero VAD GGUF for transcribe-worker (MIT).
   ECHO-LICENSE                Echo licence (MIT), and Apache-2.0 for parts
                               of its Linux version.
   ECHO-GATE-LICENSE           Vendored echo-gate licence (MIT).
   TINYASR-LICENSE             TinyASR worker/model licence (GPL-3.0-or-later).
   ESPEAK-NG-LICENSE           eSpeak NG worker licence (GPL-3.0-or-later).
   SILERO-VAD-LICENSE          Silero VAD licence (MIT).
+  APACHE-2.0-LICENSE          Apache-2.0 licence (Cohere and Qwen models).
+  CC-BY-4.0-LICENSE           CC-BY-4.0 licence (Parakeet Ultra model).
+  TRANSCRIBE-CPP-LICENSE      transcribe.cpp licence (MIT).
   THIRD_PARTY.md              Licence, model, Echo and voice notes (no Echo or
                               LLM model is shipped; the voice models are listed).
+  SBOM.md                     Speech stack component and licence list.
   ECHO.md                     Short guide for the Echo desktop agent.
   README.txt                  This file.
 
-The French TinyASR model (fr-de.tzf) is not in this zip. English listening
-works with en-ru-uk.tzf; French speech works through eSpeak NG. To listen in
-French, add your own fr-de.tzf and pass --tinyasr-french-model PATH.
+Choose the speech-to-text engine in Settings -> Brain -> Listening. Cohere
+Transcribe 2 Nano is the default and is downloaded there (about 528 MB); it
+listens in English and French. Cohere Transcribe 2, Qwen3-ASR 1.7B, Parakeet
+Ultra (English only: it cannot be told which language to expect) and TinyASR
+are the other choices. If a chosen model or worker is missing or broken,
+JARVIS listens with TinyASR and says so in Settings and in the log. TinyASR
+speaks French through eSpeak NG; French listening with TinyASR needs the
+optional fr-de.tzf pack (not in this zip, pass --tinyasr-french-model).
 
 Jarvis Settings opens a native window with WebKitGTK. If WebKitGTK is missing,
 it prints one line and opens the page in your browser instead. Use --open on
@@ -67,7 +79,7 @@ Start the voice host with:
 
   "$HOME/.local/bin/jarvis-host" run --enabled
 
-It finds the four files in ~/.local/bin/voice automatically. Push-to-talk is
+It finds the voice workers and models in ~/.local/bin/voice automatically. Push-to-talk is
 on by default: press Enter in the host console to start listening, speak, and
 press Enter again to stop. Type a Core command and press Enter to send it as
 text instead; q then Enter quits. For wake word mode, pass one or more

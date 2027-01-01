@@ -70,6 +70,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # transcribe-worker builds transcribe.cpp through CMake. windows-latest
+          # includes CMake and the MSVC C++ compiler.
+          cargo build --release --locked --manifest-path jarvis/services/voice-transcribe/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Both settings programs must be GUI-subsystem exes (2), else Windows
           # opens a terminal window with them.
@@ -99,10 +103,10 @@ jobs:
             Copy-Item -LiteralPath "target/release/$name" -Destination "$stage/$name" -Force
           }
           New-Item -ItemType Directory -Force -Path "$stage/voice" | Out-Null
-          foreach ($name in @('tinyasr-worker.exe', 'espeak-ng-worker.exe')) {
+          foreach ($name in @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'transcribe-worker.exe')) {
             Copy-Item -LiteralPath "target/release/$name" -Destination "$stage/voice/$name" -Force
           }
-          foreach ($name in @('en-ru-uk.tzf', 'silero_vad.onnx')) {
+          foreach ($name in @('en-ru-uk.tzf', 'silero_vad.onnx', 'silero-vad-v6.2-F32.gguf')) {
             Copy-Item -LiteralPath "dist/voice-models/$name" -Destination "$stage/voice/$name" -Force
           }
           Copy-Item -LiteralPath 'install.ps1' -Destination "$stage/install.ps1" -Force
@@ -110,10 +114,11 @@ jobs:
           Copy-Item -LiteralPath 'packaging/README-windows.txt' -Destination "$stage/README.txt" -Force
           Copy-Item -LiteralPath 'echo/ECHO-LICENSE' -Destination "$stage/ECHO-LICENSE" -Force
           Copy-Item -LiteralPath 'echo/third_party/echo-gate/LICENSE' -Destination "$stage/ECHO-GATE-LICENSE" -Force
-          foreach ($name in @('TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE')) {
+          foreach ($name in @('TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE', 'APACHE-2.0-LICENSE', 'CC-BY-4.0-LICENSE', 'TRANSCRIBE-CPP-LICENSE')) {
             Copy-Item -LiteralPath "packaging/licenses/$name" -Destination "$stage/$name" -Force
           }
           Copy-Item -LiteralPath 'docs/THIRD_PARTY.md' -Destination "$stage/THIRD_PARTY.md" -Force
+          Copy-Item -LiteralPath 'docs/SBOM.md' -Destination "$stage/SBOM.md" -Force
           Copy-Item -LiteralPath 'packaging/ECHO.md' -Destination "$stage/ECHO.md" -Force
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           if ((Get-Content -LiteralPath "$stage/README.txt" -TotalCount 1) -notlike "Jarvis v$version*") {
@@ -139,8 +144,10 @@ jobs:
           $voiceChecks = @(
             @('voice/tinyasr-worker.exe', 'target/release/tinyasr-worker.exe'),
             @('voice/espeak-ng-worker.exe', 'target/release/espeak-ng-worker.exe'),
+            @('voice/transcribe-worker.exe', 'target/release/transcribe-worker.exe'),
             @('voice/en-ru-uk.tzf', 'dist/voice-models/en-ru-uk.tzf'),
-            @('voice/silero_vad.onnx', 'dist/voice-models/silero_vad.onnx')
+            @('voice/silero_vad.onnx', 'dist/voice-models/silero_vad.onnx'),
+            @('voice/silero-vad-v6.2-F32.gguf', 'dist/voice-models/silero-vad-v6.2-F32.gguf')
           )
           foreach ($pair in $voiceChecks) {
             $entry = $pair[0]
@@ -224,13 +231,15 @@ jobs:
           cargo build --release --locked --manifest-path echo/apps/desktop-agent/Cargo.toml
           cargo build --release --locked --manifest-path jarvis/services/voice-tinyasr/Cargo.toml
           cargo build --release --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml
+          # transcribe-worker needs CMake and a C++ compiler (installed above).
+          cargo build --release --locked --manifest-path jarvis/services/voice-transcribe/Cargo.toml
 
       - name: Strip release programs
         shell: bash
         run: |
           set -euo pipefail
           # Linux release builds keep their symbol table; it is not needed at runtime.
-          for name in jarvis-settings jarvis-settings-window jarvis-host jarvis-pill-demo desktop-agent tinyasr-worker espeak-ng-worker; do
+          for name in jarvis-settings jarvis-settings-window jarvis-host jarvis-pill-demo desktop-agent tinyasr-worker espeak-ng-worker transcribe-worker; do
             strip --strip-all "target/release/$name"
           done
 
@@ -253,8 +262,10 @@ jobs:
           install -m 0755 packaging/jarvis-host-launcher.sh "$stage/jarvis-host"
           install -m 0755 target/release/tinyasr-worker "$stage/voice/tinyasr-worker"
           install -m 0755 target/release/espeak-ng-worker "$stage/voice/espeak-ng-worker"
+          install -m 0755 target/release/transcribe-worker "$stage/voice/transcribe-worker"
           install -m 0644 dist/voice-models/en-ru-uk.tzf "$stage/voice/en-ru-uk.tzf"
           install -m 0644 dist/voice-models/silero_vad.onnx "$stage/voice/silero_vad.onnx"
+          install -m 0644 dist/voice-models/silero-vad-v6.2-F32.gguf "$stage/voice/silero-vad-v6.2-F32.gguf"
           install -m 0755 install.sh "$stage/install.sh"
           install -m 0755 uninstall.sh "$stage/uninstall.sh"
           install -m 0644 packaging/README-linux.txt "$stage/README.txt"
@@ -263,7 +274,11 @@ jobs:
           install -m 0644 packaging/licenses/TINYASR-LICENSE "$stage/TINYASR-LICENSE"
           install -m 0644 packaging/licenses/ESPEAK-NG-LICENSE "$stage/ESPEAK-NG-LICENSE"
           install -m 0644 packaging/licenses/SILERO-VAD-LICENSE "$stage/SILERO-VAD-LICENSE"
+          install -m 0644 packaging/licenses/APACHE-2.0-LICENSE "$stage/APACHE-2.0-LICENSE"
+          install -m 0644 packaging/licenses/CC-BY-4.0-LICENSE "$stage/CC-BY-4.0-LICENSE"
+          install -m 0644 packaging/licenses/TRANSCRIBE-CPP-LICENSE "$stage/TRANSCRIBE-CPP-LICENSE"
           install -m 0644 docs/THIRD_PARTY.md "$stage/THIRD_PARTY.md"
+          install -m 0644 docs/SBOM.md "$stage/SBOM.md"
           install -m 0644 packaging/ECHO.md "$stage/ECHO.md"
           tag="${GITHUB_REF_NAME}"
           version="${tag#v}"
@@ -283,10 +298,11 @@ jobs:
               required = {
                   "install.sh", "uninstall.sh", "jarvis-settings", "jarvis-settings-window",
                   "jarvis-host", "jarvis-host.bin", "jarvis-pill-demo", "desktop-agent",
-                  "README.txt", "THIRD_PARTY.md", "ECHO.md",
+                  "README.txt", "THIRD_PARTY.md", "SBOM.md", "ECHO.md",
                   "TINYASR-LICENSE", "ESPEAK-NG-LICENSE", "SILERO-VAD-LICENSE",
-                  "voice/tinyasr-worker", "voice/espeak-ng-worker",
-                  "voice/en-ru-uk.tzf", "voice/silero_vad.onnx",
+                  "APACHE-2.0-LICENSE", "CC-BY-4.0-LICENSE", "TRANSCRIBE-CPP-LICENSE",
+                  "voice/tinyasr-worker", "voice/espeak-ng-worker", "voice/transcribe-worker",
+                  "voice/en-ru-uk.tzf", "voice/silero_vad.onnx", "voice/silero-vad-v6.2-F32.gguf",
               }
               missing = sorted(required - names)
               if missing:
@@ -296,8 +312,10 @@ jobs:
               checks = {
                   "voice/tinyasr-worker": "target/release/tinyasr-worker",
                   "voice/espeak-ng-worker": "target/release/espeak-ng-worker",
+                  "voice/transcribe-worker": "target/release/transcribe-worker",
                   "voice/en-ru-uk.tzf": "dist/voice-models/en-ru-uk.tzf",
                   "voice/silero_vad.onnx": "dist/voice-models/silero_vad.onnx",
+                  "voice/silero-vad-v6.2-F32.gguf": "dist/voice-models/silero-vad-v6.2-F32.gguf",
               }
               for member, built in checks.items():
                   packed = hashlib.sha256(z.read(member)).hexdigest()

@@ -63,6 +63,7 @@ jobs:
             jarvis/apps/jarvis-pill
             jarvis/apps/jarvis
             jarvis/services/voice
+            jarvis/services/voice-transcribe
             echo/apps/desktop-agent
             echo/third_party/echo-gate
             shared/apps/audio
@@ -130,6 +131,7 @@ jobs:
           set -euo pipefail
           cargo build --locked --manifest-path jarvis/services/voice-tinyasr/Cargo.toml
           cargo build --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml
+          cargo build --locked --manifest-path jarvis/services/voice-transcribe/Cargo.toml
           pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/fetch-voice-models.ps1 -OutDir "$RUNNER_TEMP/voice-models"
           pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/test-voice-models.ps1
 
@@ -190,6 +192,7 @@ jobs:
             jarvis/apps/jarvis-pill
             jarvis/apps/jarvis
             jarvis/services/voice
+            jarvis/services/voice-transcribe
             echo/apps/desktop-agent
             echo/third_party/echo-gate
             shared/apps/audio
@@ -251,6 +254,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "building tinyasr-worker failed ($LASTEXITCODE)" }
           cargo build --release --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "building espeak-ng-worker failed ($LASTEXITCODE)" }
+          # transcribe-worker builds transcribe.cpp through CMake, which needs
+          # CMake and the MSVC C++ compiler from the windows-latest image.
+          cargo build --release --locked --manifest-path jarvis/services/voice-transcribe/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "building transcribe-worker failed ($LASTEXITCODE)" }
           $models = Join-Path $env:RUNNER_TEMP 'jarvis-voice-models'
           pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/fetch-voice-models.ps1 -OutDir $models
           if ($LASTEXITCODE -ne 0) { throw "fetch-voice-models.ps1 failed ($LASTEXITCODE)" }
@@ -272,26 +279,28 @@ jobs:
           foreach ($name in $binaries) {
             Copy-Item -LiteralPath "target/debug/$name" -Destination (Join-Path $stage $name) -Force
           }
-          $docs = @('README.txt', 'ECHO-LICENSE', 'ECHO-GATE-LICENSE', 'THIRD_PARTY.md', 'ECHO.md',
-            'TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE')
+          $docs = @('README.txt', 'ECHO-LICENSE', 'ECHO-GATE-LICENSE', 'THIRD_PARTY.md', 'SBOM.md', 'ECHO.md',
+            'TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE',
+            'APACHE-2.0-LICENSE', 'CC-BY-4.0-LICENSE', 'TRANSCRIBE-CPP-LICENSE')
           Copy-Item -LiteralPath 'install.ps1' -Destination (Join-Path $stage 'install.ps1') -Force
           Copy-Item -LiteralPath 'uninstall.ps1' -Destination (Join-Path $stage 'uninstall.ps1') -Force
           Copy-Item -LiteralPath 'packaging/README-windows.txt' -Destination (Join-Path $stage 'README.txt') -Force
           Copy-Item -LiteralPath 'echo/ECHO-LICENSE' -Destination (Join-Path $stage 'ECHO-LICENSE') -Force
           Copy-Item -LiteralPath 'echo/third_party/echo-gate/LICENSE' -Destination (Join-Path $stage 'ECHO-GATE-LICENSE') -Force
-          foreach ($name in @('TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE')) {
+          foreach ($name in @('TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE', 'APACHE-2.0-LICENSE', 'CC-BY-4.0-LICENSE', 'TRANSCRIBE-CPP-LICENSE')) {
             Copy-Item -LiteralPath "packaging/licenses/$name" -Destination (Join-Path $stage $name) -Force
           }
           Copy-Item -LiteralPath 'docs/THIRD_PARTY.md' -Destination (Join-Path $stage 'THIRD_PARTY.md') -Force
+          Copy-Item -LiteralPath 'docs/SBOM.md' -Destination (Join-Path $stage 'SBOM.md') -Force
           Copy-Item -LiteralPath 'packaging/ECHO.md' -Destination (Join-Path $stage 'ECHO.md') -Force
-          $voiceFiles = @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'en-ru-uk.tzf', 'silero_vad.onnx')
+          $voiceFiles = @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'transcribe-worker.exe', 'en-ru-uk.tzf', 'silero_vad.onnx', 'silero-vad-v6.2-F32.gguf')
           $voiceStage = Join-Path $stage 'voice'
           New-Item -ItemType Directory -Force -Path $voiceStage | Out-Null
           $models = Join-Path $env:RUNNER_TEMP 'jarvis-voice-models'
-          foreach ($name in @('tinyasr-worker.exe', 'espeak-ng-worker.exe')) {
+          foreach ($name in @('tinyasr-worker.exe', 'espeak-ng-worker.exe', 'transcribe-worker.exe')) {
             Copy-Item -LiteralPath "target/release/$name" -Destination (Join-Path $voiceStage $name) -Force
           }
-          foreach ($name in @('en-ru-uk.tzf', 'silero_vad.onnx')) {
+          foreach ($name in @('en-ru-uk.tzf', 'silero_vad.onnx', 'silero-vad-v6.2-F32.gguf')) {
             Copy-Item -LiteralPath (Join-Path $models $name) -Destination (Join-Path $voiceStage $name) -Force
           }
           if (Test-Path -LiteralPath (Join-Path $voiceStage 'fr-de.tzf')) { throw 'the French model must not be in the release stage' }
@@ -360,7 +369,7 @@ jobs:
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "install.ps1 did not copy voice\$name" }
           }
           if (Test-Path -LiteralPath (Join-Path $installedVoice 'fr-de.tzf')) { throw 'install.ps1 copied a French model' }
-          foreach ($name in @('en-ru-uk.tzf', 'silero_vad.onnx')) {
+          foreach ($name in @('en-ru-uk.tzf', 'silero_vad.onnx', 'silero-vad-v6.2-F32.gguf')) {
             $got = (Get-FileHash -LiteralPath (Join-Path $installedVoice $name) -Algorithm SHA256).Hash.ToLowerInvariant()
             $want = (Get-FileHash -LiteralPath (Join-Path $models $name) -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($got -ne $want) { throw "install.ps1 copied voice\$name with the wrong hash" }

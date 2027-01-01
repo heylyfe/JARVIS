@@ -13,7 +13,7 @@ SETTINGS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/Jarvis"
 FAILED=0
 
 hint_for() {
-  echo "Close jarvis-host, JARVIS Settings, Echo (desktop-agent) and any voice workers (tinyasr-worker, espeak-ng-worker), then run uninstall.sh again."
+  echo "Close jarvis-host, JARVIS Settings, Echo (desktop-agent) and any voice workers (tinyasr-worker, espeak-ng-worker, transcribe-worker), then run uninstall.sh again."
 }
 
 remove_file() {

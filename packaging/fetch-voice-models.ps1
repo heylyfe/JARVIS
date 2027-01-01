@@ -1,6 +1,7 @@
-# Downloads the pinned TinyASR English model and Silero VAD and checks their
-# size and SHA-256 before the release workflows stage them in both release zips.
-# The French TinyASR model (fr-de.tzf) is not downloaded or shipped.
+# Downloads the pinned TinyASR English model and the two Silero VAD models and
+# checks their size and SHA-256 before the release workflows stage them in both
+# release zips. The French TinyASR model (fr-de.tzf) is not downloaded or
+# shipped; speech models are downloaded in Settings -> Listening.
 param(
     [Parameter(Mandatory = $true)]
     [string]$OutDir,
@@ -22,6 +23,13 @@ $PinnedModels = @(
         Url = 'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz'
         Sha256 = 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31'
         Size = 2204103
+    },
+    @{
+        Name = 'silero-vad-v6.2-F32.gguf'
+        Url = 'https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf'
+        Sha256 = 0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6
+        Size = 1241056
+        Raw = $true
     }
 )
 $UsingPinned = $false
@@ -89,10 +97,11 @@ foreach ($model in $Models) {
         Remove-FileOrThrow $target "wrong existing file"
     }
 
-    $archive = "$target.gz"
+    $raw = $model.ContainsKey('Raw') -and [bool]$model.Raw
+    $archive = if ($raw) { "$target.partial" } else { "$target.gz" }
     $partial = "$target.partial"
     Remove-FileOrThrow $archive "old download"
-    Remove-FileOrThrow $partial "old partial file"
+    if (-not $raw) { Remove-FileOrThrow $partial "old partial file" }
 
     Write-Host "Downloading $name from $url..."
     $curlArgs = @('-fsSL', '--retry', '3', '--retry-delay', '2', '-o', $archive, $url)
@@ -110,25 +119,37 @@ foreach ($model in $Models) {
         throw "Downloading $name failed: the downloaded archive $archive is empty. The empty file was removed; run fetch-voice-models.ps1 again."
     }
 
-    try {
-        $source = [IO.File]::OpenRead($archive)
+    if ($raw) {
         try {
-            $dest = [IO.File]::Create($partial)
-            try {
-                $gzip = [IO.Compression.GZipStream]::new($source, [IO.Compression.CompressionMode]::Decompress)
-                try { $gzip.CopyTo($dest) } finally { $gzip.Dispose() }
-            } finally { $dest.Dispose() }
-        } finally { $source.Dispose() }
-        if (Test-Path -LiteralPath $target) {
-            Remove-Item -LiteralPath $target -Force -ErrorAction Stop
+            if (Test-Path -LiteralPath $target) {
+                Remove-Item -LiteralPath $target -Force -ErrorAction Stop
+            }
+            Move-Item -LiteralPath $partial -Destination $target -Force -ErrorAction Stop
+        } catch {
+            Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+            throw "Saving $partial for $name failed: $($_.Exception.Message). The partial file was removed; run fetch-voice-models.ps1 again."
         }
-        Move-Item -LiteralPath $partial -Destination $target -Force -ErrorAction Stop
-    } catch {
-        Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-        throw "Unpacking $archive for $name failed: $($_.Exception.Message). The broken archive and partial file were removed; run fetch-voice-models.ps1 again."
-    } finally {
-        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+    } else {
+        try {
+            $source = [IO.File]::OpenRead($archive)
+            try {
+                $dest = [IO.File]::Create($partial)
+                try {
+                    $gzip = [IO.Compression.GZipStream]::new($source, [IO.Compression.CompressionMode]::Decompress)
+                    try { $gzip.CopyTo($dest) } finally { $gzip.Dispose() }
+                } finally { $dest.Dispose() }
+            } finally { $source.Dispose() }
+            if (Test-Path -LiteralPath $target) {
+                Remove-Item -LiteralPath $target -Force -ErrorAction Stop
+            }
+            Move-Item -LiteralPath $partial -Destination $target -Force -ErrorAction Stop
+        } catch {
+            Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+            throw "Unpacking $archive for $name failed: $($_.Exception.Message). The broken archive and partial file were removed; run fetch-voice-models.ps1 again."
+        } finally {
+            Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+        }
     }
 
     $size = (Get-Item -LiteralPath $target).Length
@@ -144,5 +165,5 @@ foreach ($model in $Models) {
     Write-Host "$name`: $size bytes, SHA256 $hash"
 }
 if ($UsingPinned) {
-    Write-Host 'Note: fr-de.tzf (French TinyASR model) is not downloaded or shipped in either release zip; pass --tinyasr-french-model PATH to jarvis-host to use your own copy.'
+    Write-Host 'Note: fr-de.tzf (French TinyASR model) is not downloaded or shipped in either release zip; pass --tinyasr-french-model PATH to jarvis-host to use your own copy. Speech models for transcribe-worker are downloaded in Settings -> Listening.'
 }

@@ -151,6 +151,6 @@ if ($Failures.Count -gt 0) {
     foreach ($path in $Failures) {
         Write-Host "  $path"
     }
-    Write-Host 'Close jarvis-host.exe, JARVIS Settings, Echo (desktop-agent.exe) and any voice workers (tinyasr-worker.exe, espeak-ng-worker.exe), then run uninstall.ps1 again.'
+    Write-Host 'Close jarvis-host.exe, JARVIS Settings, Echo (desktop-agent.exe) and any voice workers (tinyasr-worker.exe, espeak-ng-worker.exe, transcribe-worker.exe), then run uninstall.ps1 again.'
     exit 1
 }

@@ -17,16 +17,21 @@ if [[ "$(uname -s)" != "Linux" ]]; then
   exit 1
 fi
 
-# The release zip carries the voice workers, the English TinyASR model and the
-# Silero VAD model in voice/. The French model (fr-de.tzf) is not shipped.
-VOICE_FILES=(tinyasr-worker espeak-ng-worker en-ru-uk.tzf silero_vad.onnx)
+# The release zip carries the voice workers (TinyASR, eSpeak NG and the
+# transcribe.cpp worker), the English TinyASR model, the Silero VAD ONNX model
+# and the Silero VAD GGUF model used by transcribe-worker in voice/. The French
+# TinyASR model (fr-de.tzf) is not shipped; speech models are downloaded in
+# Settings -> Listening.
+VOICE_FILES=(tinyasr-worker espeak-ng-worker transcribe-worker en-ru-uk.tzf silero_vad.onnx silero-vad-v6.2-F32.gguf)
 declare -A VOICE_MODEL_HASHES=(
   ["en-ru-uk.tzf"]="78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69"
   ["silero_vad.onnx"]="f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+  ["silero-vad-v6.2-F32.gguf"]="0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6"
 )
 declare -A VOICE_MODEL_SIZES=(
   ["en-ru-uk.tzf"]=38257705
   ["silero_vad.onnx"]=2204103
+  ["silero-vad-v6.2-F32.gguf"]=1241056
 )
 
 sha256_file() {
@@ -224,10 +229,14 @@ install_doc README.txt README.txt
 install_doc ECHO-LICENSE ECHO-LICENSE echo/ECHO-LICENSE
 install_doc ECHO-GATE-LICENSE ECHO-GATE-LICENSE echo/third_party/echo-gate/LICENSE
 install_doc THIRD_PARTY.md THIRD_PARTY.md docs/THIRD_PARTY.md
+install_doc SBOM.md SBOM.md docs/SBOM.md
 install_doc ECHO.md ECHO.md packaging/ECHO.md
 install_doc TINYASR-LICENSE TINYASR-LICENSE packaging/licenses/TINYASR-LICENSE
 install_doc ESPEAK-NG-LICENSE ESPEAK-NG-LICENSE packaging/licenses/ESPEAK-NG-LICENSE
 install_doc SILERO-VAD-LICENSE SILERO-VAD-LICENSE packaging/licenses/SILERO-VAD-LICENSE
+install_doc APACHE-2.0-LICENSE APACHE-2.0-LICENSE packaging/licenses/APACHE-2.0-LICENSE
+install_doc CC-BY-4.0-LICENSE CC-BY-4.0-LICENSE packaging/licenses/CC-BY-4.0-LICENSE
+install_doc TRANSCRIBE-CPP-LICENSE TRANSCRIBE-CPP-LICENSE packaging/licenses/TRANSCRIBE-CPP-LICENSE
 
 # Copy the checked voice files beside the programs so jarvis-host finds them.
 if [[ "$COPY_VOICE" -eq 1 ]]; then
@@ -240,7 +249,7 @@ if [[ "$COPY_VOICE" -eq 1 ]]; then
     from="$VOICE_SOURCE/$name"
     to="$VOICE_DIR/$name"
     mode=0644
-    if [[ "$name" == "tinyasr-worker" || "$name" == "espeak-ng-worker" ]]; then
+    if [[ "$name" == "tinyasr-worker" || "$name" == "espeak-ng-worker" || "$name" == "transcribe-worker" ]]; then
       mode=0755
     fi
     if ! install -m "$mode" "$from" "$to"; then
@@ -266,7 +275,7 @@ if [[ "$COPY_VOICE" -eq 1 ]]; then
     echo "  installed $to"
   done
 else
-  echo "Voice files: this source install has no voice folder, so the workers and English model are not copied. Build them and pass their paths to jarvis-host, or use the Linux release zip."
+  echo "Voice files: this source install has no voice folder, so the workers and voice models are not copied. Build them (transcribe-worker needs CMake and a C++ compiler) and pass their paths to jarvis-host, or use the Linux release zip."
 fi
 
 # The desktop entry opens the native window; --open stays for browser debugging.
