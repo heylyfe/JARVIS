@@ -1613,4 +1613,21 @@ mod tests {
         core.allow_drafts(true);
         assert!(core.wants_drafts());
     }
+
+    #[test]
+    fn every_speech_choice_never_goes_deaf_when_its_model_is_missing() {
+        for choice in jarvis_settings::catalog::SPEECH_MODELS {
+            let dir = tempfile::tempdir().unwrap();
+            let settings = speech_settings(dir.path(), choice.id);
+            let plan = plan_speech(&settings, false, None);
+            assert!(plan.worker.is_none(), "{} should not start without its file", choice.id);
+            if choice.included {
+                assert!(plan.fallback.is_none(), "{} is always available", choice.id);
+            } else {
+                let note = plan.fallback.unwrap_or_else(|| panic!("{} has no fallback note", choice.id));
+                assert!(note.contains("TinyASR"), "{}: {note}", choice.id);
+                assert!(note.contains("not downloaded yet") || note.contains("incomplete"), "{}: {note}", choice.id);
+            }
+        }
+    }
 }
