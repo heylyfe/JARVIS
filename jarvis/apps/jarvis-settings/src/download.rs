@@ -2051,4 +2051,28 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), bytes);
         assert!(!part.exists());
     }
+
+    #[test]
+    fn speech_model_download_request_uses_the_pinned_catalog_link() {
+        let request = DownloadRequest::for_speech_model("cohere-transcribe-2-nano").unwrap();
+        assert_eq!(request.kind, DownloadKind::Speech);
+        assert_eq!(request.engine_id, "cohere-transcribe-2-nano");
+        assert_eq!(request.asset_name, "cohere-transcribe-2.0-nano-Q8_0.gguf");
+        assert_eq!(request.size, 527_797_280);
+        assert_eq!(
+            request.url,
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf"
+        );
+        assert_eq!(
+            request.digest.as_deref(),
+            Some("sha256:2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89")
+        );
+        assert_eq!(
+            DownloadManager::job_key(DownloadKind::Speech, "cohere-transcribe-2-nano"),
+            "speech:cohere-transcribe-2-nano"
+        );
+        let tiny = DownloadRequest::for_speech_model("tinyasr").unwrap_err();
+        assert!(tiny.contains("comes with JARVIS"));
+        assert!(DownloadRequest::for_speech_model("nope").is_err());
+    }
 }

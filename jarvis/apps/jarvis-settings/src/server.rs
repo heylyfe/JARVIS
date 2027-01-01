@@ -633,6 +633,9 @@ fn route(state: &AppState, method: &str, path: &str, body: &[u8]) -> ApiResponse
         ("POST", ["api", "import"]) => import_models(state, body),
         ("POST", ["api", "import", "remove"]) => forget_model(state, body),
         ("POST", ["api", "models", "remove"]) => remove_model(state, body),
+        ("POST", ["api", "speech"]) => set_speech(state, body),
+        ("POST", ["api", "speech", "remove"]) => speech_remove(state, body),
+        ("POST", ["api", "speech", id, "download"]) => speech_download(state, id),
         ("GET", ["api", "engines", id, "release"]) => engine_release(state, id),
         ("POST", ["api", "engines", id, "download"]) => engine_download(state, id, body),
         ("POST", ["api", "engines", id, "remove"]) => engine_remove(state, id),
@@ -1335,6 +1338,7 @@ fn download_cancel(state: &AppState, body: &[u8]) -> ApiResponse {
     } else {
         let kind = match body.get("kind").and_then(Value::as_str) {
             Some("model") => crate::download::DownloadKind::Model,
+            Some("speech") => crate::download::DownloadKind::Speech,
             Some("engine") | None => crate::download::DownloadKind::Engine,
             Some(other) => return fail(400, format!("Unknown download kind: {other}")),
         };
@@ -1549,6 +1553,188 @@ fn engine_remove(state: &AppState, engine_id: &str) -> ApiResponse {
         Ok(()) => ok(json!({ "ok": true, "removed": root })),
         Err(error) => fail(500, format!("Cannot remove {}: {error}", root.display())),
     }
+}
+
+/// What Settings shows in the Listening card and what JARVIS will use now.
+/// A missing, half-downloaded or damaged pick falls back to TinyASR in plain
+/// words, so the app never goes deaf.
+fn speech_snapshot(state: &AppState) -> Value {
+    let settings = state.settings_snapshot();
+    let models_dir = settings.models_dir.clone();
+    let chosen = catalog::speech_model(&settings.speech_model);
+    let chosen_ready = chosen.is_some_and(|choice| catalog::speech_model_ready(&models_dir, choice));
+    let (uses, message) = match chosen {
+        None => (
+            "tinyasr",
+            Some(format!(
+                "The saved speech model \"{}\" is not in the list. JARVIS listens with TinyASR until you pick another model.",
+                settings.speech_model
+            )),
+        ),
+        Some(choice) if choice.id == "tinyasr" || chosen_ready => (choice.id, None),
+        Some(choice) => match catalog::speech_model_problem(&models_dir, choice) {
+            Some(problem) => (
+                "tinyasr",
+                Some(format!(
+                    "{problem} JARVIS listens with TinyASR until then."
+                )),
+            ),
+            None => (
+                "tinyasr",
+                Some(format!(
+                    "{} is not downloaded yet. Download it to use it. JARVIS listens with TinyASR until then.",
+                    choice.name
+                )),
+            ),
+        },
+    };
+    let models: Vec<Value> = catalog::SPEECH_MODELS
+        .iter()
+        .map(|choice| {
+            let ready = catalog::speech_model_ready(&models_dir, choice);
+            let problem = catalog::speech_model_problem(&models_dir, choice);
+            let path = catalog::speech_model_path(&models_dir, choice);
+            let file_exists = path.as_ref().is_some_and(|path| path.is_file());
+            let job = state.downloads.speech_job(choice.id);
+            let mut value = serde_json::to_value(choice).unwrap_or(Value::Null);
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "size_text".to_string(),
+                    json!(if choice.included {
+                        "Included".to_string()
+                    } else {
+                        human_bytes(choice.size_bytes)
+                    }),
+                );
+                object.insert("downloaded".to_string(), json!(ready));
+                object.insert("selected".to_string(), json!(settings.speech_model == choice.id));
+                object.insert("problem".to_string(), json!(problem));
+                object.insert("path".to_string(), json!(path));
+                object.insert(
+                    "removable".to_string(),
+                    json!(!choice.included && file_exists && !job.as_ref().is_some_and(|job| job.active())),
+                );
+                object.insert(
+                    "download_job".to_string(),
+                    job.map(|job| serde_json::to_value(job).unwrap_or(Value::Null))
+                        .unwrap_or(Value::Null),
+                );
+            }
+            value
+        })
+        .collect();
+    let uses_name = catalog::speech_model(uses).map(|choice| choice.name).unwrap_or("TinyASR");
+    json!({
+        "model": settings.speech_model,
+        "uses": uses,
+        "uses_name": uses_name,
+        "fallback": uses != settings.speech_model.as_str() || message.is_some(),
+        "message": message,
+        "models": models,
+        "vad": catalog::SILERO_VAD,
+        "folder": models_dir.join("speech"),
+    })
+}
+
+fn set_speech(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let model_id = match body_text(&body, "model") {
+        Ok(id) => id,
+        Err(error) => return fail(400, error),
+    };
+    let Some(choice) = catalog::speech_model(&model_id) else {
+        return fail(400, format!("Unknown speech model: {model_id}"));
+    };
+    let result = update_settings(state, |settings| {
+        settings.speech_model = choice.id.to_string();
+        Ok(())
+    });
+    if let Err(error) = result {
+        return fail(400, error);
+    }
+    let speech = speech_snapshot(state);
+    let message = if let Some(note) = speech.get("message").and_then(Value::as_str) {
+        format!("Saved {}. {note}", choice.name)
+    } else if choice.included {
+        format!("Saved {}. JARVIS listens with {} after the next start.", choice.name, choice.name)
+    } else {
+        format!("Saved {}. JARVIS uses it from the next start.", choice.name)
+    };
+    ok(json!({
+        "ok": true,
+        "speech_model": choice.id,
+        "speech": speech,
+        "message": message,
+    }))
+}
+
+fn speech_download(state: &AppState, model_id: &str) -> ApiResponse {
+    let Some(choice) = catalog::speech_model(model_id) else {
+        return fail(404, format!("Unknown speech model: {model_id}"));
+    };
+    let request = match DownloadRequest::for_speech_model(choice.id) {
+        Ok(request) => request,
+        Err(error) => return fail(400, error),
+    };
+    match state.downloads.start(request) {
+        Ok(job) => ok(json!({ "ok": true, "job": job })),
+        Err(error) => fail(400, error),
+    }
+}
+
+fn speech_remove(state: &AppState, body: &[u8]) -> ApiResponse {
+    let body = match body_json(body) {
+        Ok(value) => value,
+        Err(error) => return fail(400, error),
+    };
+    let model_id = match body_text(&body, "model") {
+        Ok(id) => id,
+        Err(error) => return fail(400, error),
+    };
+    let Some(choice) = catalog::speech_model(&model_id) else {
+        return fail(404, format!("Unknown speech model: {model_id}"));
+    };
+    if choice.included {
+        return fail(
+            400,
+            format!("{} comes with JARVIS and has no separate file in the models folder.", choice.name),
+        );
+    }
+    if let Some(job) = state.downloads.speech_job(choice.id) {
+        if job.active() {
+            return fail(
+                400,
+                format!("{} is still downloading. Wait for it to finish or cancel the download first.", choice.name),
+            );
+        }
+    }
+    let models_dir = state.models_dir();
+    let Some(path) = catalog::speech_model_path(&models_dir, choice) else {
+        return fail(400, format!("{} has no file to remove.", choice.name));
+    };
+    let freed = match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        _ => return fail(400, format!("{} is not downloaded.", choice.name)),
+    };
+    if let Err(error) = std::fs::remove_file(&path) {
+        return fail(500, format!("Cannot remove {}: {error}", path.display()));
+    }
+    let speech = speech_snapshot(state);
+    let message = if let Some(note) = speech.get("message").and_then(Value::as_str) {
+        format!("Removed {}. {note}", choice.name)
+    } else {
+        format!("Removed {}. Freed {}.", choice.name, human_bytes(freed))
+    };
+    ok(json!({
+        "ok": true,
+        "freed_bytes": freed,
+        "freed_text": human_bytes(freed),
+        "speech": speech,
+        "message": message,
+    }))
 }
 
 fn snapshot(state: &AppState) -> Value {
@@ -1767,6 +1953,8 @@ fn snapshot(state: &AppState) -> Value {
             "main_quant": settings.main_quant
         },
         "active_engine": settings.active_engine,
+        "speech_model": settings.speech_model,
+        "speech": speech_snapshot(state),
         "watchdog": settings.watchdog,
         "quiet_hours": settings.quiet_hours,
         "vram_total_bytes": detected_vram,
@@ -3322,10 +3510,11 @@ mod tests {
         let html = ureq::get(&url).call().unwrap().into_string().unwrap();
         for id in [
             "id=\"brain\"",
-            "id=\"voice-language\"",
-            "French speech works",
-            "French listening does not work unless the French model pack is added",
-            "fr-de.tzf",
+            "id=\"listening\"",
+            "id=\"speech-list\"",
+            "Cohere Transcribe 2 Nano",
+            "Parakeet Ultra",
+            "cannot be told which language to expect",
             "id=\"echo\"",
             "id=\"echo-enabled\"",
             "id=\"echo-jobs\"",
@@ -5315,5 +5504,166 @@ os._exit(0)
         let job = wait_job_done(&server.base, "lfm3-1.7b");
         assert_eq!(job.asset_name, "LFM3-1.7B-Q4_K_M.gguf");
         assert!(job.message.contains("simulated network failure"), "{}", job.message);
+    }
+
+    #[test]
+    fn speech_snapshot_lists_five_models_and_falls_back_to_tinyasr_until_nano_is_downloaded() {
+        let server = start_test_server(None);
+        let (status, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["speech_model"], "cohere-transcribe-2-nano");
+        let speech = &state["speech"];
+        assert_eq!(speech["model"], "cohere-transcribe-2-nano");
+        assert_eq!(speech["uses"], "tinyasr");
+        assert_eq!(speech["fallback"], true);
+        assert!(speech["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cohere Transcribe 2 Nano is not downloaded yet"));
+        let models = speech["models"].as_array().unwrap();
+        assert_eq!(models.len(), 5);
+        let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            [
+                "cohere-transcribe-2-nano",
+                "cohere-transcribe-2",
+                "qwen3-asr-1.7b",
+                "parakeet-ultra",
+                "tinyasr"
+            ]
+        );
+        let nano = &models[0];
+        assert_eq!(nano["selected"], true);
+        assert_eq!(nano["downloaded"], false);
+        assert_eq!(nano["size_text"], "528 MB");
+        assert!(nano["url"]
+            .as_str()
+            .unwrap()
+            .contains("e964315c3683c5c767418452ccce0819f455ac11"));
+        let parakeet = &models[3];
+        assert_eq!(parakeet["supports_language"], false);
+        assert_eq!(parakeet["supports_french"], false);
+        assert!(parakeet["note"].as_str().unwrap().contains("French"));
+        let tiny = &models[4];
+        assert_eq!(tiny["included"], true);
+        assert_eq!(tiny["downloaded"], true);
+        assert_eq!(tiny["size_text"], "Included");
+        assert_eq!(speech["vad"]["file"], "silero-vad-v6.2-F32.gguf");
+        assert_eq!(speech["vad"]["size_bytes"], 1_241_056);
+    }
+
+    #[test]
+    fn choosing_tinyasr_has_no_fallback_and_choosing_half_a_model_falls_back_with_plain_words() {
+        let server = start_test_server(None);
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/speech",
+            Some(json!({"model": "tinyasr"})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["speech"]["uses"], "tinyasr");
+        assert_eq!(value["speech"]["fallback"], false);
+        assert_eq!(value["speech"]["message"], Value::Null);
+
+        // An unknown id is rejected and the saved choice stays.
+        let (status, _) = call(
+            &server.base,
+            "POST",
+            "/api/speech",
+            Some(json!({"model": "nope"})),
+        );
+        assert_eq!(status, 400);
+
+        // Pick Parakeet, then leave a half-downloaded file behind.
+        let (status, _) = call(
+            &server.base,
+            "POST",
+            "/api/speech",
+            Some(json!({"model": "parakeet-ultra"})),
+        );
+        assert_eq!(status, 200);
+        let models_dir = server.state.models_dir();
+        let path = catalog::speech_model_path(
+            &models_dir,
+            catalog::speech_model("parakeet-ultra").unwrap(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![0u8; 10]).unwrap();
+        let (status, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(status, 200);
+        assert_eq!(state["speech"]["uses"], "tinyasr");
+        assert_eq!(state["speech"]["fallback"], true);
+        let note = state["speech"]["message"].as_str().unwrap();
+        assert!(note.contains("incomplete or damaged"), "{note}");
+        assert!(note.contains("TinyASR"), "{note}");
+
+        // Remove deletes the broken file. The choice stays, so the note turns
+        // into "not downloaded yet" and JARVIS still uses TinyASR.
+        let (status, removed) = call(
+            &server.base,
+            "POST",
+            "/api/speech/remove",
+            Some(json!({"model": "parakeet-ultra"})),
+        );
+        assert_eq!(status, 200, "{removed}");
+        assert!(!path.exists());
+        assert_eq!(removed["speech"]["uses"], "tinyasr");
+        assert!(removed["speech"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not downloaded yet"));
+        // The choice survives a restart: a second server on the same files
+        // would read the saved value; check the saved file directly.
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&server.state.paths.config_file).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["speech_model"], "parakeet-ultra");
+    }
+
+    #[test]
+    fn speech_download_uses_pinned_link_and_rejects_tinyasr_and_unknown_ids() {
+        let server = start_test_server(None);
+        let (status, error) = call(
+            &server.base,
+            "POST",
+            "/api/speech/tinyasr/download",
+            None,
+        );
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("comes with JARVIS"));
+        let (status, _) = call(
+            &server.base,
+            "POST",
+            "/api/speech/nope/download",
+            None,
+        );
+        assert_eq!(status, 404);
+        // FailingClient makes the job fail, but the job proves the catalog
+        // request was accepted with kind "speech" and the pinned size.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/speech/cohere-transcribe-2-nano/download",
+            None,
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["job"]["kind"], "speech");
+        assert_eq!(value["job"]["engine_id"], "cohere-transcribe-2-nano");
+        assert_eq!(value["job"]["total"], 527_797_280u64);
+        let (status, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(status, 200);
+        let nano = &state["speech"]["models"][0];
+        assert_eq!(nano["download_job"]["kind"], "speech");
+        let (status, _) = call(
+            &server.base,
+            "POST",
+            "/api/downloads/cancel",
+            Some(json!({"kind": "speech", "id": "cohere-transcribe-2-nano"})),
+        );
+        assert!(status == 200 || status == 400);
     }
 }

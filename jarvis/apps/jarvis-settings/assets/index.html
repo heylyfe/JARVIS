@@ -165,9 +165,12 @@
       </div>
       <div class="slots" id="brain-slots"></div>
       <div class="card-list" id="model-list"></div>
-      <div class="card" id="voice-language">
-        <h3>Voice language</h3>
-        <p class="hint">French speech works: Jarvis can read answers aloud in French. French listening does not work unless the French model pack is added: the Windows zip has the English listening model only, not <code>fr-de.tzf</code>. Add the pack and start <code>jarvis-host</code> with <code>--tinyasr-french-model PATH</code> to listen in French. English listening works with the included model.</p>
+      <div class="card" id="listening">
+        <h3>Listening</h3>
+        <p class="hint">Choose the speech-to-text engine. Choices: Cohere Transcribe 2 Nano (default), Cohere Transcribe 2, Qwen3-ASR 1.7B, Parakeet Ultra and TinyASR. Silero VAD catches speech first, so silence never reaches a model, and the model gets the whole recording once.</p>
+        <p class="hint" id="speech-now"></p>
+        <div id="speech-list" class="card-list"></div>
+        <p class="hint">Downloads come from Hugging Face at a pinned revision and are checked for size and SHA-256 before they are saved in the <code>speech</code> folder inside your models folder. Silero VAD (<code>silero-vad-v6.2-F32.gguf</code>, 1.2 MB) ships in the <code>voice</code> folder. Parakeet Ultra cannot be told which language to expect, so it is not the French choice. If the chosen model or its worker is missing or broken, JARVIS listens with TinyASR and says so here and in the log.</p>
       </div>
     </section>
 
@@ -579,6 +582,13 @@
     <div id="setup-done" hidden>
       <p id="setup-done-summary"></p>
       <dl class="facts" id="setup-done-facts"></dl>
+      <div class="card" id="setup-speech" hidden>
+        <h3>Listening</h3>
+        <p class="hint" id="setup-speech-note"></p>
+        <div class="btn-row">
+          <button id="setup-speech-btn" class="btn secondary" type="button">Download Cohere Nano</button>
+        </div>
+      </div>
       <div id="setup-start-error" class="alert" hidden></div>
       <p class="hint" id="setup-running-note" hidden></p>
     </div>
