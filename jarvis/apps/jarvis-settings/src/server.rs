@@ -1563,6 +1563,12 @@ fn speech_snapshot(state: &AppState) -> Value {
     let models_dir = settings.models_dir.clone();
     let chosen = catalog::speech_model(&settings.speech_model);
     let chosen_ready = chosen.is_some_and(|choice| catalog::speech_model_ready(&models_dir, choice));
+    // The host writes this file when its worker fails at runtime, so Settings
+    // tells the same plain story as the log.
+    let host_note = std::fs::read_to_string(models_dir.join("speech-fallback.txt"))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
     let (uses, message) = match chosen {
         None => (
             "tinyasr",
@@ -1571,7 +1577,11 @@ fn speech_snapshot(state: &AppState) -> Value {
                 settings.speech_model
             )),
         ),
-        Some(choice) if choice.id == "tinyasr" || chosen_ready => (choice.id, None),
+        Some(choice) if choice.included => (choice.id, None),
+        Some(choice) if chosen_ready => match host_note {
+            Some(note) => ("tinyasr", Some(note)),
+            None => (choice.id, None),
+        },
         Some(choice) => match catalog::speech_model_problem(&models_dir, choice) {
             Some(problem) => (
                 "tinyasr",
@@ -1655,6 +1665,7 @@ fn set_speech(state: &AppState, body: &[u8]) -> ApiResponse {
     if let Err(error) = result {
         return fail(400, error);
     }
+    let _ = std::fs::remove_file(state.models_dir().join("speech-fallback.txt"));
     let speech = speech_snapshot(state);
     let message = if let Some(note) = speech.get("message").and_then(Value::as_str) {
         format!("Saved {}. {note}", choice.name)
@@ -1722,6 +1733,7 @@ fn speech_remove(state: &AppState, body: &[u8]) -> ApiResponse {
     if let Err(error) = std::fs::remove_file(&path) {
         return fail(500, format!("Cannot remove {}: {error}", path.display()));
     }
+    let _ = std::fs::remove_file(models_dir.join("speech-fallback.txt"));
     let speech = speech_snapshot(state);
     let message = if let Some(note) = speech.get("message").and_then(Value::as_str) {
         format!("Removed {}. {note}", choice.name)
@@ -5665,5 +5677,42 @@ os._exit(0)
             Some(json!({"kind": "speech", "id": "cohere-transcribe-2-nano"})),
         );
         assert!(status == 200 || status == 400);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_speech_fallback_note_shows_in_settings_and_clears_when_a_model_is_chosen() {
+        let server = start_test_server(None);
+        let models_dir = server.state.models_dir();
+        let nano = catalog::speech_model("cohere-transcribe-2-nano").unwrap();
+        let path = catalog::speech_model_path(&models_dir, nano).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(nano.size_bytes)
+            .unwrap();
+        std::fs::write(
+            models_dir.join("speech-fallback.txt"),
+            "cohere-transcribe-2-nano failed (broken model). JARVIS listens with TinyASR until the next start.",
+        )
+        .unwrap();
+        let (status, state) = call(&server.base, "GET", "/api/state", None);
+        assert_eq!(status, 200);
+        assert_eq!(state["speech"]["uses"], "tinyasr");
+        assert_eq!(state["speech"]["fallback"], true);
+        assert!(state["speech"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("broken model"));
+        // Picking TinyASR clears the host note.
+        let (status, value) = call(
+            &server.base,
+            "POST",
+            "/api/speech",
+            Some(json!({"model": "tinyasr"})),
+        );
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["speech"]["fallback"], false);
+        assert!(!models_dir.join("speech-fallback.txt").exists());
     }
 }
