@@ -8,9 +8,14 @@ answers (GPU use, game mode, weather on Windows) and Echo control. Nothing is
 sent to a cloud service.
 
 Current release: **Jarvis v0.3.13**. See [the v0.3.13 release notes](docs/RELEASE-NOTES-v0.3.13.md)
-for what changed. Both release zips carry the voice workers (TinyASR and eSpeak NG)
-and the English TinyASR and Silero VAD models in `voice/`, with pinned sizes and
-SHA-256 checks.
+for what changed. Both release zips carry the voice workers (TinyASR, eSpeak NG
+and the transcribe.cpp worker) and the English TinyASR and two Silero VAD models
+in `voice/`, with pinned sizes and SHA-256 checks. Choose the speech-to-text
+engine in **Settings → Brain → Listening**: Cohere Transcribe 2 Nano is the
+default and is downloaded there (about 528 MB); Cohere Transcribe 2,
+Qwen3-ASR 1.7B, Parakeet Ultra (English only) and TinyASR are the other choices.
+If a chosen model or worker is missing or broken, JARVIS listens with TinyASR
+and says so in Settings and in the log.
 
 Echo is a desktop agent from [deegolol/echo](https://github.com/deegolol/echo)
 (MIT licence) that shares Jarvis's settings, brain model and engine. Echo is
@@ -44,8 +49,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 Settings** to the Start menu. In Settings, the first-run setup asks for an
 engine, a model and a quant, downloads what is missing and starts the engine.
 Start the voice host with the included voice files (the Windows release zip
-carries the TinyASR and eSpeak NG workers and the English TinyASR model in
-`voice\`; `install.ps1` copies them to `%LOCALAPPDATA%\Jarvis\voice`):
+carries the TinyASR, eSpeak NG and transcribe.cpp workers and the TinyASR and
+Silero models in `voice\`; `install.ps1` copies them to `%LOCALAPPDATA%\Jarvis\voice`):
 
 ```powershell
 $J = "$env:LOCALAPPDATA\Jarvis"
@@ -56,13 +61,19 @@ $J = "$env:LOCALAPPDATA\Jarvis"
   --espeak-worker "$J\voice\espeak-ng-worker.exe"
 ```
 
-French speech works (eSpeak NG speaks French aloud), but French listening does
-not work unless the French pack is added: the included TinyASR model is
-English only. Add the separate `fr-de.tzf` pack and pass it with
-`--tinyasr-french-model` to listen in French (the pack is not in the zip). The
-workers and TinyASR model are GPL-3.0-or-later; Silero VAD is MIT (see
-`THIRD_PARTY.md`, `TINYASR-LICENSE`, `ESPEAK-NG-LICENSE` and
-`SILERO-VAD-LICENSE`). See [docs/TESTING-WINDOWS.md](docs/TESTING-WINDOWS.md)
+Those `--tinyasr-*` flags force TinyASR and override the speech model saved
+in Settings. Without them, `jarvis-host.exe run --enabled` finds the voice files
+in `%LOCALAPPDATA%\Jarvis\voice\` and uses the speech model picked in
+**Settings → Brain → Listening**. Cohere Transcribe 2 Nano (the default) listens
+in English and French; Cohere Transcribe 2 and Qwen3-ASR 1.7B also listen in
+French; Parakeet Ultra is English only because it cannot be told which language
+to expect. French speech works with eSpeak NG in all cases. TinyASR listening
+in French needs the optional `fr-de.tzf` pack and `--tinyasr-french-model`
+(not in the zip). The workers and TinyASR model are GPL-3.0-or-later; Silero
+VAD is MIT; the speech models are Apache-2.0 or CC-BY-4.0 and transcribe.cpp is
+MIT (see `THIRD_PARTY.md`, `SBOM.md`, `TINYASR-LICENSE`, `ESPEAK-NG-LICENSE`,
+`SILERO-VAD-LICENSE`, `APACHE-2.0-LICENSE`, `CC-BY-4.0-LICENSE` and
+`TRANSCRIBE-CPP-LICENSE`). See [docs/TESTING-WINDOWS.md](docs/TESTING-WINDOWS.md)
 for the checklist and [docs/JARVIS-VOICE-WINDOWS.md](docs/JARVIS-VOICE-WINDOWS.md)
 for model hashes. Select **Start engine** in Settings or the tray, and turn on
 **Settings → Echo** before running:
@@ -93,8 +104,8 @@ Settings** to the applications menu. Closing the native settings window stops
 running engines. In browser mode (`--open` or the fallback), Ctrl+C or a plain
 `kill` stops the settings server and any engine it started. In Settings, the first-run setup asks for an engine
 (Linux x64 llama.cpp works on CPU), a model and a quant, downloads them with
-size and SHA-256 checks, and starts the engine. `install.sh` checks the four
-`voice/` files (sizes and SHA-256 for both models) before copying anything,
+size and SHA-256 checks, and starts the engine. `install.sh` checks the six
+`voice/` files (sizes and SHA-256 for the three models) before copying anything,
 installs them to `~/.local/bin/voice`, and repairs a damaged installed copy on
 a repeat run. The Linux release host uses the real microphone and speaker
 through ALSA (native audio); it needs the ALSA runtime library
@@ -104,7 +115,8 @@ through ALSA (native audio); it needs the ALSA runtime library
 "$HOME/.local/bin/jarvis-host" run --enabled
 ```
 
-The host finds the four files in `~/.local/bin/voice` itself. Push-to-talk is
+The host finds the voice workers and models in `~/.local/bin/voice` itself and
+uses the speech model picked in **Settings → Brain → Listening**. Push-to-talk is
 on by default: press Enter in the host console to start listening, speak, and
 press Enter again to stop. You can also type commands at the prompt. For wake
 word mode, pass one or more reference WAV clips of the wake word (0.2 to 3 s):
@@ -269,13 +281,15 @@ cd echo/apps/desktop-agent && cargo build --locked
 ```
 
 On Linux, install `build-essential pkg-config`; `jarvis-window` needs
-`libwebkit2gtk-4.1-dev libgtk-3-dev libx11-dev`; `voice-transcribe` needs CMake;
-native audio needs `libasound2-dev`. Build the Linux host with
+`libwebkit2gtk-4.1-dev libgtk-3-dev libx11-dev`; `voice-transcribe` (the
+`transcribe-worker` program) needs CMake and a C++ compiler; native audio needs
+`libasound2-dev`. Build the Linux host with
 `cargo build --release --locked --features native-audio` (or run `install.sh`,
 which does this when the ALSA development files are present) and build the
-voice workers from `jarvis/services/voice-tinyasr` and
-`jarvis/services/voice-espeak`. The Windows host uses the Win32 APIs and
-the static C runtime in the release build. Tests and cross-platform notes are
+voice workers from `jarvis/services/voice-tinyasr`,
+`jarvis/services/voice-espeak` and `jarvis/services/voice-transcribe`. The
+Windows host and worker use the Win32 APIs and the static C runtime in the
+release build; the transcribe worker needs CMake and the MSVC C++ compiler. Tests and cross-platform notes are
 in [docs/](docs/) (start with [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md)
 and [docs/LINUX.md](docs/LINUX.md)).
 
@@ -284,6 +298,9 @@ and [docs/LINUX.md](docs/LINUX.md)).
 Echo crates come from [deegolol/echo](https://github.com/deegolol/echo) at
 pinned revision `7b57c7d4aa9463981968cca895da0ef5b35f9e6d`, under the MIT
 licence; `echo/third_party/echo-gate` is vendored from the same revision. See
-`echo/ECHO-LICENSE`, `echo/third_party/echo-gate/LICENSE` and
-`docs/THIRD_PARTY.md`. Jarvis and LyfeOS crates keep their own licence metadata
-and notices; no new licence is granted for crates marked `UNLICENSED`.
+`echo/ECHO-LICENSE`, `echo/third_party/echo-gate/LICENSE`,
+`docs/THIRD_PARTY.md` and `docs/SBOM.md`. Jarvis and LyfeOS crates keep their own
+licence metadata and notices; no new licence is granted for crates marked
+`UNLICENSED`. The speech models keep their own licences: Apache-2.0 for Cohere
+and Qwen, CC-BY-4.0 for Parakeet Ultra, GPL-3.0-or-later for TinyASR, and MIT
+for Silero VAD and transcribe.cpp. Speech models are not stored in Git.
