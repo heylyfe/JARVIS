@@ -39,8 +39,9 @@ for name in tinyasr-worker espeak-ng-worker transcribe-worker en-ru-uk.tzf siler
   printf 'voice\n' > "$VOICE_DIR/$name"
 done
 chmod +x "$VOICE_DIR/tinyasr-worker" "$VOICE_DIR/espeak-ng-worker" "$VOICE_DIR/transcribe-worker"
-for doc in README.txt ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md ECHO.md \
-  TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE; do
+for doc in README.txt ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md SBOM.md ECHO.md \
+  TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE APACHE-2.0-LICENSE \
+  CC-BY-4.0-LICENSE TRANSCRIBE-CPP-LICENSE; do
   printf 'doc\n' > "$DOC_DIR/$doc"
 done
 printf '[Desktop Entry]\n' > "$DESKTOP_FILE"

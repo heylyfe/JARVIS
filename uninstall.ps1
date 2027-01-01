@@ -44,7 +44,8 @@ $Items = @(
     'jarvis-settings.exe', 'jarvis-settings-window.exe', 'jarvis-host.exe',
     'jarvis-pill-demo.exe', 'desktop-agent.exe',
     'README.txt', 'ECHO-LICENSE', 'ECHO-GATE-LICENSE', 'THIRD_PARTY.md', 'ECHO.md',
-    'TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE'
+    'TINYASR-LICENSE', 'ESPEAK-NG-LICENSE', 'SILERO-VAD-LICENSE', 'APACHE-2.0-LICENSE',
+    'CC-BY-4.0-LICENSE', 'TRANSCRIBE-CPP-LICENSE', 'SBOM.md'
 )
 foreach ($name in $Items) {
     Remove-One (Join-Path $InstallDir $name)
