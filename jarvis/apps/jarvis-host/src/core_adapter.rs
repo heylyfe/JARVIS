@@ -75,6 +75,8 @@ pub struct HostCoreAdapter {
     screen_watcher: Option<ScreenWatcher>,
     rest_watcher: Option<ScreenWatcher>,
     at_rest: AtomicBool,
+    /// False for big speech models, so reading at pauses never delays the final text.
+    drafts: AtomicBool,
     cancel: CancelToken,
     next_request_id: AtomicU64,
 }
@@ -189,6 +191,7 @@ impl HostCoreAdapter {
             screen_watcher: None,
             rest_watcher: None,
             at_rest: AtomicBool::new(true),
+            drafts: AtomicBool::new(true),
             cancel: CancelToken::new(),
             next_request_id: AtomicU64::new(1),
         }
@@ -612,6 +615,12 @@ impl HostCoreAdapter {
         self.keeper.as_ref().is_some_and(ModelKeeper::resting)
     }
 
+    /// Lets the speech pipeline read drafts at pauses. Big speech models turn
+    /// this off: a slow draft would hold the worker and delay the final text.
+    pub fn allow_drafts(&self, allow: bool) {
+        self.drafts.store(allow, Ordering::Release);
+    }
+
     fn lock_core(&self) -> VoiceResult<MutexGuard<'_, JarvisCore>> {
         self.core
             .lock()
@@ -1005,7 +1014,7 @@ impl CoreAdapter for HostCoreAdapter {
     }
 
     fn wants_drafts(&self) -> bool {
-        !self.resting()
+        self.drafts.load(Ordering::Acquire) && !self.resting()
     }
 
     /// A pause in the person's words: Echo may already plan what they ask so

@@ -18,9 +18,10 @@ use jarvis_host::ConsoleTts;
 use jarvis_host::SilentAudioInput;
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::MockAsrProvider;
-#[cfg(feature = "native-audio")]
-use lyfe_voice::asr::ServedAsrProvider;
+use lyfe_voice::asr::{AsrCapabilities, AsrProvider, ServedAsrProvider};
 use lyfe_voice::contract::Language;
+use lyfe_voice::vad::AudioSegment;
+use lyfe_voice::{CancellationToken, Transcription, VoiceResult};
 #[cfg(feature = "native-audio")]
 use lyfe_voice::cpal_io::{CpalAudioInput, CpalAudioOutput};
 use lyfe_voice::io::{AudioInput, AudioOutput, NullAudioOutput};
@@ -44,10 +45,9 @@ use notifications_core::{FixedPresence, SystemPresence};
 use resource_engine::PolicyConfig;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
-#[cfg(feature = "native-audio")]
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -55,7 +55,6 @@ use resource_engine_bench::sensors::{SensorOptions, WindowsSensorSource};
 
 type AudioPair = (Arc<dyn AudioInput>, Arc<dyn AudioOutput>);
 
-#[cfg(feature = "native-audio")]
 const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
 
 enum Command {
@@ -311,11 +310,19 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     let hotkey = settings.push_to_talk_hotkey;
     let pill_config = settings.pill;
     #[cfg(feature = "native-audio")]
+    let voice_dir = tinyasr_worker
+        .parent()
+        .map(Path::to_path_buf)
+        .or_else(installed_voice_dir);
+    #[cfg(feature = "native-audio")]
     let asr = make_asr(
+        &options,
+        &settings.jarvis,
         &tinyasr_worker,
         &tinyasr_model,
         &tinyasr_vad,
-        options.tinyasr_french_model.as_deref(),
+        voice_dir.as_deref(),
+        &mut engines,
     );
     #[cfg(feature = "native-audio")]
     let espeak = make_tts(&espeak_worker)?;
@@ -350,6 +357,8 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     core.use_settings(options.settings.path.clone());
     core.use_jarvis_paths(&settings.jarvis_paths);
+    #[cfg(feature = "native-audio")]
+    core.allow_drafts(asr.drafts_allowed());
     #[cfg(not(windows))]
     core.ring_clock(daily_core::app::Config::for_user().clock_path());
     match model {
@@ -727,13 +736,237 @@ fn required_workers(options: &LiveOptions) -> Result<(PathBuf, PathBuf, PathBuf,
     }
 }
 
-#[cfg(feature = "native-audio")]
+const TRANSCRIBE_WORKER: &str = "transcribe-worker";
+const SPEECH_VAD_GGUF: &str = "silero-vad-v6.2-F32.gguf";
+const SPEECH_FALLBACK_FILE: &str = "speech-fallback.txt";
+const SPEECH_THREADS: &str = "4";
+
+struct SpeechPlan {
+    /// The worker program to run, or None to use TinyASR.
+    worker: Option<PathBuf>,
+    args: Vec<String>,
+    name: &'static str,
+    /// Plain words when the saved choice cannot run and TinyASR stands in.
+    fallback: Option<String>,
+    drafts: bool,
+}
+
+/// Picks the speech worker from the saved choice. A missing, half-downloaded
+/// or unknown model, or a worker or Silero VAD file that is not there, falls
+/// back to TinyASR with a plain message. `--tinyasr-*` flags force TinyASR.
+fn plan_speech(
+    jarvis: &jarvis_settings::settings::JarvisSettings,
+    tinyasr_override: bool,
+    voice_dir: Option<&Path>,
+) -> SpeechPlan {
+    let tiny = |fallback: Option<String>| SpeechPlan {
+        worker: None,
+        args: Vec::new(),
+        name: "tinyasr",
+        fallback,
+        drafts: true,
+    };
+    if tinyasr_override {
+        return tiny(None);
+    }
+    let Some(choice) = jarvis_settings::catalog::speech_model(&jarvis.speech_model) else {
+        return tiny(Some(format!(
+            "The saved speech model \"{}\" is not in the list. Falling back to TinyASR.",
+            jarvis.speech_model
+        )));
+    };
+    let drafts = choice.memory_gb <= jarvis_settings::catalog::PAUSE_DRAFT_MAX_MEMORY_GB;
+    if choice.included {
+        return SpeechPlan {
+            worker: None,
+            args: Vec::new(),
+            name: choice.id,
+            fallback: None,
+            drafts,
+        };
+    }
+    if let Some(problem) = jarvis_settings::catalog::speech_model_problem(&jarvis.models_dir, choice) {
+        return tiny(Some(format!("{problem} Falling back to TinyASR.")));
+    }
+    if !jarvis_settings::catalog::speech_model_ready(&jarvis.models_dir, choice) {
+        return tiny(Some(format!(
+            "{} is not downloaded yet. Falling back to TinyASR.",
+            choice.name
+        )));
+    }
+    let Some(dir) = voice_dir else {
+        return tiny(Some(format!(
+            "The voice folder was not found, so {} cannot start. Falling back to TinyASR.",
+            choice.name
+        )));
+    };
+    let worker = dir.join(TRANSCRIBE_WORKER);
+    if !worker.is_file() {
+        return tiny(Some(format!(
+            "{TRANSCRIBE_WORKER} is missing from {}, so {} cannot start. Falling back to TinyASR.",
+            dir.display(),
+            choice.name
+        )));
+    }
+    let vad = dir.join(SPEECH_VAD_GGUF);
+    if !vad.is_file() {
+        return tiny(Some(format!(
+            "{SPEECH_VAD_GGUF} is missing from {}, so {} cannot run without a silence gate. Falling back to TinyASR.",
+            dir.display(),
+            choice.name
+        )));
+    }
+    let Some(model) = jarvis_settings::catalog::speech_model_path(&jarvis.models_dir, choice) else {
+        return tiny(Some(format!(
+            "{} has no model file. Falling back to TinyASR.",
+            choice.name
+        )));
+    };
+    let args = vec![
+        "--model".to_string(),
+        model.to_string_lossy().into_owned(),
+        "--vad".to_string(),
+        vad.to_string_lossy().into_owned(),
+        "--threads".to_string(),
+        SPEECH_THREADS.to_string(),
+        "--serve".to_string(),
+    ];
+    SpeechPlan {
+        worker: Some(worker),
+        args,
+        name: choice.id,
+        fallback: None,
+        drafts,
+    }
+}
+
+/// The chosen speech worker with TinyASR behind it. If the worker fails to
+/// start or answer, JARVIS says so in the log and in Settings and listens
+/// with TinyASR instead of going deaf.
+struct HostSpeechAsr {
+    primary: Option<Arc<ServedAsrProvider>>,
+    tinyasr: Arc<ServedAsrProvider>,
+    primary_name: &'static str,
+    models_dir: PathBuf,
+    failed: AtomicBool,
+    drafts: bool,
+}
+
+impl HostSpeechAsr {
+    fn fallback_path(&self) -> PathBuf {
+        self.models_dir.join(SPEECH_FALLBACK_FILE)
+    }
+
+    fn note_fallback(&self, note: &str) {
+        eprintln!("jarvis-host: {note}");
+        let path = self.fallback_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, note);
+    }
+
+    fn clear_fallback_note(&self) {
+        let _ = std::fs::remove_file(self.fallback_path());
+    }
+
+    fn primary_failed(&self, error: impl std::fmt::Display) {
+        if !self.failed.swap(true, Ordering::SeqCst) {
+            self.note_fallback(&format!(
+                "{} failed ({error}). JARVIS listens with TinyASR until the next start.",
+                self.primary_name
+            ));
+        }
+    }
+
+    fn primary_active(&self) -> Option<&Arc<ServedAsrProvider>> {
+        self.primary
+            .as_ref()
+            .filter(|_| !self.failed.load(Ordering::SeqCst))
+    }
+
+    /// Starts the chosen worker, or TinyASR when the chosen one cannot run.
+    fn warm_up(&self) -> VoiceResult<()> {
+        if let Some(primary) = self.primary_active() {
+            match primary.warm_up() {
+                Ok(()) => {
+                    self.clear_fallback_note();
+                    return Ok(());
+                }
+                Err(error) => self.primary_failed(error),
+            }
+        }
+        self.tinyasr.warm_up()
+    }
+
+    /// Ends the workers and frees their memory until the next sentence.
+    fn rest(&self) {
+        if let Some(primary) = &self.primary {
+            primary.rest();
+        }
+        self.tinyasr.rest();
+    }
+
+    fn drafts_allowed(&self) -> bool {
+        self.drafts
+    }
+}
+
+impl AsrProvider for HostSpeechAsr {
+    fn name(&self) -> &str {
+        "jarvis-speech"
+    }
+
+    fn capabilities(&self) -> AsrCapabilities {
+        match self.primary_active() {
+            Some(primary) => primary.capabilities(),
+            None => self.tinyasr.capabilities(),
+        }
+    }
+
+    fn supported_languages(&self) -> Vec<Language> {
+        self.tinyasr.supported_languages()
+    }
+
+    fn transcribe(
+        &self,
+        segment: &AudioSegment,
+        language: Language,
+        cancel: &CancellationToken,
+        on_partial: &mut dyn FnMut(Transcription),
+    ) -> VoiceResult<Transcription> {
+        if let Some(primary) = self.primary_active() {
+            match primary.transcribe(segment, language, cancel, on_partial) {
+                Ok(transcription) => {
+                    self.clear_fallback_note();
+                    return Ok(transcription);
+                }
+                Err(error) => {
+                    if cancel.is_cancelled() {
+                        return Err(error);
+                    }
+                    self.primary_failed(error);
+                }
+            }
+        }
+        self.tinyasr.transcribe(segment, language, cancel, on_partial)
+    }
+}
+
 fn make_asr(
+    options: &LiveOptions,
+    jarvis: &jarvis_settings::settings::JarvisSettings,
     worker: &Path,
     model: &Path,
     vad: &Path,
-    french_model: Option<&Path>,
-) -> Arc<ServedAsrProvider> {
+    voice_dir: Option<&Path>,
+    engines: &mut Vec<PathBuf>,
+) -> Arc<HostSpeechAsr> {
+    let tinyasr_override = options.tinyasr_worker.is_some()
+        || options.tinyasr_model.is_some()
+        || options.tinyasr_vad.is_some()
+        || options.tinyasr_french_model.is_some();
+    let plan = plan_speech(jarvis, tinyasr_override, voice_dir);
     let mut args = vec![
         "--model".to_string(),
         model.to_string_lossy().into_owned(),
@@ -747,18 +980,45 @@ fn make_asr(
         "finished_recording".to_string(),
         "--serve".to_string(),
     ];
-    if let Some(model) = french_model {
+    if let Some(model) = &options.tinyasr_french_model {
         args.extend([
             "--french-model".to_string(),
             model.to_string_lossy().into_owned(),
         ]);
     }
-    Arc::new(ServedAsrProvider::new(
+    let tinyasr = Arc::new(ServedAsrProvider::new(
         "tinyasr-worker",
         worker,
         args,
         WORKER_TIMEOUT,
-    ))
+    ));
+    let primary = plan.worker.as_ref().map(|path| {
+        engines.push(path.clone());
+        Arc::new(ServedAsrProvider::new(
+            plan.name,
+            path,
+            plan.args.clone(),
+            WORKER_TIMEOUT,
+        ))
+    });
+    if let Some(note) = &plan.fallback {
+        eprintln!("jarvis-host: {note}");
+        let path = jarvis.models_dir.join(SPEECH_FALLBACK_FILE);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, note);
+    } else {
+        let _ = std::fs::remove_file(jarvis.models_dir.join(SPEECH_FALLBACK_FILE));
+    }
+    Arc::new(HostSpeechAsr {
+        primary,
+        tinyasr,
+        primary_name: plan.name,
+        models_dir: jarvis.models_dir.clone(),
+        failed: AtomicBool::new(false),
+        drafts: plan.drafts,
+    })
 }
 
 #[cfg(feature = "native-audio")]
@@ -1018,6 +1278,7 @@ fn usage() -> &'static str {
         "  jarvis-host mic-test [--settings PATH]\n",
         "  jarvis-host run --enabled --tinyasr-worker PATH --tinyasr-model PATH ",
         "--tinyasr-vad PATH --espeak-worker PATH [--tinyasr-french-model PATH] ",
+        "(--tinyasr-* flags force TinyASR and override the speech model saved in Settings) ",
         "[--game-allowlist FILE] [--vault-root DIR] [--wake-ref WAV ...] ",
         "[--language en|fr] [--settings PATH] ",
         "[--pocket-tts PATH --pocket-home DIR [--voice peter_yearsley]] ",
@@ -1035,6 +1296,7 @@ fn usage() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lyfe_voice::CoreAdapter;
 
     fn fake_jarvis(port: u16, gpu: Option<&str>) -> (HostSettings, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -1126,5 +1388,229 @@ mod tests {
             error.contains("--llama-server, --llama-model and --llama-key"),
             "{error}"
         );
+    }
+
+    fn speech_settings(dir: &Path, id: &str) -> jarvis_settings::settings::JarvisSettings {
+        let path = dir.join("Jarvis/speech-settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let value = serde_json::json!({
+            "version": 1,
+            "speech_model": id,
+            "models_dir": dir.join("Jarvis/models"),
+        });
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        load_host_settings(Some(path)).unwrap().jarvis
+    }
+
+    fn ready_speech_file(settings: &jarvis_settings::settings::JarvisSettings, id: &str) -> PathBuf {
+        let choice = jarvis_settings::catalog::speech_model(id).unwrap();
+        let path = jarvis_settings::catalog::speech_model_path(&settings.models_dir, choice).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_len(choice.size_bytes).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&path, b"x").unwrap();
+        }
+        path
+    }
+
+    fn voice_dir(dir: &Path, name: &str, worker: bool, vad: bool) -> PathBuf {
+        let voice = dir.join(name);
+        std::fs::create_dir_all(&voice).unwrap();
+        if worker {
+            std::fs::write(voice.join("transcribe-worker"), b"#!/bin/sh\n").unwrap();
+        }
+        if vad {
+            std::fs::write(voice.join("silero-vad-v6.2-F32.gguf"), b"vad").unwrap();
+        }
+        voice
+    }
+
+    #[test]
+    fn speech_choice_missing_or_half_downloaded_falls_back_to_tinyasr_with_plain_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = speech_settings(dir.path(), "cohere-transcribe-2-nano");
+        let plan = plan_speech(&settings, false, None);
+        assert!(plan.worker.is_none());
+        assert!(plan.drafts);
+        let note = plan.fallback.unwrap();
+        assert!(note.contains("Cohere Transcribe 2 Nano is not downloaded yet"), "{note}");
+        assert!(note.contains("TinyASR"), "{note}");
+
+        // A half-downloaded file is never used.
+        let path = ready_speech_file(&settings, "cohere-transcribe-2-nano");
+        std::fs::File::options().write(true).open(&path).unwrap().set_len(100).unwrap();
+        let plan = plan_speech(&settings, false, Some(&voice_dir(dir.path(), "voice-ok", true, true)));
+        assert!(plan.worker.is_none());
+        let note = plan.fallback.unwrap();
+        assert!(note.contains("incomplete or damaged"), "{note}");
+        assert!(note.contains("TinyASR"), "{note}");
+    }
+
+    #[test]
+    fn speech_choice_without_worker_or_silero_vad_falls_back_to_tinyasr() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = speech_settings(dir.path(), "cohere-transcribe-2-nano");
+        ready_speech_file(&settings, "cohere-transcribe-2-nano");
+        let no_worker = voice_dir(dir.path(), "voice-no-worker", false, true);
+        let plan = plan_speech(&settings, false, Some(&no_worker));
+        assert!(plan.worker.is_none());
+        let note = plan.fallback.unwrap();
+        assert!(note.contains("transcribe-worker"), "{note}");
+        assert!(note.contains("TinyASR"), "{note}");
+        let no_vad = voice_dir(dir.path(), "voice-no-vad", true, false);
+        let plan = plan_speech(&settings, false, Some(&no_vad));
+        assert!(plan.worker.is_none());
+        let note = plan.fallback.unwrap();
+        assert!(note.contains("silero-vad-v6.2-F32.gguf"), "{note}");
+        assert!(note.contains("TinyASR"), "{note}");
+    }
+
+    #[test]
+    fn speech_unknown_choice_and_tinyasr_choice_are_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = speech_settings(dir.path(), "nope");
+        let plan = plan_speech(&settings, false, None);
+        assert!(plan.worker.is_none());
+        assert!(plan.fallback.unwrap().contains("not in the list"));
+        let settings = speech_settings(dir.path(), "tinyasr");
+        let plan = plan_speech(&settings, false, None);
+        assert!(plan.worker.is_none());
+        assert!(plan.fallback.is_none());
+        assert!(plan.drafts);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ready_speech_model_uses_transcribe_worker_with_silero_and_big_models_skip_pause_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = speech_settings(dir.path(), "parakeet-ultra");
+        let model = ready_speech_file(&settings, "parakeet-ultra");
+        let voice = voice_dir(dir.path(), "voice-ok", true, true);
+        let options = LiveOptions::default();
+        let mut engines = Vec::new();
+        let asr = make_asr(
+            &options,
+            &settings,
+            Path::new("/bin/true"),
+            Path::new("/dev/null"),
+            Path::new("/dev/null"),
+            Some(&voice),
+            &mut engines,
+        );
+        assert_eq!(engines, vec![voice.join("transcribe-worker")]);
+        assert!(asr.primary.is_some());
+        assert!(asr.drafts_allowed(), "Parakeet at 1.2 GB may still read drafts");
+        let plan = plan_speech(&settings, false, Some(&voice));
+        assert_eq!(plan.worker.unwrap(), voice.join("transcribe-worker"));
+        assert_eq!(plan.name, "parakeet-ultra");
+        assert!(plan.args.contains(&"--serve".to_string()));
+        assert!(plan.args.contains(&model.to_string_lossy().into_owned()));
+        assert!(plan.args.contains(&voice.join("silero-vad-v6.2-F32.gguf").to_string_lossy().into_owned()));
+        assert!(plan.fallback.is_none());
+        // Nano keeps pause drafts; Cohere 2 and Qwen 3 skip them.
+        let nano = speech_settings(dir.path(), "cohere-transcribe-2-nano");
+        ready_speech_file(&nano, "cohere-transcribe-2-nano");
+        assert!(plan_speech(&nano, false, Some(&voice)).drafts);
+        let cohere2 = speech_settings(dir.path(), "cohere-transcribe-2");
+        ready_speech_file(&cohere2, "cohere-transcribe-2");
+        let plan = plan_speech(&cohere2, false, Some(&voice));
+        assert!(plan.worker.is_some());
+        assert!(!plan.drafts);
+        let qwen = speech_settings(dir.path(), "qwen3-asr-1.7b");
+        ready_speech_file(&qwen, "qwen3-asr-1.7b");
+        let plan = plan_speech(&qwen, false, Some(&voice));
+        assert!(plan.worker.is_some());
+        assert!(!plan.drafts);
+        // --tinyasr-* flags override the saved choice.
+        let forced = LiveOptions {
+            tinyasr_worker: Some(PathBuf::from("/x/tinyasr-worker")),
+            ..Default::default()
+        };
+        let mut engines = Vec::new();
+        let asr = make_asr(
+            &forced,
+            &settings,
+            Path::new("/bin/true"),
+            Path::new("/dev/null"),
+            Path::new("/dev/null"),
+            Some(&voice),
+            &mut engines,
+        );
+        assert!(asr.primary.is_none());
+        assert!(engines.is_empty());
+        assert!(!dir.path().join("Jarvis/models/speech-fallback.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failing_speech_worker_falls_back_to_tinyasr_logs_and_writes_the_settings_note() {
+        use lyfe_voice::vad::SegmentEndReason;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = speech_settings(dir.path(), "cohere-transcribe-2-nano");
+        let models = settings.models_dir.clone();
+        let segment = AudioSegment {
+            id: 7,
+            samples: vec![0.1; 160],
+            sample_rate: 16_000,
+            start_sample: 0,
+            end_sample: 160,
+            reason: SegmentEndReason::EndOfStream,
+        };
+        let primary = ServedAsrProvider::new(
+            "cohere-transcribe-2-nano",
+            "/bin/sh",
+            vec![
+                "-c".to_string(),
+                r#"while read -r line; do echo '{"error":"broken model"}'; done"#.to_string(),
+            ],
+            WORKER_TIMEOUT,
+        );
+        let tinyasr = ServedAsrProvider::new(
+            "tinyasr-worker",
+            "/bin/sh",
+            vec![
+                "-c".to_string(),
+                r#"while read -r line; do echo '{"text":"hello from tiny"}'; done"#.to_string(),
+            ],
+            WORKER_TIMEOUT,
+        );
+        let asr = HostSpeechAsr {
+            primary: Some(Arc::new(primary)),
+            tinyasr: Arc::new(tinyasr),
+            primary_name: "cohere-transcribe-2-nano",
+            models_dir: models.clone(),
+            failed: AtomicBool::new(false),
+            drafts: true,
+        };
+        let cancel = CancellationToken::new();
+        let heard = asr
+            .transcribe(&segment, Language::English, &cancel, &mut |_| {})
+            .unwrap();
+        assert_eq!(heard.text, "hello from tiny");
+        assert!(asr.failed.load(Ordering::SeqCst));
+        let note = std::fs::read_to_string(models.join("speech-fallback.txt")).unwrap();
+        assert!(note.contains("cohere-transcribe-2-nano failed"), "{note}");
+        assert!(note.contains("broken model"), "{note}");
+        assert!(note.contains("TinyASR"), "{note}");
+        // The broken worker is not started again; TinyASR answers.
+        let again = asr
+            .transcribe(&segment, Language::French, &cancel, &mut |_| {})
+            .unwrap();
+        assert_eq!(again.text, "hello from tiny");
+    }
+
+    #[test]
+    fn host_can_turn_pause_drafts_off() {
+        let core = HostCoreAdapter::new().unwrap();
+        assert!(core.wants_drafts());
+        core.allow_drafts(false);
+        assert!(!core.wants_drafts());
+        core.allow_drafts(true);
+        assert!(core.wants_drafts());
     }
 }
