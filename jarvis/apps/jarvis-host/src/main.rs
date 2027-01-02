@@ -1406,15 +1406,10 @@ mod tests {
         let choice = jarvis_settings::catalog::speech_model(id).unwrap();
         let path = jarvis_settings::catalog::speech_model_path(&settings.models_dir, choice).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        {
-            let file = std::fs::File::create(&path).unwrap();
-            file.set_len(choice.size_bytes).unwrap();
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&path, b"x").unwrap();
-        }
+        // Make a file of the expected size on every platform. Windows may
+        // report a file of the wrong size as incomplete or damaged.
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(choice.size_bytes).unwrap();
         path
     }
 
