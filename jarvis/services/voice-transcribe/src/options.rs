@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 pub const USAGE: &str = concat!(
-    "transcribe-worker --model MODEL.gguf --vad SILERO.gguf [--threads N] [--backend cpu|vulkan]\n",
-    "Speaks the LyfeOS voice protocol on stdin/stdout. Reads local files only."
+    "transcribe-worker --model MODEL.gguf --vad SILERO.gguf [--threads N] [--backend cpu|vulkan] [--serve]\n",
+    "Speaks the LyfeOS voice protocol on stdin/stdout, or with --serve reads one JSON request a line\n",
+    "and answers each with one JSON line. Reads local files only."
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +18,8 @@ pub struct Options {
     pub vad: PathBuf,
     pub threads: i32,
     pub backend: Backend,
+    /// Keeps the model loaded and reads one JSON request a line.
+    pub serve: bool,
 }
 
 /// Returns `None` when help was asked for.
@@ -24,6 +27,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, 
     let (mut model, mut vad) = (None, None);
     let mut threads = 4;
     let mut backend = Backend::Cpu;
+    let mut serve = false;
     while let Some(argument) = args.next() {
         let mut value = || {
             args.next()
@@ -48,6 +52,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, 
                     }
                 }
             }
+            "--serve" => serve = true,
             "--help" | "-h" => return Ok(None),
             _ => return Err(format!("unknown argument {argument:?}\n{USAGE}")),
         }
@@ -57,6 +62,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, 
         vad: vad.ok_or("--vad is required")?,
         threads,
         backend,
+        serve,
     }))
 }
 
@@ -72,6 +78,8 @@ mod tests {
     fn cpu_is_the_default_and_vulkan_is_explicit() {
         let options = parse_line("--model m.gguf --vad v.gguf").unwrap().unwrap();
         assert_eq!((options.backend, options.threads), (Backend::Cpu, 4));
+        assert!(!options.serve);
+        assert!(parse_line("--model m --vad v --serve").unwrap().unwrap().serve);
         let options = parse_line("--model m --vad v --threads 6 --backend vulkan")
             .unwrap()
             .unwrap();

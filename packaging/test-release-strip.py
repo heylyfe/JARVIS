@@ -23,6 +23,7 @@ for name in (
     "jarvis-host",
     "tinyasr-worker",
     "espeak-ng-worker",
+    "transcribe-worker",
 ):
     if f"install -m 0755 target/release/{name} \"$stage" not in workflow:
         raise AssertionError(f"{name} is not copied from target/release into the Linux zip")

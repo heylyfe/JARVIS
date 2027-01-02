@@ -282,6 +282,7 @@ name = "voice-transcribe-worker"
 version = "0.1.0"
 dependencies = [
  "lyfe-voice",
+ "serde_json",
  "transcribe-cpp",
 ]
 

@@ -376,7 +376,7 @@ Do not ship a local zip unless it was built from the final `main` commit and con
 
 ## 5. Do not touch
 
-- **No `fr-de.tzf` anywhere.** Do not put `fr-de.tzf` in a commit, a stage folder, a zip, an upload, or a release. The only voice model files in the release are `voice/en-ru-uk.tzf` and `voice/silero_vad.onnx`, plus the two voice workers. The release workflow rejects `voice/fr-de.tzf`. On Windows after install, `Test-Path "$J\voice\fr-de.tzf"` must be `False`.
+- **No `fr-de.tzf` anywhere.** Do not put `fr-de.tzf` in a commit, a stage folder, a zip, an upload, or a release. The voice files in the release are `voice/en-ru-uk.tzf`, `voice/silero_vad.onnx`, `voice/silero-vad-v6.2-F32.gguf` and the three voice workers (`tinyasr-worker`, `espeak-ng-worker`, `transcribe-worker`). The release workflow rejects `voice/fr-de.tzf`. On Windows after install, `Test-Path "$J\voice\fr-de.tzf"` must be `False`.
 - **No version change before the tag.** PR #8 already sets the version to v0.3.13 and updates the README and packaging text. Do not edit version numbers in Cargo files, README files, or packaging files before tagging. The tag must be `v0.3.13` and must match the manifests and the first line of both README files. The release workflow checks this.
 - **No push to `main`.** Do not push directly to `main`. Merge each PR through GitHub in the order above. Do not merge anything else into `main` while this stack is being merged.
 

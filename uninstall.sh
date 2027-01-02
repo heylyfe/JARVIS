@@ -13,7 +13,7 @@ SETTINGS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/Jarvis"
 FAILED=0
 
 hint_for() {
-  echo "Close jarvis-host, JARVIS Settings, Echo (desktop-agent) and any voice workers (tinyasr-worker, espeak-ng-worker), then run uninstall.sh again."
+  echo "Close jarvis-host, JARVIS Settings, Echo (desktop-agent) and any voice workers (tinyasr-worker, espeak-ng-worker, transcribe-worker), then run uninstall.sh again."
 }
 
 remove_file() {
@@ -82,7 +82,7 @@ if [[ ! -e "$DESKTOP_FILE" && ! -L "$DESKTOP_FILE" ]] && command -v update-deskt
 fi
 
 # Notices, licences and readme copied beside the Jarvis data, when installed.
-for doc in README.txt ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md ECHO.md TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE; do
+for doc in README.txt ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md SBOM.md ECHO.md TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE APACHE-2.0-LICENSE CC-BY-4.0-LICENSE TRANSCRIBE-CPP-LICENSE; do
   if [[ -e "$DOC_DIR/$doc" || -L "$DOC_DIR/$doc" ]]; then
     remove_file "doc $doc" "$DOC_DIR/$doc"
   fi

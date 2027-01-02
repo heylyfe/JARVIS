@@ -8,10 +8,10 @@ From a release zip (the built programs, `install.sh`, `uninstall.sh` and the `vo
 bash ./install.sh
 ```
 
-The release zip carries the native-audio host, the TinyASR and eSpeak workers, `voice/en-ru-uk.tzf` and `voice/silero_vad.onnx`. `install.sh` checks the two models by size and SHA-256 and checks both workers are present and non-empty before it copies anything. The French model `fr-de.tzf` is not in the zip.
+The release zip carries the native-audio host, the TinyASR, eSpeak and transcribe.cpp workers, and `voice/en-ru-uk.tzf`, `voice/silero_vad.onnx` and `voice/silero-vad-v6.2-F32.gguf`. `install.sh` checks the three models by size and SHA-256 and checks the three workers are present and non-empty before it copies anything. The French TinyASR model `fr-de.tzf` is not in the zip; the default speech model Cohere Transcribe 2 Nano is downloaded in Settings → Brain → Listening.
 
 From a source checkout it builds the programs first, so it needs Rust 1.85 or newer. If Rust is missing, the script prints the exact install command:
-`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`. You also need a C compiler and `pkg-config` (`build-essential pkg-config` on Debian/Ubuntu). Install ALSA development files (`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora, `alsa-lib` on Arch) so the host is built with real microphone and speaker support; without them the script builds the console-only host. To build the native window helper, install WebKitGTK and GTK 3 development files too (`libwebkit2gtk-4.1-dev libgtk-3-dev` on Debian/Ubuntu); without them `install.sh` skips the helper and the settings screen opens in the browser.
+`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`. You also need a C compiler and `pkg-config` (`build-essential pkg-config` on Debian/Ubuntu), and CMake plus a C++ compiler to build `transcribe-worker` (`cmake` and `g++` on Debian/Ubuntu). Install ALSA development files (`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora, `alsa-lib` on Arch) so the host is built with real microphone and speaker support; without them the script builds the console-only host. To build the native window helper, install WebKitGTK and GTK 3 development files too (`libwebkit2gtk-4.1-dev libgtk-3-dev` on Debian/Ubuntu); without them `install.sh` skips the helper and the settings screen opens in the browser.
 
 On a machine running the release zip, the only audio package needed is the `libasound2` runtime library (`libasound2t64` on newer Debian/Ubuntu, `alsa-lib` on Fedora/Arch). If it is missing, `~/.local/bin/jarvis-host` stops at once and prints the install command for your distribution.
 
@@ -31,14 +31,14 @@ To use voice, start the host with its voice files found automatically in `~/.loc
 ~/.local/bin/jarvis-host run --enabled
 ```
 
-On Linux, Enter toggles push-to-talk in the console. Add `--wake-ref /path/to/jarvis.wav` to listen for a wake word instead. The four explicit worker flags (`--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad`, `--espeak-worker`) still work for source builds or other files. `jarvis-host.bin` is the real native-audio program and `jarvis-host` is the launcher that checks for `libasound`.
+On Linux, Enter toggles push-to-talk in the console. Add `--wake-ref /path/to/jarvis.wav` to listen for a wake word instead. The host picks the speech worker from the model saved in **Settings → Brain → Listening** and uses the TinyASR, eSpeak and transcribe.cpp files in `~/.local/bin/voice` automatically. The explicit `--tinyasr-worker`, `--tinyasr-model`, `--tinyasr-vad` and `--espeak-worker` flags still work for source builds or other files, and passing any `--tinyasr-*` flag forces TinyASR. `jarvis-host.bin` is the real native-audio program and `jarvis-host` is the launcher that checks for `libasound`.
 
 The tray icon is Windows-first; on Linux the app has no tray icon and closing the window stops running engines and exits.
 
 ## Where things live
 
 - Binaries: `~/.local/bin/jarvis-settings`, `~/.local/bin/jarvis-settings-window`, `~/.local/bin/jarvis-host` (launcher), `~/.local/bin/jarvis-host.bin` (native-audio program), `~/.local/bin/jarvis-pill-demo`, `~/.local/bin/desktop-agent`.
-- Voice files: `~/.local/bin/voice/tinyasr-worker`, `espeak-ng-worker`, `en-ru-uk.tzf`, `silero_vad.onnx`.
+- Voice files: `~/.local/bin/voice/tinyasr-worker`, `espeak-ng-worker`, `transcribe-worker`, `en-ru-uk.tzf`, `silero_vad.onnx`, `silero-vad-v6.2-F32.gguf`. Speech models downloaded in Settings go to `~/.local/share/Jarvis/models/speech` (or `$XDG_DATA_HOME/Jarvis/models/speech`). A fallback note from the host is written to `speech-fallback.txt` in the models folder.
 - Readme and notices (when installed from the release zip): `~/.local/share/Jarvis/docs`.
 - Desktop entry: `~/.local/share/applications/jarvis.desktop` (or `$XDG_DATA_HOME/applications/jarvis.desktop`).
 - Autostart entry (when the Start-up switch is on): `~/.config/autostart/jarvis-settings.desktop` (or `$XDG_CONFIG_HOME/autostart/jarvis-settings.desktop`).

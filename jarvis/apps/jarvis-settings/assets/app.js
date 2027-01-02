@@ -151,6 +151,7 @@
     renderEchoJobs();
     setupOnState();
     renderBrain();
+    renderSpeech();
     renderEngines();
     populateOtherSettings();
     renderFolder();
@@ -391,6 +392,80 @@
       );
     }).join('');
     if (changed('models', modelsHtml)) $('model-list').innerHTML = modelsHtml;
+  }
+
+  /* ---------- listening / speech models ---------- */
+
+  function speechJobText(job) {
+    if (!job) return '';
+    if (job.phase === 'downloading') return 'Downloading ' + job.asset_name + ' — ' + Math.round(Number(job.percent) || 0) + '% (' + humanBytes(job.bytes) + ' of ' + humanBytes(job.total) + ')';
+    if (job.phase === 'verifying') return 'Checking size and SHA-256…';
+    if (job.phase === 'extracting') return job.message || 'Saving the model file…';
+    if (job.phase === 'cancelling') return 'Cancelling…';
+    if (job.phase === 'error') return job.message || 'Download failed.';
+    return job.message || '';
+  }
+
+  function renderSpeech() {
+    const speech = S.speech || { models: [] };
+    const now = speech.fallback
+      ? (speech.message || 'JARVIS listens with TinyASR.')
+      : 'JARVIS listens with ' + (speech.uses_name || 'TinyASR') + '.';
+    setText('speech-now', now);
+    const html = (speech.models || []).map((model) => {
+      const job = model.download_job;
+      const active = job && (job.phase === 'downloading' || job.phase === 'verifying' || job.phase === 'extracting' || job.phase === 'cancelling');
+      const failed = job && job.phase === 'error';
+      const languageText = model.supports_french
+        ? 'English and French'
+        : (model.supports_language ? 'English only' : 'Language not selectable; English only');
+      const chips = [
+        'Size ' + model.size_text,
+        'Memory ~' + model.memory_text,
+        'Licence: ' + model.license,
+        languageText
+      ].map((chip) => '<span class="chip">' + esc(chip) + '</span>').join('');
+      const pills = [];
+      if (model.selected) pills.push('<span class="pill accent">Chosen</span>');
+      if (speech.uses === model.id) pills.push('<span class="pill ok">In use now</span>');
+      if (model.downloaded && !model.included) pills.push('<span class="pill ok">Downloaded</span>');
+      if (model.included) pills.push('<span class="pill">Included</span>');
+      if (model.problem) pills.push('<span class="pill danger">Incomplete</span>');
+      let buttons = '';
+      if (model.selected) {
+        buttons += '<button type="button" class="btn primary" disabled>Chosen ✓</button>';
+      } else {
+        buttons += '<button type="button" class="btn secondary" data-action="speech-use" data-model="' + esc(model.id) + '">Use</button>';
+      }
+      if (!model.included) {
+        if (active) {
+          buttons += ' <button type="button" class="btn ghost" data-action="speech-cancel" data-model="' + esc(model.id) + '">Cancel</button>';
+        } else {
+          const label = failed ? 'Retry download' : (model.downloaded ? 'Download again' : 'Download');
+          const cls = failed ? 'btn primary' : 'btn secondary';
+          buttons += ' <button type="button" class="' + cls + '" data-action="speech-download" data-model="' + esc(model.id) + '">' + label + '</button>';
+        }
+        if (model.removable) {
+          buttons += ' <button type="button" class="btn danger" data-action="speech-remove" data-model="' + esc(model.id) + '">Remove</button>';
+        }
+      }
+      const jobText = job ? speechJobText(job) : '';
+      return (
+        '<article class="card model-card' + (model.selected ? ' selected' : '') + '">' +
+          '<div>' +
+            '<div class="model-title"><h3>' + esc(model.name) + '</h3>' + pills.join('') + '</div>' +
+            '<p class="model-summary">' + esc(model.summary) + '</p>' +
+            '<div class="chips">' + chips + '</div>' +
+            '<p class="hint">' + esc(model.note) + '</p>' +
+            (model.problem ? '<p class="alert">' + esc(model.problem) + '</p>' : '') +
+            (jobText ? '<p class="hint">' + esc(jobText) + '</p>' : '') +
+            (model.downloaded && !model.included && job && job.phase === 'done' ? '<p class="hint">' + esc(job.message || '') + '</p>' : '') +
+          '</div>' +
+          '<div class="model-actions">' + buttons + '</div>' +
+        '</article>'
+      );
+    }).join('');
+    if (changed('speech-list', html)) $('speech-list').innerHTML = html;
   }
 
   /* ---------- engines ---------- */
@@ -1577,6 +1652,17 @@
       ['Settings file', S.paths.settings_file]
     ];
     $('setup-done-facts').innerHTML = facts.map((fact) => '<div><dt>' + esc(fact[0]) + '</dt><dd>' + esc(fact[1]) + '</dd></div>').join('');
+    const speech = S.speech || {};
+    const nano = (speech.models || []).find((model) => model.id === 'cohere-transcribe-2-nano') || null;
+    const speechCard = $('setup-speech');
+    if (nano && !nano.downloaded) {
+      speechCard.hidden = false;
+      $('setup-speech-note').textContent = 'Cohere Transcribe 2 Nano is the default speech model (' + nano.size_text + ', about ' + nano.memory_text + ' memory). It listens in English and French. Download it now, or later in Settings in Brain → Listening. Until then JARVIS listens with TinyASR.';
+      $('setup-speech-btn').disabled = false;
+      $('setup-speech-btn').textContent = 'Download Cohere Nano (' + nano.size_text + ')';
+    } else {
+      speechCard.hidden = true;
+    }
   }
 
   async function startJarvisFromSetup() {
@@ -1890,6 +1976,37 @@
         note((engine ? engine.name : id) + (action === 'engine-start' ? ' start requested. The log shows what happens.' : ' stopped.'));
       } catch (error) { note(error.message, 'error'); }
       await refresh(true);
+    } else if (action === 'speech-use') {
+      target.disabled = true;
+      try {
+        const result = await api('/api/speech', { method: 'POST', body: { model: target.dataset.model } });
+        note(result.message || 'Speech model saved.');
+      } catch (error) { note(error.message, 'error'); target.disabled = false; }
+      await refresh(true);
+    } else if (action === 'speech-download') {
+      target.disabled = true;
+      try {
+        await api('/api/speech/' + encodeURIComponent(target.dataset.model) + '/download', { method: 'POST' });
+        note('Download started. Progress is shown in Listening.');
+      } catch (error) { note(error.message, 'error'); target.disabled = false; }
+      await refresh(true);
+    } else if (action === 'speech-cancel') {
+      target.disabled = true;
+      try {
+        await api('/api/downloads/cancel', { method: 'POST', body: { kind: 'speech', id: target.dataset.model } });
+        note('Cancelling download…');
+      } catch (error) { note(error.message, 'error'); }
+      await refresh(true);
+    } else if (action === 'speech-remove') {
+      const speech = S.speech || {};
+      const model = (speech.models || []).find((item) => item.id === target.dataset.model);
+      if (!model) return;
+      if (!window.confirm('Remove ' + model.name + ' (' + model.size_text + ') from disk?\n\n' + (model.path || '') + '\n\nThis frees space. You can download it again later.')) return;
+      try {
+        const result = await api('/api/speech/remove', { method: 'POST', body: { model: model.id } });
+        note(result.message || (model.name + ' removed.'));
+      } catch (error) { note(error.message, 'error'); }
+      await refresh(true);
     } else if (action === 'model-download') {
       const id = target.dataset.model;
       const quant = target.dataset.quant;
@@ -2168,6 +2285,22 @@
     document.querySelectorAll('[data-setup-quant]').forEach((card) => {
       card.classList.toggle('selected', card.dataset.setupQuant === setup.selectedQuant);
     });
+  });
+  $('setup-speech-btn').addEventListener('click', async () => {
+    const btn = $('setup-speech-btn');
+    btn.disabled = true;
+    btn.textContent = 'Starting download…';
+    try {
+      await api('/api/speech/cohere-transcribe-2-nano/download', { method: 'POST' });
+      $('setup-speech-note').textContent = 'Download started. You can close this window; progress and the chosen model are in Settings in Brain → Listening. Until the download finishes, JARVIS listens with TinyASR.';
+      btn.textContent = 'Download started';
+      note('Downloading Cohere Transcribe 2 Nano. Progress is shown in Listening.');
+    } catch (error) {
+      btn.disabled = false;
+      btn.textContent = 'Try again';
+      $('setup-speech-note').textContent = error.message;
+    }
+    await refresh(true);
   });
   $('setup-next').addEventListener('click', setupNext);
   $('setup-back').addEventListener('click', setupBack);

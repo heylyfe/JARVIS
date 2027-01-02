@@ -20,7 +20,7 @@ if [[ -z "$MODELS" ]]; then
   fi
   "$PWSH" -NoProfile -File "$ROOT/packaging/fetch-voice-models.ps1" -OutDir "$MODELS"
 fi
-for name in en-ru-uk.tzf silero_vad.onnx; do
+for name in en-ru-uk.tzf silero_vad.onnx silero-vad-v6.2-F32.gguf; do
   if [[ ! -f "$MODELS/$name" ]]; then
     echo "missing model $MODELS/$name" >&2
     exit 1
@@ -56,14 +56,17 @@ cp "$ROOT/install.sh" "$STAGE/install.sh"
 cp "$ROOT/uninstall.sh" "$STAGE/uninstall.sh"
 chmod +x "$STAGE/install.sh" "$STAGE/uninstall.sh"
 cp "$ROOT/packaging/README-linux.txt" "$STAGE/README.txt"
-for name in ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md ECHO.md \
-  TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE; do
+for name in ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md SBOM.md ECHO.md \
+  TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE APACHE-2.0-LICENSE \
+  CC-BY-4.0-LICENSE TRANSCRIBE-CPP-LICENSE; do
   printf 'licence or notice: %s\n' "$name" > "$STAGE/$name"
 done
 printf 'worker\n' > "$STAGE/voice/tinyasr-worker"
 printf 'worker\n' > "$STAGE/voice/espeak-ng-worker"
+printf 'worker\n' > "$STAGE/voice/transcribe-worker"
 cp "$MODELS/en-ru-uk.tzf" "$STAGE/voice/en-ru-uk.tzf"
 cp "$MODELS/silero_vad.onnx" "$STAGE/voice/silero_vad.onnx"
+cp "$MODELS/silero-vad-v6.2-F32.gguf" "$STAGE/voice/silero-vad-v6.2-F32.gguf"
 if [[ -e "$STAGE/voice/fr-de.tzf" ]]; then
   echo "the French model must not be in the release stage" >&2
   exit 1
@@ -150,19 +153,20 @@ if [[ ! -x "$BIN_DIR/jarvis-host" || ! -x "$BIN_DIR/jarvis-host.bin" ]]; then
   exit 1
 fi
 "$BIN_DIR/jarvis-host"
-for name in README.txt ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md ECHO.md \
-  TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE; do
+for name in README.txt ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md SBOM.md ECHO.md \
+  TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE APACHE-2.0-LICENSE \
+  CC-BY-4.0-LICENSE TRANSCRIBE-CPP-LICENSE; do
   if [[ ! -f "$DOC_DIR/$name" ]]; then echo "install.sh did not copy doc $name" >&2; exit 1; fi
 done
-for name in tinyasr-worker espeak-ng-worker en-ru-uk.tzf silero_vad.onnx; do
+for name in tinyasr-worker espeak-ng-worker transcribe-worker en-ru-uk.tzf silero_vad.onnx silero-vad-v6.2-F32.gguf; do
   if [[ ! -f "$VOICE_DIR/$name" ]]; then echo "install.sh did not copy voice/$name" >&2; exit 1; fi
 done
 if [[ -e "$VOICE_DIR/fr-de.tzf" ]]; then echo "install.sh copied a French model" >&2; exit 1; fi
-if [[ ! -x "$VOICE_DIR/tinyasr-worker" || ! -x "$VOICE_DIR/espeak-ng-worker" ]]; then
+if [[ ! -x "$VOICE_DIR/tinyasr-worker" || ! -x "$VOICE_DIR/espeak-ng-worker" || ! -x "$VOICE_DIR/transcribe-worker" ]]; then
   echo "install.sh did not make the voice workers executable" >&2
   exit 1
 fi
-for name in en-ru-uk.tzf silero_vad.onnx; do
+for name in en-ru-uk.tzf silero_vad.onnx silero-vad-v6.2-F32.gguf; do
   if [[ "$(sha256_file "$VOICE_DIR/$name")" != "$(sha256_file "$MODELS/$name")" ]]; then
     echo "install.sh copied voice/$name with the wrong hash" >&2
     exit 1
@@ -184,7 +188,7 @@ if [[ "$(sha256_file "$VOICE_DIR/silero_vad.onnx")" != "$(sha256_file "$MODELS/s
   echo "install.sh did not replace a damaged installed model" >&2
   exit 1
 fi
-for name in tinyasr-worker espeak-ng-worker en-ru-uk.tzf silero_vad.onnx; do
+for name in tinyasr-worker espeak-ng-worker transcribe-worker en-ru-uk.tzf silero_vad.onnx silero-vad-v6.2-F32.gguf; do
   if [[ ! -f "$VOICE_DIR/$name" ]]; then echo "install.sh lost voice/$name on a later run" >&2; exit 1; fi
 done
 printf 'stray file\n' > "$VOICE_DIR/stray.tmp"

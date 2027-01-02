@@ -35,12 +35,13 @@ for binary in jarvis-settings jarvis-settings-window jarvis-host jarvis-host.bin
   printf '#!/bin/sh\n' > "$BIN_DIR/$binary"
   chmod +x "$BIN_DIR/$binary"
 done
-for name in tinyasr-worker espeak-ng-worker en-ru-uk.tzf silero_vad.onnx stray.tmp; do
+for name in tinyasr-worker espeak-ng-worker transcribe-worker en-ru-uk.tzf silero_vad.onnx silero-vad-v6.2-F32.gguf stray.tmp; do
   printf 'voice\n' > "$VOICE_DIR/$name"
 done
-chmod +x "$VOICE_DIR/tinyasr-worker" "$VOICE_DIR/espeak-ng-worker"
-for doc in README.txt ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md ECHO.md \
-  TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE; do
+chmod +x "$VOICE_DIR/tinyasr-worker" "$VOICE_DIR/espeak-ng-worker" "$VOICE_DIR/transcribe-worker"
+for doc in README.txt ECHO-LICENSE ECHO-GATE-LICENSE THIRD_PARTY.md SBOM.md ECHO.md \
+  TINYASR-LICENSE ESPEAK-NG-LICENSE SILERO-VAD-LICENSE APACHE-2.0-LICENSE \
+  CC-BY-4.0-LICENSE TRANSCRIBE-CPP-LICENSE; do
   printf 'doc\n' > "$DOC_DIR/$doc"
 done
 printf '[Desktop Entry]\n' > "$DESKTOP_FILE"

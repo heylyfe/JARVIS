@@ -11,6 +11,8 @@ pub struct TranscribeCpp {
     vad: VadSession,
     speech: Session,
     style: TranscriptStyle,
+    /// False for models that cannot be told the language, such as Parakeet.
+    language_hint: bool,
 }
 
 impl TranscribeCpp {
@@ -32,6 +34,10 @@ impl TranscribeCpp {
             .vad_session_with(&VadSessionOptions { n_threads: 1 })
             .map_err(|error| format!("could not start the voice detector: {error}"))?;
         let model = load_model(&options.model, "--model", backend, Role::Asr)?;
+        let language_hint = model
+            .capabilities()
+            .map(|capabilities| !capabilities.languages.is_empty())
+            .unwrap_or(true);
         let style = if model.supports(Feature::TranscriptStyle) {
             TranscriptStyle::Clean
         } else {
@@ -43,7 +49,12 @@ impl TranscribeCpp {
                 ..Default::default()
             })
             .map_err(|error| format!("could not start the speech model: {error}"))?;
-        Ok(Self { vad, speech, style })
+        Ok(Self {
+            vad,
+            speech,
+            style,
+            language_hint,
+        })
     }
 }
 
@@ -95,7 +106,7 @@ impl SpeechEngine for TranscribeCpp {
 
     fn transcribe(&mut self, pcm: &[f32], language: &str) -> Result<String, String> {
         let options = RunOptions {
-            language: Some(language.into()),
+            language: self.language_hint.then(|| language.to_string()),
             transcript_style: self.style,
             ..Default::default()
         };

@@ -33,15 +33,22 @@ Files in this zip:
                               (GPL-3.0-or-later).
   voice\espeak-ng-worker.exe  eSpeak NG speech synthesis worker
                               (GPL-3.0-or-later).
+  voice\transcribe-worker.exe transcribe.cpp speech worker for Cohere, Qwen
+                              and Parakeet speech models (MIT runtime).
   voice\en-ru-uk.tzf          TinyASR English model (GPL-3.0-or-later).
-  voice\silero_vad.onnx       Silero VAD model (MIT).
+  voice\silero_vad.onnx       Silero VAD model for TinyASR (MIT).
+  voice\silero-vad-v6.2-F32.gguf  Silero VAD GGUF for transcribe-worker (MIT).
   ECHO-LICENSE                Echo licence (MIT).
   ECHO-GATE-LICENSE           Vendored echo-gate licence (MIT).
   TINYASR-LICENSE             TinyASR worker/model licence (GPL-3.0-or-later).
   ESPEAK-NG-LICENSE           eSpeak NG worker licence (GPL-3.0-or-later).
   SILERO-VAD-LICENSE          Silero VAD licence (MIT).
+  APACHE-2.0-LICENSE          Apache-2.0 licence (Cohere and Qwen models).
+  CC-BY-4.0-LICENSE           CC-BY-4.0 licence (Parakeet Ultra model).
+  TRANSCRIBE-CPP-LICENSE      transcribe.cpp licence (MIT).
   THIRD_PARTY.md              Licence, model, Echo and voice notes (no Echo or
                               LLM model is shipped; the voice model is listed).
+  SBOM.md                     Speech stack component and licence list.
   ECHO.md                     Short guide: starting Echo and voice, paths, env.
   README.txt                  This file.
 
@@ -81,13 +88,18 @@ Start the host from PowerShell:
     --tinyasr-vad "$J\voice\silero_vad.onnx" `
     --espeak-worker "$J\voice\espeak-ng-worker.exe"
 
-French speech works: eSpeak NG reads answers aloud in French. French listening
-does not work unless the French pack is added: the included model is English
-only, and fr-de.tzf is not in this zip. Add the pack and pass it with
---tinyasr-french-model PATH to listen in French. English listening works with
-the included model. The workers and the TinyASR model are separate
-GPL-3.0-or-later programs and model; Silero VAD is MIT; see
-TINYASR-LICENSE, ESPEAK-NG-LICENSE, SILERO-VAD-LICENSE and THIRD_PARTY.md.
+Choose the speech-to-text engine in Settings -> Brain -> Listening. Cohere
+Transcribe 2 Nano is the default and is downloaded there (about 528 MB); it
+listens in English and French. Cohere Transcribe 2, Qwen3-ASR 1.7B, Parakeet
+Ultra (English only: it cannot be told which language to expect) and TinyASR
+are the other choices. If a chosen model or worker is missing or broken,
+JARVIS listens with TinyASR and says so in Settings and in the log. French
+speech works through eSpeak NG; French listening with TinyASR needs the
+optional fr-de.tzf pack (not in this zip, pass --tinyasr-french-model). The
+workers and the TinyASR model are separate GPL-3.0-or-later programs and
+model; Silero VAD is MIT; see TINYASR-LICENSE, ESPEAK-NG-LICENSE,
+SILERO-VAD-LICENSE, APACHE-2.0-LICENSE, CC-BY-4.0-LICENSE,
+TRANSCRIBE-CPP-LICENSE and THIRD_PARTY.md.
 The host opens the default microphone when it starts. If the microphone is lost or the
 default input changes while listening, the host prints one plain error and keeps
 retrying until it is back. Type phrases at the

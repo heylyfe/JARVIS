@@ -1,5 +1,5 @@
 # Portable checks for packaging/fetch-voice-models.ps1. Uses small local gzip
-# fixtures and file:// URLs, so it needs curl but no network access.
+# and raw fixtures and file:// URLs, so it needs curl but no network access.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 $script = Join-Path $PSScriptRoot 'fetch-voice-models.ps1'
@@ -131,6 +131,28 @@ try {
     $out9 = Join-Path $root 'folder in the way'
     New-Item -ItemType Directory -Force -Path (Join-Path $out9 'good.bin') | Out-Null
     Assert-Throws { Invoke-Fetch $out9 @($goodModel) } 'is a folder, not a file' 'folder in the way'
+    $passed++
+
+    # 10. A raw (not gzip) download is saved and verified.
+    $rawSrc = Join-Path $root 'raw-source'
+    New-Item -ItemType Directory -Force -Path $rawSrc | Out-Null
+    $rawPath = Join-Path $rawSrc 'silero-fixture.gguf'
+    [IO.File]::WriteAllText($rawPath, 'raw gguf fixture')
+    $rawModel = @{
+        Name = 'silero-fixture.gguf'
+        Url = ([Uri]::new([IO.Path]::GetFullPath($rawPath))).AbsoluteUri
+        Sha256 = Get-Sha256Hex $rawPath
+        Size = (Get-Item -LiteralPath $rawPath).Length
+        Raw = $true
+    }
+    $out10 = Join-Path $root 'raw out'
+    $log = Invoke-Fetch $out10 @($rawModel)
+    $target10 = Join-Path $out10 'silero-fixture.gguf'
+    Assert-Contains $log 'silero-fixture.gguf: ' 'raw download summary'
+    if (-not (Test-Path -LiteralPath $target10)) { throw 'raw download did not create the model file' }
+    if ((Get-Sha256Hex $target10) -ne $rawModel.Sha256) { throw 'raw download content does not match' }
+    $leftovers = @(Get-ChildItem -LiteralPath $out10 -Force | Where-Object { $_.Name -like '*.gz' -or $_.Name -like '*.partial' })
+    if ($leftovers.Count -gt 0) { throw "raw download left temporary files: $($leftovers.Name -join ', ')" }
     $passed++
 
     Write-Host "fetch-voice-models.ps1 tests passed: $passed"
