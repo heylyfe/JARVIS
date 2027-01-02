@@ -250,6 +250,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          # Build transcribe.cpp with the same static C runtime so the link
+          # finds the C runtime symbols (LNK2001 __imp_fread and friends otherwise).
+          $env:TRANSCRIBE_CMAKE_ARGS = '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'
           cargo build --release --locked --manifest-path jarvis/services/voice-tinyasr/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "building tinyasr-worker failed ($LASTEXITCODE)" }
           cargo build --release --locked --manifest-path jarvis/services/voice-espeak/Cargo.toml

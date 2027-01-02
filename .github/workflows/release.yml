@@ -21,6 +21,9 @@ jobs:
     env:
       # Static C runtime: the zip needs no Visual C++ redistributable DLLs.
       RUSTFLAGS: '-C target-feature=+crt-static'
+      # transcribe.cpp uses CMake. Give it the same static C runtime so the
+      # link finds the C runtime symbols (LNK2001 __imp_fread and friends otherwise).
+      TRANSCRIBE_CMAKE_ARGS: '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'
     steps:
       - uses: actions/checkout@v4
 
